@@ -194,6 +194,12 @@ public final class VeloServerClient {
 		if (scheduler != null) {
 			return;
 		}
+		// TEST BUILD (FPS check): no Velo Network work at all - no heartbeat/poll thread, no WebSocket, no social polling,
+		// like an offline account on 1.5.1. Opt-in: -Dvelo.network=true
+		if (!Boolean.getBoolean("velo.network")) {
+			status = "Disabled (FPS test build)";
+			return;
+		}
 		status = "Connecting...";
 		SocialClient.start();
 		nextAuthAttemptMillis = 0;

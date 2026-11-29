@@ -39,7 +39,8 @@ public final class PerfTelemetry {
 	}
 
 	public static void register() {
-		if (Boolean.getBoolean("velo.noTelemetry") || FabricLoader.getInstance().isDevelopmentEnvironment()) {
+		if (Boolean.getBoolean("velo.noTelemetry") || !Boolean.getBoolean("velo.telemetry") || // TEST BUILD: telemetry opt-in
+				 FabricLoader.getInstance().isDevelopmentEnvironment()) {
 			return;
 		}
 		active = claimSession();
