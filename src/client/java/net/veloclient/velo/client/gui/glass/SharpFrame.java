@@ -32,6 +32,8 @@ public final class SharpFrame {
 	 * live with the real blur every frame.
 	 */
 	private static final boolean VULKANMOD = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("vulkanmod");
+	/** TEST BUILD (FPS check): the live frame copy behind glass menus is opt-in (-Dvelo.glassCopy=true). */
+	private static final boolean GLASS_COPY = Boolean.getBoolean("velo.glassCopy");
 
 	private SharpFrame() {
 	}
@@ -109,7 +111,7 @@ public final class SharpFrame {
 	*///?} else {
 	/** Called while a menu records its frame: makes sure the copy target matches the screen. False when not possible. */
 	public static boolean prepare() {
-		if (VULKANMOD) {
+		if (VULKANMOD || !GLASS_COPY) { // TEST BUILD (FPS check): no live frame copy unless -Dvelo.glassCopy=true
 			return false;
 		}
 		try {

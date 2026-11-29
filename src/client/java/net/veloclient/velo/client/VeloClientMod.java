@@ -333,7 +333,9 @@ public final class VeloClientMod implements ClientModInitializer {
 	private void registerModules() {
 		// PvP
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.OldAnimationsModule());
-		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.TierTaggerModule());
+		if (Boolean.getBoolean("velo.tiers")) { // TEST BUILD (FPS check): Tier Tagger opt-in (-Dvelo.tiers=true)
+			ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.TierTaggerModule());
+		}
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.ItemPositionModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.HoldUpItemsModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.ParticleSizeModule());

@@ -258,6 +258,9 @@ public final class HudLook {
 
 	/** HUD Style "Glass": real blur behind the panels. */
 	public static boolean glassBlur() {
+		if (!Boolean.getBoolean("velo.glassCopy")) { // TEST BUILD (FPS check): HUD glass blur opt-in
+			return false;
+		}
 		HudStyleModule style = style();
 		return style != null && style.background().equals("Glass");
 	}

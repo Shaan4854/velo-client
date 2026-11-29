@@ -2,6 +2,7 @@
 	"required": false,
 	"minVersion": "0.8",
 	"package": "net.veloclient.velo.devbuild.mixin",
+	"plugin": "net.veloclient.velo.client.mixin.RewindGatePlugin",
 	"compatibilityLevel": "JAVA_21",
 	"client": [
 		"HiddenWindowMouseMixin",
