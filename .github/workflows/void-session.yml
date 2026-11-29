@@ -1,0 +1,123 @@
+name: Void_Real_Me long session (CI only)
+
+# Throwaway CI branch run: boots ONE real Velo client as the offline player Void_Real_Me,
+# joins a local dedicated server, signs in to the fork backend, and stays online ~85 minutes.
+# The runner also holds a launcher-kind session (same name claim) to poll /v1/social/state and
+# print incoming friend requests to the job log. Never for main.
+
+on:
+  push:
+    branches: [ci/void-session]
+    paths: [".github/workflows/void-session.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PLAYER: Void_Real_Me
+  BACKEND: https://velo-fork.shaaanansari786.workers.dev
+
+jobs:
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Install display and software GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils
+      - name: Claim the offline name (fails fast on collision)
+        run: |
+          mkdir -p /tmp/void
+          python3 -c 'import secrets; print(secrets.token_hex(32))' > /tmp/void/secret
+          chmod 600 /tmp/void/secret
+          SECRET=$(cat /tmp/void/secret)
+          python3 - <<'PY' > /tmp/void/uuid
+          import hashlib
+          m = bytearray(hashlib.md5(b"OfflinePlayer:Void_Real_Me").digest())
+          m[6] = (m[6] & 0x0f) | 0x30
+          m[8] = (m[8] & 0x3f) | 0x80
+          print(m.hex())
+          PY
+          UUID=$(cat /tmp/void/uuid)
+          code=$(curl -s -o /tmp/void/claim.json -w '%{http_code}' -X POST "$BACKEND/v1/session/offline-claim" -H 'content-type: application/json' -d "{\"uuid\":\"$UUID\",\"username\":\"$PLAYER\",\"secret\":\"$SECRET\",\"kind\":\"launcher\"}")
+          echo "claim http $code"
+          if [ "$code" = 403 ]; then echo "NAME_COLLISION: $PLAYER is already claimed by another device"; exit 1; fi
+          if [ "$code" = 409 ]; then echo "NAME_IS_MICROSOFT: $PLAYER belongs to a Microsoft account"; exit 1; fi
+          if [ "$code" != 200 ]; then echo "claim failed"; cat /tmp/void/claim.json; exit 1; fi
+          jq -r .sessionToken /tmp/void/claim.json > /tmp/void/token
+          chmod 600 /tmp/void/token
+          rm -f /tmp/void/claim.json
+          echo "claim ok: name is ours (fresh claim or matching secret)"
+      - name: Start a flat-world dedicated server
+        run: |
+          MC=1.21.11
+          M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
+          J=$(curl -s "$M" | jq -r '.downloads.server.url')
+          mkdir -p srv && cd srv && curl -sL -o server.jar "$J"
+          echo 'eula=true' > eula.txt
+          printf '%s\n' 'level-type=minecraft:flat' 'online-mode=false' 'spawn-protection=0' 'gamemode=creative' 'view-distance=6' 'simulation-distance=6' 'enforce-secure-profile=false' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'difficulty=peaceful' 'motd=voidsession' > server.properties
+          mkfifo cmd; (sleep 9000 > cmd) &
+          nohup java -Xmx1g -jar server.jar nogui < cmd > ../server.log 2>&1 &
+          for i in $(seq 1 120); do grep -q 'Done (' ../server.log 2>/dev/null && break; sleep 2; done
+          tail -3 ../server.log
+      - name: Run client and keep the session online ~85 min
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: "4.5"
+          MESA_GLSL_VERSION_OVERRIDE: "450"
+        run: |
+          export VELO_RUN_JVM_ARGS="-Dvelo.offlineCosmetics=true -Dvelo.ciOfflineSession=true -Dvelo.offlineSecret=$(cat /tmp/void/secret) -Xmx2g"
+          Xvfb :99 -screen 0 1280x720x24 > xvfb99.log 2>&1 &
+          sleep 3
+          printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:6' 'simulationDistance:6' 'fancyGraphics:false' 'maxFps:20' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
+          for d in run versions/1.21.11/run 1.21.11/run; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
+          DISPLAY=:99 ./gradlew :1.21.11:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1200m --args="--quickPlayMultiplayer localhost:25565 --username $PLAYER" > client.log 2>&1 &
+          for i in $(seq 1 180); do grep -q "$PLAYER joined the game" server.log 2>/dev/null && break; sleep 4; done
+          if ! grep -q "$PLAYER joined the game" server.log; then echo "JOIN_FAIL: client never joined"; tail -25 client.log; exit 1; fi
+          echo "JOIN_OK: $PLAYER is in the world"
+          UUID=$(cat /tmp/void/uuid)
+          for i in $(seq 1 60); do curl -s "$BACKEND/v1/online" | grep -q "$UUID" && break; sleep 5; done
+          if curl -s "$BACKEND/v1/online" | grep -q "$UUID"; then echo "PRESENCE_OK: $PLAYER signed in to backend"; else echo "PRESENCE_FAIL: not on /v1/online"; grep -i 'velo' client.log | tail -15; fi
+          echo "SESSION_START $(date -u +%FT%TZ)"
+          TOKEN=$(cat /tmp/void/token)
+          END=$((SECONDS + 5100))
+          n=0
+          while [ $SECONDS -lt $END ]; do
+            sleep 60
+            n=$((n+1))
+            import -display :99 -window root /tmp/void/shot-$(printf %03d $n).png 2>/dev/null || true
+            curl -s -H "authorization: Bearer $TOKEN" "$BACKEND/v1/social/state" > /tmp/void/state-$n.json || true
+            jq -c '{me: .me.username, friends: (.friends|length), incoming: [.incoming[]? | {username, time}], outgoing: (.outgoing|length)}' /tmp/void/state-$n.json 2>/dev/null | sed 's/^/SOCIAL /' || echo "SOCIAL poll failed"
+            ingame=$(curl -s "$BACKEND/v1/online" | jq -r --arg u "$UUID" '[.users[]? | select(.uuid==$u)] | length' 2>/dev/null)
+            pid=$(pgrep -f net.fabricmc.devlaunchinjector | head -1)
+            echo "PRESENCE t+${n}m ingame=${ingame:-?} javapid=${pid:-dead}"
+            [ -z "$pid" ] && { echo "CLIENT_DIED at t+${n}m"; break; }
+          done
+          echo "SESSION_END $(date -u +%FT%TZ) after ${n} min"
+          pkill -f net.fabricmc.devlaunchinjector || true
+          sleep 3
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          SECRET=$(cat /tmp/void/secret 2>/dev/null || echo none)
+          cp client.log server.log xvfb99.log out/ 2>/dev/null || true
+          cp /tmp/void/state-*.json out/ 2>/dev/null || true
+          mkdir -p out/shots; cp /tmp/void/shot-*.png out/shots/ 2>/dev/null || true
+          # never publish the claim secret or session token
+          if [ "$SECRET" != none ]; then grep -rl "$SECRET" out/ 2>/dev/null | while read -r f; do sed -i "s/$SECRET/[redacted]/g" "$f"; done; fi
+          rm -f /tmp/void/secret /tmp/void/token
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: void-session-results
+          path: out
+          retention-days: 7
