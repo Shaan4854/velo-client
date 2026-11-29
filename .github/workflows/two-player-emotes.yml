@@ -51,7 +51,7 @@ jobs:
           sleep 3
           printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:6' 'simulationDistance:6' 'fancyGraphics:false' 'maxFps:20' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
           for d in run versions/1.21.11/run 1.21.11/run /tmp/gameB; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
-          DISPLAY=:99 ./gradlew :1.21.11:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1200m --args="--quickPlayMultiplayer localhost:25565" > clientA.log 2>&1 &
+          DISPLAY=:99 ./gradlew :1.21.11:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1200m --args="--quickPlayMultiplayer localhost:25565 --username Actor$((RANDOM+1000))" > clientA.log 2>&1 &
           PID=""
           for i in $(seq 1 200); do PID=$(pgrep -f net.fabricmc.devlaunchinjector | head -1); [ -n "$PID" ] && break; sleep 2; done
           echo "client A java pid: $PID"
