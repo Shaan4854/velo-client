@@ -50,7 +50,7 @@ Fork users, offline and Microsoft, should see each other's cosmetics, friends an
 | One global `RegistryDO` for sessions, presence, capes, social and party | Presence must be consistent for everyone, and friends/party need live presence checks, which are plain function calls inside one object. At roughly 50 users with throttling one object is enough (a DO handles about 1,000 requests/s; we expect well under 5/s). Social and party are separate TypeScript modules (`social.ts`, `party.ts`) so they can move to their own DOs later if needed. |
 | No long-poll for social events | Upstream holds `/v1/social/poll` open for 25 s. Held requests would bill duration on the free plan. The Worker answers at once with `pollAfterMs`: 30 s normally, 8 s while the player is in a party (chat and pings need to feel live). The client must honor `pollAfterMs` (M4). |
 | Social data stored as key/value rows; parties in memory only | Friends/requests/blocks/read markers are one `core` row, each conversation is its own row, written only when changed. Parties were never persisted upstream; they end when everybody leaves or nobody is online. |
-| Offline identity is trust on first use (TOFU) | Offline names have no authority to prove them. First claim of a name stores a hash of a client-generated secret; later claims need the same secret. The server also checks that the UUID equals the offline UUID of the name (MD5 of `OfflinePlayer:<name>`). Not strong security; stops casual impersonation. |
+| Offline identity checks are open (TOFU removed 2026-11-29, owner decision) | Offline names have no authority to prove them. Any device may use any offline name; the server only checks that the UUID equals the offline UUID of the name (MD5 of `OfflinePlayer:<name>`). The first claim row is still recorded. Real email/password auth is planned to replace this. |
 | Microsoft-verified names are reserved | A Microsoft verification (Mojang `hasJoined`) records the name as taken and deletes any offline claim on it, so an offline player cannot hold a name that a real account owns. |
 | Cape limits: PNG only, at most 1.9 MB, width a multiple of 64 and at most 2048, height at most 1024, 2:1 or 1:1, one per player | Keeps storage and egress small on the free tier and matches what the renderer accepts. Capes are content-addressed and served with `immutable` cache headers so each download is cached. |
 | Full cosmetics sharing, no ownership checks | The owner's call. He asserts he has prior permission from the upstream author (Velo2k). That claim is the owner's; it is not verified by us and the only written mention is a code comment in `OfflineCosmetics.java`. Logged here so it is visible. |
@@ -93,10 +93,10 @@ sequenceDiagram
     W->>J: hasJoined(username, serverId)
     J-->>W: profile ok
     W-->>C: {sessionToken, heartbeatIntervalSeconds=60, sessionTtlSeconds=90}
-  else Offline account (TOFU)
+  else Offline account (open, no TOFU)
     C->>W: POST /v1/session/offline-claim {uuid, username, secret, kind}
-    W->>W: uuid == offlineUuid(name)? secret matches or first claim?
-    W-->>C: {sessionToken, ...} or 403 already claimed
+    W->>W: uuid == offlineUuid(name)? name not a reserved Microsoft name?
+    W-->>C: {sessionToken, ...}
   end
   loop every 60 s
     C->>W: POST /v1/heartbeat {sessionToken, cape, wings, aura, emote, wear, pet}

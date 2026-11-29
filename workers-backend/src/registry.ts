@@ -478,8 +478,9 @@ export class RegistryDO {
   }
 
   /**
-   * Offline accounts have no Mojang proof. Trust on first use: the first client to claim a name stores a random
-   * secret on its device; only that secret can open a session for the name later. Microsoft names are reserved.
+   * Offline accounts have no Mojang proof. Name claims are OPEN (owner decision 2026-11-29): any device may use
+   * any offline name - the first-come secret check was removed and real email/password auth will replace this.
+   * The first claim row is still recorded for that future account system. Microsoft names stay reserved.
    */
   private async offlineClaim(request: Request): Promise<Response> {
     this.limited(request, "claim");
@@ -496,8 +497,6 @@ export class RegistryDO {
     const existing = this.sql.exec(`SELECT secret_hash FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
     if (!existing) {
       this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
-    } else if (existing.secret_hash !== secretHash) {
-      throw new HttpError(403, "This offline name is already claimed by another device");
     }
     const kind: Kind = b.kind === "launcher" ? "launcher" : "game";
     return json(200, this.openSession(uuid, username, kind));

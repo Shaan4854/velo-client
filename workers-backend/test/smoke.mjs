@@ -18,7 +18,7 @@ let r = await post("/v1/session/offline-claim", { uuid, username: name, secret, 
 ok(r.s === 200 && r.j.sessionToken, "offline claim opens a session");
 let token = r.j.sessionToken;
 r = await post("/v1/session/offline-claim", { uuid, username: name, secret: randomBytes(24).toString("hex"), kind: "game" });
-ok(r.s === 403, "second device with another secret is refused (" + r.s + ")");
+ok(r.s === 200 && r.j.sessionToken, "another device may use the same name (open claims, no TOFU)");
 r = await post("/v1/session/offline-claim", { uuid, username: name, secret, kind: "game" });
 ok(r.s === 200, "same secret can sign in again");
 const old = token; token = r.j.sessionToken;
