@@ -1,4 +1,4 @@
-# STATUS (2026-11-28 ~21:15 IST, v1.6.3)
+# STATUS (2026-11-29 ~12:05 IST, v1.6.4)
 
 Cold start for a fresh agent. Details and design are in `context.md`.
 
@@ -6,8 +6,8 @@ Cold start for a fresh agent. Details and design are in `context.md`.
 Fork `Shaan4854/velo-client` of upstream `velo345/velo-client` (Velo Client, Minecraft mod + launcher). Owner: Shaan. Three custom features must survive every sync: offline accounts (no Advent for offline), offline cosmetics (Velo cloak with local skins), and the auto-updater pointing at `Shaan4854/velo-client`. Hard rules: never delete, recreate or detach the repo, never force-push.
 
 ## State
-- `main` = upstream 1.6.0 merged + his three features + the Cloudflare Workers backend (`workers-backend/`) + live default URL. Version 1.6.3 (launcher + mod).
-- Latest release: https://github.com/Shaan4854/velo-client/releases/tag/v1.6.3 (v1.6.3 (first called v1.6.3 internally; renamed at the owner's request, same code) = v1.6.2 + WebSocket realtime, natives/lwjgl lock fix, offline-account self-heal; see section v1.6.3 below). Previous: https://github.com/Shaan4854/velo-client/releases/tag/v1.6.2 (tag at main 90ebabf, 10 installers: Windows exe x2 + zip, macOS arm64/x64 dmg + zip, Linux tar.gz/deb/zip). v1.6.1 (c432f4f) and v1.6.0 stay too. 1.6.2 = v1.6.1 + one change: the client sends /v1/session/end when the game exits.
+- `main` = upstream 1.6.1 merged (merge commit 3b56184) + his three features + the Cloudflare Workers backend (`workers-backend/`) + live default URL. Version 1.6.4 (launcher + mod).
+- Latest release: https://github.com/Shaan4854/velo-client/releases/tag/v1.6.4 (upstream 1.6.1 sync). Previous: https://github.com/Shaan4854/velo-client/releases/tag/v1.6.3 (v1.6.3 (first called v1.6.3 internally; renamed at the owner's request, same code) = v1.6.2 + WebSocket realtime, natives/lwjgl lock fix, offline-account self-heal; see section v1.6.3 below). Previous: https://github.com/Shaan4854/velo-client/releases/tag/v1.6.2 (tag at main 90ebabf, 10 installers: Windows exe x2 + zip, macOS arm64/x64 dmg + zip, Linux tar.gz/deb/zip). v1.6.1 (c432f4f) and v1.6.0 stay too. 1.6.2 = v1.6.1 + one change: the client sends /v1/session/end when the game exits.
 - Backend: Worker `velo-fork`, https://velo-fork.shaaanansari786.workers.dev, free tier, one SQLite Durable Object with hibernation WebSocket nudges (/v1/ws). Current version 7cfe80a0-1c78-4364-a0cf-fea109c34d9e (WebSocket + catalog Authorization fix, session TTL 90 s). main has the same source.
 - `ci/realtime` = throwaway test branch for v1.6.3 (two-client delay test, launcher tests, CI overrides). Keep until told to delete. `feat/restore-emotes` = ready-to-use restore of the 24 emotes upstream 1.6.0 removed (see below), NOT in any release. `fix/fps-defaults` = a one-line default change (Throttle Hidden Window off), dropped by the owner, NOT merged.
 - `ci/screenshot` = throwaway test branch (screenshot tour, two-client SocialTest, CI-only overrides). Keep until the owner or Leader says delete. Never merge it into main.
@@ -31,6 +31,14 @@ Fork `Shaan4854/velo-client` of upstream `velo345/velo-client` (Velo Client, Min
 | Graceful quit shows offline in ~6 s (1.6.2 fix) | PASS | .../runs/46125373898 |
 | v1.6.1 release build (4 OS, Windows re-run once after a flaky legacy-jar step) | green | .../runs/46119994583 |
 | v1.6.2 release build (4 OS, 10 assets) | green | .../runs/46127107721 |
+
+## v1.6.4 (2026-11-29)
+Scope: sync upstream v1.6.1 (velo345/velo-client tag v1.6.1 = 771ec41) into main; owner approved 2026-11-29 11:38 IST ("Theek hai sync karde"). Merge commit 3b56184, normal push, no force.
+- Adopted from upstream: MemoryPlanner heap floor + relaxedHeap (the 512 MB stutter bug), skybox far-plane draw + star baking + block upload (SkyboxModule MODE_FAR/drawFar, TurboSkyDeferMixin.replacesSky, skybox_far.vsh), TextureMemory, ColorGrading neutral, ClipRecorder buffer reuse, FullBright needsUpdate, cloth/emote fix (ClothCape.hold while emoting - the cape-to-front glitch from the upstream report below), BendyLimbs, new server list + world selection, Vulkan on 1.21.11.
+- Conflicts (5): launcher/build.gradle + stonecutter.properties.toml (fork version kept, bumped to 1.6.4 in the release-prep commit), AuthSession (fork's self-heal is a superset of upstream's parallel fix: loadForRead/loadForWrite split, corrupt set-aside, offline-type healing, test seams), GameLauncher + NativesExtractor (both sides implemented the same locked-natives fix; kept the fork's, which carries the Deleter test seam and unit tests).
+- Fork features re-verified in the merged tree: Advent gates (5 `!isOffline()` sites in LauncherApp), offline cosmetics unlock (StoreClient.owns) + cloak-after-local-skin fix (LocalPlayerSkinCapeMixin), updater REPO=Shaan4854/velo-client + trust check, backend URL (VeloNetworkConfig + LauncherSocial), VeloRealtime WebSocket + Stonecutter sendText/onText shield, offline claim / sessionTokenForOfflineGate / stopOnGameExit, OfflineIdentity (mod + launcher), workers-backend/ untouched.
+- Cape-to-front-during-emote glitch: upstream 1.6.1 holds the cloth rigid while the wearer emotes (CapeFeatureRenderer.emoting -> ClothCape.hold), the same fix the report below proposed. Runtime screenshot verification pending (this release's test run).
+- Verification: launcher compile + unit tests green locally (JDK 25); mod built locally for 1.21.11 and 1.21.1; the other four MC versions and the 10 installers go through the tag's Actions run. Runtime emote/cloak/skybox screenshot tour pending; results go here when done.
 
 ## Known gaps
 - FIXED in 1.6.2: graceful game exit now calls /v1/session/end (CLIENT_STOPPING -> VeloServerClient.stopOnGameExit, 2 s max wait). Proof: run 46125373898, a friend saw the other client offline ~6 s after a normal quit (before: still online after 60 s). A killed/crashed game still shows online until the 90 s session TTL (measured 87-91 s).
