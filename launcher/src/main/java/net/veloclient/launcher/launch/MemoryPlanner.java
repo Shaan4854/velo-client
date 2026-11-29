@@ -139,7 +139,8 @@ public final class MemoryPlanner {
 		// Free memory decides how tightly G1 keeps the heap (owner 2026-11-29: "based on free RAM, not just RAM"): with at least
 		// 1.5 GB still free after the whole budget (heap at its maximum + the game's native memory + the safety margin), the
 		// heap may stay roomy and Java collects half as often. Tight or unknown: as up to 1.5.1 (gives memory back quickly).
-		boolean relaxed = gc == Gc.G1 && availableMb > 0 && availableMb - overhead - SAFETY_MB - maxMb >= 1536;
+		boolean relaxed = Boolean.getBoolean("velo.relaxedHeap") && gc == Gc.G1 && availableMb > 0 // TEST BUILD: 10/30 like 1.5.1; opt-in via -Dvelo.relaxedHeap=true
+				 && availableMb - overhead - SAFETY_MB - maxMb >= 1536;
 		if (relaxed) {
 			reasons.add("Fewer garbage collections: enough free memory for a roomier heap");
 		}

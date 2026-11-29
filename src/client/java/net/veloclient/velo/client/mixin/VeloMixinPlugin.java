@@ -47,6 +47,8 @@ public final class VeloMixinPlugin implements IMixinConfigPlugin {
 		sodium = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("sodium");
 		mc1211 = net.fabricmc.loader.api.FabricLoader.getInstance().getModContainer("minecraft")
 				.map(m -> m.getMetadata().getVersion().getFriendlyString().equals("1.21.11")).orElse(false);
+		// TEST BUILD (FPS stability vs 1.5.1): the 1.21.11 Velo Turbo mixins are opt-in (-Dvelo.turbo1211=true), as in 1.5.1
+		mc1211 = mc1211 && Boolean.getBoolean("velo.turbo1211");
 	}
 
 	@Override

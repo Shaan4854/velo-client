@@ -25,7 +25,7 @@ public final class MemoryTrim {
 	}
 
 	public static void register() {
-		if (Boolean.getBoolean("velo.noMemoryTrim") || !concurrentExplicitGc()) {
+		if (Boolean.getBoolean("velo.noMemoryTrim") || !Boolean.getBoolean("velo.memoryTrim") || !concurrentExplicitGc()) { // TEST BUILD: opt-in (-Dvelo.memoryTrim=true)
 			return;
 		}
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
