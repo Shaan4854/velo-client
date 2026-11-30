@@ -7,7 +7,10 @@ import { Parties, STORAGE_MAX_CHARS } from "./party";
 import { Social, SocialError, POLL_AFTER_MS } from "./social";
 
 const PARTY_POLL_AFTER_MS = 8_000; // inside a party chat/pings need to feel live
-const SESSION_TTL_MS = 90_000;
+const SESSION_TTL_MS = 150_000;
+// A refreshed expiry is also written to SQLite (at most this often) so a Durable Object restart cannot bring back the
+// login-time expiry and kill a live session (seen 2026-11-30: every session died exactly 90 s after login).
+const SESSION_PERSIST_EVERY_MS = 45_000;
 const HEARTBEAT_INTERVAL_S = 60;
 const CHALLENGE_TTL_MS = 60_000;
 const MAX_CAPE_BYTES = 1_900_000; // a Durable Object SQLite row tops out near 2 MB
@@ -260,7 +263,7 @@ export class RegistryDO {
     const token = this.bearer(request);
     const s = this.session(token);
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    s.expires = Date.now() + SESSION_TTL_MS;
+    this.touch(token as string, s);
     return s.uuid;
   }
 
@@ -516,6 +519,18 @@ export class RegistryDO {
     return { sessionToken: token, heartbeatIntervalSeconds: HEARTBEAT_INTERVAL_S, sessionTtlSeconds: SESSION_TTL_MS / 1000, realtime: true };
   }
 
+  private lastPersist = new Map<string, number>();
+
+  /** Extends a live session; the new expiry is persisted at most every SESSION_PERSIST_EVERY_MS. */
+  private touch(token: string, s: Session): void {
+    const now = Date.now();
+    s.expires = now + SESSION_TTL_MS;
+    if (now - (this.lastPersist.get(token) ?? 0) >= SESSION_PERSIST_EVERY_MS) {
+      this.lastPersist.set(token, now);
+      this.persist(token, s);
+    }
+  }
+
   private persist(token: string, s: Session): void {
     this.sql.exec(`INSERT OR REPLACE INTO sessions (token, data) VALUES (?, ?)`, token, JSON.stringify(s));
   }
@@ -559,7 +574,7 @@ export class RegistryDO {
     if (!token) throw new HttpError(400, "sessionToken is required");
     const s = this.session(token);
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    s.expires = Date.now() + SESSION_TTL_MS;
+    this.touch(token, s);
     this.seenToday.add(s.uuid);
     let capeId = cleanId(b.capeId, 80);
     if (capeId && capeId.startsWith(CUSTOM_PREFIX)) {
