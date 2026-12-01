@@ -211,14 +211,7 @@ public final class LauncherSocial {
 			publish(new Event("state", null, null, null, null));
 			return;
 		}
-		if (newSession.isOffline()) {
-			// Velo Network signs in through a Mojang session join, which an offline account can't do: no worker, no
-			// retries every 15 s, just a clear status.
-			status = OFFLINE_STATUS;
-			stopWorker();
-			publish(new Event("state", null, null, null, null));
-			return;
-		}
+		// fork backend: offline accounts also join Velo Network (trust-on-first-use claim in authenticate())
 		if (worker == null) {
 			running = true;
 			worker = Thread.ofPlatform().daemon().name("velo-launcher-social").start(LauncherSocial::loop);
