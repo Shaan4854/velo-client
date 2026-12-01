@@ -72,3 +72,6 @@ Upstream v1.6.2 (079b1ea: Advent calendar, Snow Globe/Cozy Hearth/Evergreen cloa
 ### v1.6.5 additions (2026-12-01)
 - Offline-account skins are now visible to other Velo players: client uploads the chosen skin (OfflineSkinShare), backend stores it (`/v1/skin/upload|remove|of/<uuid>|img/<hash>`), other clients draw it (RemoteSkinCache + LocalPlayerSkinCapeMixin). Verified in a real two-player CI run (1.21.11) and against the live Worker.
 - Backend session fix (150 s TTL, persisted expiry; was branch fix/session-persist) is now on main. Worker deployed 2026-12-01 as version f0b0c96a-7586-4877-a8e1-ddfec5b6397a; rollback target was 160cb28f-742f-4ec9-83be-9eac172b9202 (`wrangler rollback`).
+
+## v1.6.6 (2026-12-01)
+Launcher: offline accounts can use Friends and Party (removed the three upstream "needs a Microsoft account" gates in LauncherSocial, FriendsView, PartyView; the fork backend offline-claim already supported the launcher). Tested in CI with an offline account: connected, Friends opens, party created. Launcher change only; game mod and backend unchanged.
