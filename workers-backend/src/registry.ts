@@ -5,6 +5,7 @@
 
 import { Parties, STORAGE_MAX_CHARS } from "./party";
 import { Social, SocialError, POLL_AFTER_MS } from "./social";
+import { Reports, ReportError, keyMatches } from "./reports";
 
 const PARTY_POLL_AFTER_MS = 8_000; // inside a party chat/pings need to feel live
 const SESSION_TTL_MS = 150_000;
@@ -100,6 +101,7 @@ export class RegistryDO {
   private sql: SqlStorage;
   private social: Social;
   private parties: Parties;
+  private reports: Reports;
   private sessions = new Map<string, Session>();
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
@@ -117,11 +119,13 @@ export class RegistryDO {
   private changedAt = new Map<string, number>();
   private removedAt = new Map<string, { v: number; t: number }>();
 
-  constructor(private state: DurableObjectState, private env: unknown) {
+  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string }) {
     this.sql = state.storage.sql;
     this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
     this.parties = new Parties(this.social);
+    this.reports = new Reports(this.sql);
     state.blockConcurrencyWhile(async () => {
+      this.reports.init();
       this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS mc_names (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS offline_claims (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL, secret_hash TEXT NOT NULL)`);
@@ -146,7 +150,7 @@ export class RegistryDO {
       if (new URL(request.url).pathname === "/v1/ws") return this.openSocket(request);
       return await this.route(request);
     } catch (e) {
-      if (e instanceof HttpError || e instanceof SocialError) return json(e.status, { error: e.message });
+      if (e instanceof HttpError || e instanceof SocialError || e instanceof ReportError) return json(e.status, { error: e.message });
       console.error(e);
       return json(500, { error: "Internal server error" });
     } finally {
@@ -260,6 +264,8 @@ export class RegistryDO {
       case "/v1/skin/remove":
         need("POST");
         return this.skinRemove(request);
+      case "/v1/reports":
+        return this.reportsRoute(request, url);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
@@ -698,6 +704,40 @@ export class RegistryDO {
       if (look) users.push({ uuid, ...look });
     }
     return json(200, { users });
+  }
+
+  // ---------------------------------------------------------------- bug reports
+  // Players POST reports (sign-in optional, like upstream); only the owner reads them, with REPORTS_KEY.
+
+  private async reportsRoute(request: Request, url: URL): Promise<Response> {
+    if (request.method === "POST") {
+      const s = this.session(this.bearer(request));
+      const id = this.reports.submit(await this.body(request), s?.uuid ?? null, s?.username ?? null, request.headers.get("x-client-ip") ?? "");
+      return json(200, { id });
+    }
+    await this.requireOwner(request, url);
+    if (request.method === "GET") {
+      const id = url.searchParams.get("id");
+      if (id) {
+        const one = this.reports.get(id);
+        if (!one) throw new HttpError(404, "No such report");
+        return json(200, one);
+      }
+      return json(200, { reports: this.reports.list(Number(url.searchParams.get("after") ?? "0") || 0), serverTimeMillis: Date.now() });
+    }
+    if (request.method === "DELETE") {
+      const id = url.searchParams.get("id") ?? "";
+      if (!id) throw new HttpError(400, "id is required");
+      return json(200, { ok: this.reports.remove(id) });
+    }
+    throw new HttpError(405, "Method not allowed");
+  }
+
+  private async requireOwner(request: Request, url: URL): Promise<void> {
+    const key = this.env.REPORTS_KEY;
+    if (!key) throw new HttpError(404, "Not found"); // no key configured: the feature is off
+    const given = request.headers.get("x-reports-key") ?? url.searchParams.get("key") ?? "";
+    if (!given || !(await keyMatches(given, key))) throw new HttpError(401, "A valid reports key is required");
   }
 
   // ---------------------------------------------------------------- custom capes
