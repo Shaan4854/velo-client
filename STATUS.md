@@ -68,3 +68,7 @@ Findings are from code reading only, not profiling or runtime tests. Versions: 1
 
 ## v1.6.5 (2026-12-01)
 Upstream v1.6.2 (079b1ea: Advent calendar, Snow Globe/Cozy Hearth/Evergreen cloaks, Snow Angel/Brrr emotes, Instant Play + Doctor + FancyMenu fixes) merged. Only conflicts: version strings (set to 1.6.5). Fork features unchanged (offline Advent gates intact, generic offline cosmetics unlock covers new catalog items). Package Launcher CI on branch sync/upstream-1.6.2 green on all 4 runners (run 46584989641). Not yet tagged/released.
+
+### v1.6.5 additions (2026-12-01)
+- Offline-account skins are now visible to other Velo players: client uploads the chosen skin (OfflineSkinShare), backend stores it (`/v1/skin/upload|remove|of/<uuid>|img/<hash>`), other clients draw it (RemoteSkinCache + LocalPlayerSkinCapeMixin). Verified in a real two-player CI run (1.21.11) and against the live Worker.
+- Backend session fix (150 s TTL, persisted expiry; was branch fix/session-persist) is now on main. Worker deployed 2026-12-01 as version f0b0c96a-7586-4877-a8e1-ddfec5b6397a; rollback target was 160cb28f-742f-4ec9-83be-9eac172b9202 (`wrangler rollback`).
