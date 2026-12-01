@@ -59,6 +59,28 @@ ok(bad.status === 400, "bad cape size rejected");
 r = await post("/v1/heartbeat", { sessionToken: token, capeId: "custom:" + "0".repeat(64) });
 ok(r.j.capeId === null, "someone else's/unknown custom cape id is dropped");
 
+// ---- offline-account skins
+{
+  const skin = png(64, 64);
+  const sk = await fetch(BASE + "/v1/skin/upload?slim=1", { method: "POST", headers: { authorization: "Bearer " + token }, body: skin });
+  const skj = await sk.json();
+  ok(sk.status === 200 && /^[0-9a-f]{64}$/.test(skj.skinId) && skj.slim === true, "skin upload accepted");
+  const of = await fetch(BASE + "/v1/skin/of/" + uuid);
+  const ofj = of.status === 200 ? await of.json() : {};
+  ok(of.status === 200 && ofj.skinId === skj.skinId && ofj.slim === true, "skin lookup by uuid works without auth");
+  const img = await fetch(BASE + "/v1/skin/img/" + skj.skinId);
+  ok(img.status === 200 && createHash("sha256").update(Buffer.from(await img.arrayBuffer())).digest("hex") === skj.skinId, "skin image downloads and matches its hash");
+  const badSkin = await fetch(BASE + "/v1/skin/upload", { method: "POST", headers: { authorization: "Bearer " + token }, body: png(128, 128) });
+  ok(badSkin.status === 400, "wrong-size skin is refused");
+  const noauth = await fetch(BASE + "/v1/skin/upload", { method: "POST", body: skin });
+  ok(noauth.status === 401, "skin upload needs a session");
+  const none = await fetch(BASE + "/v1/skin/of/" + offUuid("NobodyHere"));
+  ok(none.status === 404, "no skin for a player without one");
+  const rm = await post("/v1/skin/remove", {}, { authorization: "Bearer " + token });
+  ok(rm.s === 200 && rm.j.ok === true, "skin remove");
+  ok((await fetch(BASE + "/v1/skin/of/" + uuid)).status === 404, "skin gone after remove");
+}
+
 await post("/v1/session/end", { sessionToken: token });
 on = await (await get("/v1/online")).json();
 ok(!on.users.some((u) => u.uuid === uuid), "ended session leaves the online list");
@@ -81,5 +103,6 @@ ok(r.s === 401, "heartbeat after end asks to re-authenticate");
     ok(st.status === 404, "staff paths stay closed");
   } else console.log("SKIP catalog checks (no upstream configured here)");
 }
+
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);

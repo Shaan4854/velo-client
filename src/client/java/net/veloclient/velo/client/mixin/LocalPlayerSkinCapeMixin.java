@@ -65,9 +65,25 @@ public abstract class LocalPlayerSkinCapeMixin {
 				net.veloclient.velo.client.skins.SkinTryOn.slim() ? SkinTextures.Model.SLIM : SkinTextures.Model.WIDE, original.secure()));
 	}
 
+	// Other players on offline accounts: the skin they shared through the fork backend (RemoteSkinCache).
+	private void velo$remoteSkin(CallbackInfoReturnable<SkinTextures> cir) {
+		AbstractClientPlayerEntity self = (AbstractClientPlayerEntity) (Object) this;
+		if (self == MinecraftClient.getInstance().player) {
+			return;
+		}
+		var shared = net.veloclient.velo.client.skins.RemoteSkinCache.forPlayer(self.getUuid(), self.getGameProfile().getName());
+		if (shared == null) {
+			return;
+		}
+		SkinTextures original = cir.getReturnValue();
+		cir.setReturnValue(new SkinTextures(shared.texture(), null, original.capeTexture(), original.elytraTexture(),
+				shared.slim() ? SkinTextures.Model.SLIM : SkinTextures.Model.WIDE, original.secure()));
+	}
+
 	@Inject(method = "getSkinTextures", at = @At("RETURN"), cancellable = true)
 	private void velo$overrideCapeAndElytra(CallbackInfoReturnable<SkinTextures> cir) {
 		velo$tryOnSkin(cir); // upstream-fix: try-on skin first, then the cape on top of it
+		velo$remoteSkin(cir);
 		java.util.Optional<CapeDefinition> equipped;
 		if ((Object) this == MinecraftClient.getInstance().player) {
 			equipped = CapeManager.renderCape();
@@ -119,9 +135,25 @@ public abstract class LocalPlayerSkinCapeMixin {
 						: net.minecraft.entity.player.PlayerSkinType.WIDE, original.secure()));
 	}
 
+	// Other players on offline accounts: the skin they shared through the fork backend (RemoteSkinCache).
+	private void velo$remoteSkin(CallbackInfoReturnable<SkinTextures> cir) {
+		AbstractClientPlayerEntity self = (AbstractClientPlayerEntity) (Object) this;
+		if (self == MinecraftClient.getInstance().player) {
+			return;
+		}
+		var shared = net.veloclient.velo.client.skins.RemoteSkinCache.forPlayer(self.getUuid(), self.getGameProfile().name());
+		if (shared == null) {
+			return;
+		}
+		SkinTextures original = cir.getReturnValue();
+		cir.setReturnValue(new SkinTextures(new AssetInfo.TextureAssetInfo(shared.texture(), shared.texture()), original.cape(), original.elytra(),
+				shared.slim() ? net.minecraft.entity.player.PlayerSkinType.SLIM : net.minecraft.entity.player.PlayerSkinType.WIDE, original.secure()));
+	}
+
 	@Inject(method = "getSkin", at = @At("RETURN"), cancellable = true)
 	private void velo$overrideCapeAndElytra(CallbackInfoReturnable<SkinTextures> cir) {
 		velo$tryOnSkin(cir); // upstream-fix: try-on skin first, then the cape on top of it
+		velo$remoteSkin(cir);
 		java.util.Optional<CapeDefinition> equipped;
 		if ((Object) this == MinecraftClient.getInstance().player) {
 			equipped = CapeManager.renderCape();
@@ -192,9 +224,25 @@ public abstract class LocalPlayerSkinCapeMixin {
 						: net.minecraft.world.entity.player.PlayerModelType.WIDE, original.secure()));
 	}
 
+	// Other players on offline accounts: the skin they shared through the fork backend (RemoteSkinCache).
+	private void velo$remoteSkin(CallbackInfoReturnable<PlayerSkin> cir) {
+		AbstractClientPlayer self = (AbstractClientPlayer) (Object) this;
+		if (self == Minecraft.getInstance().player) {
+			return;
+		}
+		var shared = net.veloclient.velo.client.skins.RemoteSkinCache.forPlayer(self.getUUID(), self.getGameProfile().name());
+		if (shared == null) {
+			return;
+		}
+		PlayerSkin original = cir.getReturnValue();
+		cir.setReturnValue(new PlayerSkin(new ClientAsset.ResourceTexture(shared.texture(), shared.texture()), original.cape(), original.elytra(),
+				shared.slim() ? net.minecraft.world.entity.player.PlayerModelType.SLIM : net.minecraft.world.entity.player.PlayerModelType.WIDE, original.secure()));
+	}
+
 	@Inject(method = "getSkin", at = @At("RETURN"), cancellable = true)
 	private void velo$overrideCapeAndElytra(CallbackInfoReturnable<PlayerSkin> cir) {
 		velo$tryOnSkin(cir); // upstream-fix: try-on skin first, then the cape on top of it
+		velo$remoteSkin(cir);
 		java.util.Optional<CapeDefinition> equipped;
 		if ((Object) this == Minecraft.getInstance().player) {
 			equipped = CapeManager.renderCape();

@@ -13,13 +13,13 @@ import java.nio.file.StandardCopyOption;
 /**
  * A custom skin for offline accounts, worn only in this client: the PNG comes from the shared skin library
  * ({@code ~/.velo-client/skins}), the choice is per account in {@code config/accounts/<uuid>/offline-skin.json}
- * ({@code {"skinId": "...", "slim": false}}), written by the launcher's Skins tab or the in-game Locker. Nothing is
- * uploaded anywhere; it rides on {@code SkinTryOn.setEquipped}, which only changes how your own player is drawn.
+ * ({@code {"skinId": "...", "slim": false}}), written by the launcher's Skins tab or the in-game Locker. Other players see
+ * it through the fork's backend (see {@link OfflineSkinShare}); on your own client it rides on {@code SkinTryOn.setEquipped}, which only changes how your own player is drawn.
  */
 public final class OfflineSkin {
 
 	public static final String FILE = "offline-skin.json";
-	public static final String EQUIPPED_MESSAGE = "Equipped locally - only you see it (offline account).";
+	public static final String EQUIPPED_MESSAGE = "Equipped (offline account) - other Velo players see it when you are connected.";
 
 	public record Choice(String skinId, boolean slim) {
 	}
@@ -104,6 +104,16 @@ public final class OfflineSkin {
 		if (!OfflineCosmetics.isActive()) {
 			return;
 		}
+		wearSaved();
+		if (++shareTicks % 100 == 0) { // every ~5 s: publish the skin (or its removal) to the fork backend, see OfflineSkinShare
+			Choice choice = current;
+			OfflineSkinShare.sync(choice == null ? null : choice.skinId(), choice != null && choice.slim());
+		}
+	}
+
+	private static int shareTicks;
+
+	private static void wearSaved() {
 		if (!dirty && ++ticks % 10 != 0) {
 			return;
 		}

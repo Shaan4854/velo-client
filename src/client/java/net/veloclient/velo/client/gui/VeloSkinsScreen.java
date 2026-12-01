@@ -149,8 +149,13 @@ public final class VeloSkinsScreen extends VeloWindow implements net.veloclient.
 	}
 
 	public static Identifier texture(SkinLibrary.Skin skin) { // offline-cosmetics: was private
-		return TEXTURES.computeIfAbsent(skin.id(), id -> {
-			try (var in = Files.newInputStream(SkinLibrary.png(skin))) {
+		return texture(skin.id(), SkinLibrary.png(skin));
+	}
+
+	/** Registers a skin PNG under {@code id} (once). Also used for other players' shared offline skins (RemoteSkinCache). */
+	public static Identifier texture(String skinId, Path png) {
+		return TEXTURES.computeIfAbsent(skinId, id -> {
+			try (var in = Files.newInputStream(png)) {
 				NativeImage image = modernize(NativeImage.read(in));
 				Identifier tex = Identifier.of("velo-client", "skin_" + id);
 				MinecraftClient.getInstance().getTextureManager().registerTexture(tex, new NativeImageBackedTexture(() -> "skin " + id, image));

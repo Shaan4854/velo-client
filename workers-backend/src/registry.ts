@@ -11,6 +11,7 @@ const SESSION_TTL_MS = 90_000;
 const HEARTBEAT_INTERVAL_S = 60;
 const CHALLENGE_TTL_MS = 60_000;
 const MAX_CAPE_BYTES = 1_900_000; // a Durable Object SQLite row tops out near 2 MB
+const MAX_SKIN_BYTES = 1_000_000;
 const CUSTOM_PREFIX = "custom:";
 const REDACTED = "cape_redacted";
 
@@ -100,6 +101,7 @@ export class RegistryDO {
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
   private capeOf = new Map<string, string>(); // uuid -> hash
+  private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
   private rate = new Map<string, number[]>();
   private seenToday = new Set<string>();
   private seenDay = "";
@@ -121,6 +123,7 @@ export class RegistryDO {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS mc_names (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS offline_claims (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL, secret_hash TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS capes (hash TEXT PRIMARY KEY, uuid TEXT NOT NULL, bytes BLOB NOT NULL)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS skins (uuid TEXT PRIMARY KEY, hash TEXT NOT NULL, slim INTEGER NOT NULL, bytes BLOB NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS last_looks (uuid TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
@@ -128,6 +131,7 @@ export class RegistryDO {
         if (s.expires >= now) this.sessions.set(row.token as string, s);
       }
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
+      for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
       for (const row of this.sql.exec(`SELECT hash, uuid FROM capes`)) this.capeOf.set(row.uuid as string, row.hash as string);
     });
   }
@@ -247,7 +251,15 @@ export class RegistryDO {
       case "/v1/cape/remove":
         need("POST");
         return this.capeRemove(request);
+      case "/v1/skin/upload":
+        need("POST");
+        return this.skinUpload(request, url);
+      case "/v1/skin/remove":
+        need("POST");
+        return this.skinRemove(request);
     }
+    if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
+    if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
     if (path.startsWith("/v1/social/")) return this.socialRoute(request, url, path);
     if (path.startsWith("/v1/party/")) return this.partyRoute(request, url, path);
     if (path.startsWith("/v1/cape/") && method === "GET") return this.capeDownload(path.slice("/v1/cape/".length));
@@ -705,6 +717,53 @@ export class RegistryDO {
     return json(200, { ok: true });
   }
 
+  // ---------------------------------------------------------------- offline-account skins
+  // An offline account has no Mojang skin, so other players' clients cannot get one from Mojang. The owner uploads
+  // the PNG here (64x64 or 64x32, up to 1 MB); clients that see that player look it up by uuid and draw it.
+
+  private async skinUpload(request: Request, url: URL): Promise<Response> {
+    const s = this.session(this.bearer(request));
+    if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.length > MAX_SKIN_BYTES) throw new HttpError(413, "Skin file too large (max 1 MB)");
+    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    if (bytes.length < 33 || sig.some((v, i) => bytes[i] !== v)) throw new HttpError(400, "Only PNG skins are supported");
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const w = dv.getUint32(16);
+    const h = dv.getUint32(20);
+    if (w !== 64 || (h !== 64 && h !== 32)) throw new HttpError(400, "Skin must be a 64x64 or 64x32 PNG");
+    const slim = url.searchParams.get("slim") === "1";
+    const hash = await sha256Hex(bytes);
+    this.sql.exec(`INSERT OR REPLACE INTO skins (uuid, hash, slim, bytes) VALUES (?, ?, ?, ?)`, s.uuid, hash, slim ? 1 : 0, bytes);
+    this.skinOf.set(s.uuid, { hash, slim });
+    return json(200, { skinId: hash, slim });
+  }
+
+  private async skinRemove(request: Request): Promise<Response> {
+    const s = this.session(this.bearer(request));
+    if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
+    if (!this.skinOf.has(s.uuid)) return json(200, { ok: false });
+    this.sql.exec(`DELETE FROM skins WHERE uuid = ?`, s.uuid);
+    this.skinOf.delete(s.uuid);
+    return json(200, { ok: true });
+  }
+
+  private skinOfUser(raw: string): Response {
+    const uuid = normalizeUuid(raw);
+    const skin = uuid ? this.skinOf.get(uuid) : undefined;
+    if (!skin) throw new HttpError(404, "No skin");
+    return json(200, { skinId: skin.hash, slim: skin.slim }, { "cache-control": "public, max-age=20" });
+  }
+
+  private skinDownload(hash: string): Response {
+    if (!/^[0-9a-f]{64}$/.test(hash)) throw new HttpError(404, "No such skin");
+    const row = this.sql.exec(`SELECT bytes FROM skins WHERE hash = ? LIMIT 1`, hash).toArray()[0];
+    if (!row) throw new HttpError(404, "No such skin");
+    return new Response(row.bytes as ArrayBuffer, {
+      headers: { "content-type": "image/png", "cache-control": "public, max-age=31536000, immutable" },
+    });
+  }
+
   private capeDownload(hash: string): Response {
     if (!/^[0-9a-f]{64}$/.test(hash)) throw new HttpError(404, "No such cloak");
     const row = this.sql.exec(`SELECT bytes FROM capes WHERE hash = ?`, hash).toArray()[0];
@@ -716,3 +775,4 @@ export class RegistryDO {
 }
 
 export { REDACTED };
+

@@ -46,7 +46,7 @@ public final class OfflineSkinSetting {
 		}
 		try {
 			write(file(), new Choice(skin.id(), skin.slim()));
-			return "Equipped locally - only you see it (offline account).";
+			return "Equipped (offline account) - other Velo players see it when you are connected.";
 		} catch (IOException | RuntimeException e) {
 			return "Couldn't save the skin: " + e.getMessage();
 		}

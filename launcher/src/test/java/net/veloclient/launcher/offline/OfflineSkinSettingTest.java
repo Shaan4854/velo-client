@@ -85,7 +85,7 @@ class OfflineSkinSettingTest {
 		Files.createDirectories(skins);
 		png(skins.resolve(id + ".png"), 64, 32, 0);
 		try {
-			assertEquals("Equipped locally - only you see it (offline account).",
+			assertEquals("Equipped (offline account) - other Velo players see it when you are connected.",
 					OfflineSkinSetting.equip(new net.veloclient.launcher.data.SkinLibrary.Skin(id, "Old", true, 0)));
 			assertEquals(new OfflineSkinSetting.Choice(id, true), OfflineSkinSetting.read(OfflineSkinSetting.file()));
 		} finally {
