@@ -1,0 +1,126 @@
+name: Two-player offline skin share (software GL)
+
+# Dev/test only, throwaway branch. Vanilla dedicated server + two real Velo clients (two Xvfb displays) against the live
+# Worker. Client A equips a cloak and plays every emote; client B is teleported next to A and screenshots what it sees.
+on:
+  push:
+    branches: [ci/skin-share]
+    paths: [".github/workflows/two-player-skin.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  two:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - name: Install display and software GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils openbox
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Start local backend (wrangler dev)
+        run: |
+          cd workers-backend && npm install --silent
+          nohup npx wrangler dev --port 8799 --local > ../wrangler.log 2>&1 &
+          for i in $(seq 1 60); do grep -q Ready ../wrangler.log && break; sleep 1; done
+          curl -s localhost:8799/v1/health; echo
+      - name: Start a flat-world dedicated server
+        run: |
+          MC=1.21.11
+          M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
+          J=$(curl -s "$M" | jq -r '.downloads.server.url')
+          mkdir -p srv && cd srv && curl -sL -o server.jar "$J"
+          echo 'eula=true' > eula.txt
+          printf '%s\n' 'level-type=minecraft:flat' 'online-mode=false' 'spawn-protection=0' 'gamemode=creative' 'view-distance=6' 'simulation-distance=6' 'enforce-secure-profile=false' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'difficulty=peaceful' 'motd=twoplayer' > server.properties
+          mkfifo cmd; (sleep 7200 > cmd) &
+          nohup java -Xmx1g -jar server.jar nogui < cmd > ../server.log 2>&1 &
+          for i in $(seq 1 120); do grep -q 'Done (' ../server.log 2>/dev/null && break; sleep 2; done
+          tail -3 ../server.log
+      - name: Run two clients
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: "4.5"
+          MESA_GLSL_VERSION_OVERRIDE: "450"
+          VELO_RUN_JVM_ARGS: "-Dvelo.serverUrl=http://localhost:8799 -Dvelo.twoPlayer=A -Dvelo.twoPlayer.dir=/tmp/tp -Dvelo.offlineCosmetics=true -Dvelo.ciOfflineSession=true -Xmx2g"
+        run: |
+          mkdir -p /tmp/tp /tmp/gameB
+          Xvfb :99 -screen 0 1280x720x24 > xvfb99.log 2>&1 &
+          Xvfb :98 -screen 0 1280x720x24 > xvfb98.log 2>&1 &
+          sleep 3
+          printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:6' 'simulationDistance:6' 'fancyGraphics:false' 'maxFps:20' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
+          for d in run versions/1.21.11/run 1.21.11/run /tmp/gameB; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
+          DISPLAY=:99 ./gradlew :1.21.11:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1200m --args="--quickPlayMultiplayer localhost:25565 --username Actor$((RANDOM+1000))" > clientA.log 2>&1 &
+          PID=""
+          for i in $(seq 1 200); do PID=$(pgrep -f net.fabricmc.devlaunchinjector | head -1); [ -n "$PID" ] && break; sleep 2; done
+          echo "client A java pid: $PID"
+          [ -n "$PID" ] || { echo "client A never started"; tail -30 clientA.log; exit 1; }
+          cat /proc/$PID/cmdline | tr '\0' '\n' > cmdA.txt
+          python3 - <<'PY'
+          import random, shlex
+          a = open("cmdA.txt").read().split("\n")
+          if a and a[-1] == "": a.pop()
+          out = []
+          skip = 0
+          for x in a:
+              if skip: skip -= 1; continue
+              if x.startswith("-Dvelo.twoPlayer="): out.append("-Dvelo.twoPlayer=B"); continue
+              if x == "--uuid": skip = 1; continue
+              if x == "--username": skip = 1; continue
+              if x == "--gameDir": out += [x, "/tmp/gameB"]; skip = 1; continue
+              out.append(x)
+          out += ["--username", "Viewer%d" % random.randint(1000, 9999)]
+          open("runB.sh", "w").write("cd /tmp/gameB && exec " + " ".join(shlex.quote(x) for x in out) + "\n")
+          print("A args of interest:", [x for x in a if x in ("--username", "--gameDir", "--uuid", "--quickPlayMultiplayer")])
+          PY
+          sleep 20
+          DISPLAY=:98 bash runB.sh > clientB.log 2>&1 &
+          # whole-screen safety shots of both displays every 60 s
+          mkdir -p /tmp/tp/shots /tmp/tp/screens
+          ( i=0; while true; do sleep 60; i=$((i+1)); for s in 99 98; do import -display :$s -window root /tmp/tp/screens/d$s-$(printf %03d $i).png 2>/dev/null || true; done; done ) &
+          for i in $(seq 1 240); do [ -f /tmp/tp/name-A ] && [ -f /tmp/tp/name-B ] && [ -f /tmp/tp/ready-A ] && [ -f /tmp/tp/ready-B ] && break; sleep 5; done
+          A=$(cat /tmp/tp/name-A); B=$(cat /tmp/tp/name-B); echo "players: A=$A B=$B"
+          [ -n "$A" ] && [ -n "$B" ] || { echo "players never both ready"; tail -5 clientA.log clientB.log; exit 1; }
+          sc() { echo "$1" > srv/cmd; }
+          sc "gamemode creative $A"; sc "gamemode creative $B"
+          sc "tp $A 0 -60 0"; sleep 2
+          P=0
+          for view in back front back; do
+            if [ $view = back ]; then z=-5; else z=5; fi
+            echo "== phase $P $view"
+            echo $view > /tmp/tp/view-$P
+            sc "execute as $B at $A rotated as $A run tp $B ^ ^ ^$z facing entity $A eyes"
+            sleep 1
+            echo skin > /tmp/tp/phase-$P
+            for i in $(seq 1 60); do [ -f /tmp/tp/bdone-$P ] && break; sleep 5; done
+            echo "phase $P result: $(cat /tmp/tp/bdone-$P 2>/dev/null || echo timeout)"
+            P=$((P+1))
+          done
+          echo end > /tmp/tp/phase-$P
+          sleep 10
+          echo "--- TWOPLAYER A"; grep -h TWOPLAYER clientA.log | sed 's/^.*TWOPLAYER/TWOPLAYER/' || true
+          echo "--- TWOPLAYER B"; grep -h TWOPLAYER clientB.log | sed 's/^.*TWOPLAYER/TWOPLAYER/' || true
+          ls /tmp/tp/shots | wc -l
+          pkill -f net.fabricmc.devlaunchinjector || true
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out; cp clientA.log clientB.log server.log wrangler.log cmdA.txt runB.sh xvfb99.log xvfb98.log out/ 2>/dev/null || true
+          cp -r /tmp/tp out/tp 2>/dev/null || true
+          grep -h TWOPLAYER clientA.log clientB.log | sed 's/^.*TWOPLAYER/TWOPLAYER/' > out/twoplayer.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-player-results
+          path: out
+          retention-days: 7
