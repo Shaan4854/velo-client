@@ -54,9 +54,30 @@ public abstract class TitleScreenMixin {
 		}
 	}
 
+	@org.spongepowered.asm.mixin.Shadow
+	private net.minecraft.client.realms.gui.screen.RealmsNotificationsScreen realmsNotificationGui;
+
+	/**
+	 * With the icons off, init() still creates the Realms screen but never initialises it (no client) - showing this
+	 * title screen again (back from the guide, a Velo window, a dialog) then called its onDisplayed() and crashed with
+	 * "this.client is null" (VELO-220, 1.21.1 reports). Drop the uninitialised one; vanilla null-checks it everywhere.
+	 */
+	@Inject(method = "init", at = @At("RETURN"))
+	private void velo$dropUninitRealms(CallbackInfo ci) {
+		if (realmsNotificationGui != null && net.veloclient.velo.client.gui.VeloScreens.title()) {
+			realmsNotificationGui = null;
+		}
+	}
+
 	/** The Play Deck shows the versions itself (bottom right): vanilla's "Minecraft x (n Mods)" line goes. */
+	// Full descriptor: without one the target can't be remapped (no refmap) and the injector fails at start on 1.21.11
+	//? if <1.21.6 {
+	/*@org.spongepowered.asm.mixin.injection.ModifyArg(method = "render", at = @At(value = "INVOKE",
+			target = "Lnet/minecraft/client/gui/DrawContext;drawTextWithShadow(Lnet/minecraft/client/font/TextRenderer;Ljava/lang/String;III)I"), index = 1, require = 0)
+	*///?} else {
 	@org.spongepowered.asm.mixin.injection.ModifyArg(method = "render", at = @At(value = "INVOKE",
-			target = "Lnet/minecraft/client/gui/DrawContext;drawTextWithShadow"), index = 1, require = 0)
+			target = "Lnet/minecraft/client/gui/DrawContext;drawTextWithShadow(Lnet/minecraft/client/font/TextRenderer;Ljava/lang/String;III)V"), index = 1, require = 0)
+	//?}
 	private String velo$hideVersionLine(String text) {
 		return net.veloclient.velo.client.gui.VeloScreens.title()
 				&& TitleMenu.deck(net.veloclient.velo.client.gui.title.ScreenLook.title()) ? "" : text;
@@ -148,6 +169,18 @@ public abstract class TitleScreenMixin {
 	private void velo$noRealmsIcons(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> cir) {
 		if (net.veloclient.velo.client.gui.VeloScreens.title()) {
 			cir.setReturnValue(false);
+		}
+	}
+
+	@org.spongepowered.asm.mixin.Shadow
+	private com.mojang.realmsclient.gui.screens.RealmsNotificationsScreen realmsNotificationsScreen;
+
+	// init() still creates the Realms screen with the icons off but never initialises it - added() on a second showing of
+	// this title screen then hit a null minecraft field (VELO-220). Drop the uninitialised one; vanilla null-checks it.
+	@Inject(method = "init", at = @At("RETURN"))
+	private void velo$dropUninitRealms(CallbackInfo ci) {
+		if (realmsNotificationsScreen != null && net.veloclient.velo.client.gui.VeloScreens.title()) {
+			realmsNotificationsScreen = null;
 		}
 	}
 

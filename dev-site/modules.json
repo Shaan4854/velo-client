@@ -138,6 +138,12 @@
   "category": "hud"
  },
  {
+  "id": "chat-layout",
+  "name": "Chat Layout",
+  "description": "Scale the chat, move it anywhere, and give it its own size and background.",
+  "category": "hud"
+ },
+ {
   "id": "chunk-animator",
   "name": "Chunk Animator",
   "description": "New chunks glide into place instead of popping in. Needs Sodium (comes with the launcher).",
@@ -280,6 +286,12 @@
   "name": "Discord Rich Presence",
   "description": "Shows \"Playing Velo Client\" on Discord with where you are - the menus, a world or the server.",
   "category": "qol"
+ },
+ {
+  "id": "distant-detail",
+  "name": "Distant Detail",
+  "description": "Everything past a distance is drawn in low quality: far terrain without grass, flowers and torches, with fast leaves, flat water and flat shading; far mobs, item frames and dropped items hidden; far signs without writing; no far particles; fast clouds. Presets Balanced and Max FPS.",
+  "category": "performance"
  },
  {
   "id": "emoji-chat",
@@ -474,6 +486,12 @@
   "category": "hud"
  },
  {
+  "id": "hotbar-layout",
+  "name": "Hotbar Layout",
+  "description": "Scale the hotbar and move it anywhere - hearts, hunger, XP and the action bar stay with it.",
+  "category": "hud"
+ },
+ {
   "id": "hud-style",
   "name": "HUD Style",
   "description": "One font, background and accent colour for every HUD element - Inter, Sora, Space Grotesk, Poppins and more, on glass, solid or nothing.",
@@ -490,6 +508,12 @@
   "name": "Inventory HUD",
   "description": "Shows your inventory on screen so you see what you still have mid-fight.",
   "category": "pvp"
+ },
+ {
+  "id": "inventory-scale",
+  "name": "Inventory Size",
+  "description": "Makes your inventory, chests and other containers bigger or smaller.",
+  "category": "qol"
  },
  {
   "id": "item-physics",
@@ -606,6 +630,18 @@
   "category": "rendering"
  },
  {
+  "id": "no-light",
+  "name": "No Light",
+  "description": "Skips lighting work: no smooth lighting or corner shadows, no light lookups while chunks are built and no lightmap updates - every block is flat and fully bright.",
+  "category": "performance"
+ },
+ {
+  "id": "no-texture",
+  "name": "No Texture",
+  "description": "Every block becomes one flat colour (its own average) - far less for the GPU to sample, no mipmaps. +30% FPS in our weak-PC test (software rendering, 2 cores), +12% on 26.2. Can also flatten items and mobs.",
+  "category": "performance"
+ },
+ {
   "id": "no-totem-pop",
   "name": "No Totem Pop",
   "description": "No totem flying into your face when one pops - you still hear it. Turn off the particles and the sound too if you like.",
@@ -621,6 +657,12 @@
   "id": "old-animations",
   "name": "Old Animations",
   "description": "1.7 / 1.8 animations: no cooldown hand drop, sword blocking, block-hitting, old rod and more.",
+  "category": "pvp"
+ },
+ {
+  "id": "opponent-armor",
+  "name": "Opponent Armor",
+  "description": "Tints other players' armor by durability (green to red, flashing when almost broken) and can show their armor % above their head or on your HUD.",
   "category": "pvp"
  },
  {
@@ -798,6 +840,12 @@
   "category": "qol"
  },
  {
+  "id": "sound-volume",
+  "name": "Sound Volume",
+  "description": "A volume slider for every single sound - lightning at 20 %, rain at 100 %. Search, groups and a preview button.",
+  "category": "qol"
+ },
+ {
   "id": "spawn-radius",
   "name": "Spawn Radius",
   "description": "Spheres around you showing where mobs can spawn and despawn (24 / 32 / 128 blocks), with your server's simulation distance in the legend.",
@@ -894,15 +942,15 @@
   "category": "qol"
  },
  {
-  "id": "velo-shaders",
-  "name": "Velo Shaders",
-  "description": "Beta: custom Vulkan shaders, still in development. Shaders that run on Vulkan, fully customizable: presets, waving water with reflections, warm light, nicer fog, a custom sky with sun, moon, stars and aurora, bloom and colour grading - at a fraction of the usual shader cost.",
-  "category": "rendering"
- },
- {
   "id": "youtube",
   "name": "Video Player",
   "description": "Watch YouTube, Shorts, Twitch, any video link or your own video files in a window over the game - movable, resizable, fullscreen, picture-in-picture.",
+  "category": "qol"
+ },
+ {
+  "id": "voice-chat",
+  "name": "Voice Chat",
+  "description": "Party voice: join a party and you're in voice - 3D proximity or the whole party, encrypted through Velo.",
   "category": "qol"
  },
  {

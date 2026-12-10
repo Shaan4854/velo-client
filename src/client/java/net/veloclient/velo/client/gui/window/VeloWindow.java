@@ -69,10 +69,13 @@ public abstract class VeloWindow extends Screen {
 	}
 
 	// 2026-11-24 glass: in a world, the game's own blur behind the window - not vanilla's dark gradient on top of it
-	//? if >=1.21.2 && <26.1 {
+	//? if >=1.21.5 && <26.1 {
 	@Override
 	public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
 		if (MinecraftClient.getInstance().world != null) {
+			if (VeloStyle.classic()) {
+				return;   // Classic: solid window, no blur - the dim below darkens the game instead
+			}
 			if (reuseBlur()) {
 				reusingBlur = true;
 				return;
@@ -91,6 +94,9 @@ public abstract class VeloWindow extends Screen {
 			return;
 		}
 		if (net.minecraft.client.Minecraft.getInstance().level != null) {
+			if (VeloStyle.classic()) {
+				return;   // Classic: solid window, no blur - the dim below darkens the game instead
+			}
 			if (reuseBlur()) {
 				reusingBlur = true;
 				return;
@@ -102,6 +108,29 @@ public abstract class VeloWindow extends Screen {
 		}
 	}
 	*///?}
+
+	// Before 1.21.5 vanilla draws the background (blur + darkening) from super.render - which a Velo window calls AFTER
+	// its content, so the blur frosted the window's own cards and section titles (seen on 1.21.4). The background is
+	// drawn first instead (renderBackgroundFirst), the later call does nothing; Classic has no blur at all in a world.
+	//? if <1.21.5 {
+	/*private boolean velo$backgroundDone;
+
+	@Override
+	public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+		if (velo$backgroundDone || VeloStyle.classic() && MinecraftClient.getInstance().world != null) {
+			return;
+		}
+		super.renderBackground(context, mouseX, mouseY, delta);
+	}
+	*///?}
+
+	private void renderBackgroundFirst(DrawContext context, int mouseX, int mouseY, float delta) {
+		//? if <1.21.5 {
+		/*velo$backgroundDone = false;
+		renderBackground(context, mouseX, mouseY, delta);
+		velo$backgroundDone = true;
+		*///?}
+	}
 
 	/** Set when this frame's background blurred the game (then only the window keeps it - see SharpFrame). */
 	private boolean blurredNow;
@@ -192,6 +221,17 @@ public abstract class VeloWindow extends Screen {
 	/** Called on init and after every drag movement; (re)position all child widgets from {@link #contentX()}/{@link #contentY()}. */
 	protected abstract void layoutContent();
 
+	/**
+	 * What you wear changed outside this window (the launcher's Locker): Locker-type windows lay themselves out again
+	 * so "equipped" marks follow. Others ignore it.
+	 */
+	public void lockerChangedOutside() {
+		// the Emote / Kill Effects / Pets lockers (the main Locker overrides this)
+		if (getClass().getSimpleName().endsWith("LockerScreen")) {
+			layoutContent();
+		}
+	}
+
 	protected int contentX() {
 		return windowX + PADDING + shellInset();
 	}
@@ -230,6 +270,7 @@ public abstract class VeloWindow extends Screen {
 
 	@Override
 	public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+		renderBackgroundFirst(context, mouseX, mouseY, delta);
 		float deltaSeconds = MinecraftClient.getInstance().getRenderTickCounter().getDynamicDeltaTicks() / 20f;
 		long frameNanos = System.nanoTime();
 		if (warming) {
@@ -334,7 +375,8 @@ public abstract class VeloWindow extends Screen {
 		int alpha = (int) (255 * openProgress);
 		int radius = look.radius >= 0 ? look.radius : look.style.equals("minimal") ? 6 : glassLook() ? Math.round(net.veloclient.velo.client.gui.glass.GlassPrefs.radius(14f)) : VeloStyle.RADIUS_WINDOW;
 		int accentRgb = net.veloclient.velo.client.gui.title.MenuKit.accent() & 0xFFFFFF;
-		String style = glassLook() ? "velo" : look.style;   // glass: one clean edge, no coloured glow
+		// glass: one clean edge, no coloured glow; Classic: the solid window from before the glass look
+		String style = glassLook() ? "velo" : VeloStyle.classic() ? "classic" : look.style;
 		switch (style) {
 			case "minimal" -> {
 				// flat: no shadow at all
@@ -351,7 +393,7 @@ public abstract class VeloWindow extends Screen {
 				VeloDraw.shadow(context, windowX, windowY, windowWidth, windowHeight, radius, 10, 0,
 						(Math.round(0xA0 * openProgress) << 24) | accentRgb);
 			}
-			case "solid" -> VeloDraw.shadow(context, windowX, windowY, windowWidth, windowHeight, radius, 24, 10,
+			case "solid", "classic" -> VeloDraw.shadow(context, windowX, windowY, windowWidth, windowHeight, radius, 24, 10,
 					VeloUi.withAlpha(0xFF000000, Math.round(0xB0 * openProgress)));
 			default -> {
 				// glass: no drop shadow (it shows through the translucent body as a dark band)
@@ -366,13 +408,14 @@ public abstract class VeloWindow extends Screen {
 		int glass = switch (style) {
 			case "glass" -> VeloAnim.lerpArgb(0xFF181620, theme.surface() | 0xFF000000, 0.25f);
 			case "solid" -> theme.surface() | 0xFF000000;
+			case "classic" -> VeloStyle.classicGround();
 			case "neon" -> 0xFF07060A;
 			case "glow" -> VeloAnim.lerpArgb(0xFF0C0A0A, 0xFF000000 | accentRgb, 0.05f);
 			default -> 0xFF141418;
 		};
 		int baseAlpha = switch (style) {
 			case "glass" -> 0xA8;
-			case "solid" -> 0xFF;
+			case "solid", "classic" -> 0xFF;
 			default -> 0xA4;   // frosted glass over the softly blurred game
 		};
 		if (glassLook()) {
@@ -400,9 +443,19 @@ public abstract class VeloWindow extends Screen {
 			holeCorners(context, hole, surface);
 		}
 		if (style.equals("glass")) {
-			// a soft sheen across the top, like frosted glass catching light
-			context.fillGradient(windowX + 1, windowY + 1, windowX + windowWidth - 1, windowY + Math.min(windowHeight, 90),
-					VeloUi.withAlpha(0xFFFFFFFF, Math.round(0x14 * openProgress)), 0x00FFFFFF);
+			// a soft sheen across the top, like frosted glass catching light - kept inside the rounded corners (a plain
+			// rectangle showed square corners over the round ones, VELO-130)
+			int sheenBottom = windowY + Math.min(windowHeight, 90);
+			int split = Math.min(sheenBottom, windowY + radius);
+			int top = Math.round(0x14 * openProgress);
+			int mid = Math.round(top * (1f - (split - windowY - 1) / (float) Math.max(1, sheenBottom - windowY - 1)));
+			if (split > windowY + 1 && windowWidth > radius * 2) {
+				context.fillGradient(windowX + radius, windowY + 1, windowX + windowWidth - radius, split,
+						VeloUi.withAlpha(0xFFFFFFFF, top), VeloUi.withAlpha(0xFFFFFFFF, mid));
+			}
+			if (sheenBottom > split) {
+				context.fillGradient(windowX + 1, split, windowX + windowWidth - 1, sheenBottom, VeloUi.withAlpha(0xFFFFFFFF, mid), 0x00FFFFFF);
+			}
 		} else if (style.equals("glow") || style.equals("neon")) {
 			// the accent rises from the header line
 			context.fillGradient(windowX + 1, windowY + 1, windowX + windowWidth - 1, windowY + HEADER_HEIGHT,
@@ -742,8 +795,10 @@ public abstract class VeloWindow extends Screen {
 
 	/** Glass header: the Velo icon, the title in Geist, and the tabs as pills (the active one white, gliding over). */
 	private void renderGlassHeader(DrawContext context, int mouseX, int mouseY, int alpha, String[] tabs) {
+		// logo, title capitals and tab pills share one centre line: the header's middle (measured on screen 2026-12-05 -
+		// the capitals sat 3.5 px above the logo's centre)
 		int logo = 14;
-		int ly = windowY + (HEADER_HEIGHT - logo) / 2 + 1;
+		int ly = windowY + (HEADER_HEIGHT - logo) / 2;
 		int gs = net.veloclient.velo.client.util.ClientCompat.guiScale();
 		Identifier tex = net.veloclient.velo.client.gui.drawer.CrispIcons.get(LOGO, logo * gs);
 		if (tex != null) {
@@ -757,9 +812,14 @@ public abstract class VeloWindow extends Screen {
 		Text title = net.veloclient.velo.client.gui.title.MenuKit.title13(this.title.getString());
 		int tx = windowX + PADDING + logo + 7;
 		int titleY = windowY + (HEADER_HEIGHT - 10) / 2 + 1;
+		// Geist 13's capitals sit high in the line: 2.5 px down, snapped to whole screen pixels so the text stays crisp
+		float drop = Math.round(2.5f * gs) / (float) gs;
+		context.getMatrices().pushMatrix();
+		context.getMatrices().translate(0f, drop);
 		net.veloclient.velo.client.gui.title.MenuKit.text(context, this.textRenderer,
 				net.veloclient.velo.client.gui.title.MenuKit.fit(this.textRenderer, title, windowWidth - PADDING * 2 - 60), tx, titleY,
 				VeloUi.withAlpha(0xFFFFFFFF, alpha));
+		context.getMatrices().popMatrix();
 		if (tabs == null || tabs.length == 0) {
 			tabX = new int[0];
 			return;
@@ -1145,7 +1205,7 @@ public abstract class VeloWindow extends Screen {
 
 	// ---- 1.21.1: vanilla input still comes as numbers; the screens use 1.21.9's event objects ----
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*public boolean keyPressed(net.veloclient.velo.client.compat.KeyInput input) {
 		return super.keyPressed(input.key(), input.scancode(), input.modifiers());
 	}
@@ -1174,7 +1234,7 @@ public abstract class VeloWindow extends Screen {
 	}
 	*///?}
 	private boolean velo$superMouseClicked(net.minecraft.client.gui.Click c, boolean d) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseClicked(c.x(), c.y(), c.button());
 		*///?} else {
 		return super.mouseClicked(c, d);
@@ -1182,7 +1242,7 @@ public abstract class VeloWindow extends Screen {
 	}
 
 	private boolean velo$superMouseDragged(net.minecraft.client.gui.Click c, double dx, double dy) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseDragged(c.x(), c.y(), c.button(), dx, dy);
 		*///?} else {
 		return super.mouseDragged(c, dx, dy);
@@ -1190,14 +1250,14 @@ public abstract class VeloWindow extends Screen {
 	}
 
 	private boolean velo$superMouseReleased(net.minecraft.client.gui.Click c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseReleased(c.x(), c.y(), c.button());
 		*///?} else {
 		return super.mouseReleased(c);
 		//?}
 	}
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*@Override
 	public boolean mouseClicked(double x, double y, int button) {
 		return mouseClicked(new net.veloclient.velo.client.compat.Click(x, y, button), net.veloclient.velo.client.compat.Click.doubled(x, y, button));

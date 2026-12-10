@@ -5,14 +5,14 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.narration.NarrationMessageBuilder;
 import net.minecraft.client.gui.widget.ClickableWidget;
 //? if <26.1 {
-//? if >=1.21.2 {
+//? if >=1.21.5 {
 import net.minecraft.client.render.entity.EntityRenderManager;
 //?}
 import net.minecraft.client.render.entity.EntityRenderer;
-//? if >=1.21.2 {
+//? if >=1.21.5 {
 import net.minecraft.client.render.entity.state.EntityRenderState;
 //?}
-//? if >=1.21.2 {
+//? if >=1.21.5 {
 import net.minecraft.client.render.entity.state.LivingEntityRenderState;
 //?}
 import net.minecraft.entity.EntityPose;
@@ -141,7 +141,7 @@ public final class EntityPreviewWidget extends ClickableWidget {
 		if (player == null) {
 			return;
 		}
-		//? if >=1.21.2 {
+		//? if >=1.21.5 {
 		var pose = context.getMatrices();
 		org.joml.Vector2f a = pose.transformPosition(x1, y1, new org.joml.Vector2f());
 		org.joml.Vector2f b = pose.transformPosition(x2, y2, new org.joml.Vector2f());
@@ -151,12 +151,27 @@ public final class EntityPreviewWidget extends ClickableWidget {
 		x2 = Math.round(b.x);
 		y2 = Math.round(b.y);
 		//?}
+		// A HUD element scaled or squeezed to nothing (or a tiny window) gives an empty or inverted box; the picture-in-
+		// picture texture is made from it and a negative size crashes the game with OpenGL error 1281 (VELO-232).
+		if (x2 - x1 < 2 || y2 - y1 < 2) {
+			return;
+		}
 		boolean armor = hideArmor;
 		hideArmor = false;
 		try {
 			drawRotatableEntity(context, x1, y1, x2, y2, size, yawDegrees, player, null, false);
 		} finally {
 			hideArmor = armor;
+		}
+	}
+
+	/** Your player in a module preview box, standing and sized like this widget's; {@code hurtPulse} as {@link #hurtPulse()}. */
+	public static void drawPreviewDoll(DrawContext context, int x, int y, int width, int height, boolean hurtPulse) {
+		hurtNow = hurtPulse && System.currentTimeMillis() % 1400 < 350;
+		try {
+			drawDoll(context, x, y, x + width, y + height, Math.round(Math.min(width, height) * 2 / 5f), 20f);
+		} finally {
+			hurtNow = false;
 		}
 	}
 
@@ -204,7 +219,7 @@ public final class EntityPreviewWidget extends ClickableWidget {
 		int size = Math.round(Math.min(getWidth(), getHeight()) * 2 / 5f * zoom);
 		// The entity is drawn as its own picture-in-picture element, which ignores the GUI pose: map the box (dense Velo
 		// windows, the window open animation) by hand.
-		//? if >=1.21.2 {
+		//? if >=1.21.5 {
 		var pose = context.getMatrices();
 		org.joml.Vector2f a = pose.transformPosition(x1, y1, new org.joml.Vector2f());
 		org.joml.Vector2f b = pose.transformPosition(x2, y2, new org.joml.Vector2f());
@@ -214,6 +229,9 @@ public final class EntityPreviewWidget extends ClickableWidget {
 		x2 = Math.round(b.x);
 		y2 = Math.round(b.y);
 		//?}
+		if (x2 - x1 < 2 || y2 - y1 < 2) {
+			return;   // too small a window: an empty or inverted box would make a negative-size texture (VELO-232)
+		}
 
 		if (player == null) {
 			// No world yet (title screen): your skin and cosmetics on a bare render state.
@@ -226,7 +244,7 @@ public final class EntityPreviewWidget extends ClickableWidget {
 
 	}
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*// 1.21.1 draws the entity itself inside the GUI pose; turned by setting its yaw for the one draw.
 	private static void drawRotatableEntity(DrawContext context, int x1, int y1, int x2, int y2, int size, float yawDegrees, net.minecraft.entity.LivingEntity entity,
 			net.veloclient.velo.client.cosmetics.wings.WingsPreview.Tag wingsTag, boolean tagged) {
@@ -443,7 +461,7 @@ public final class EntityPreviewWidget extends ClickableWidget {
 	}
 	*///?}
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*@Override
 	public boolean mouseDragged(double mouseX, double mouseY, int button, double offsetX, double offsetY) {
 		if (dragging) {

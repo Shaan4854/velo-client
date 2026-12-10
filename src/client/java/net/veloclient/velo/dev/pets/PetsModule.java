@@ -35,7 +35,12 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 				{"ghost", "Boo the Ghost"}, {"owl", "Aurora Owl"}, {"panda", "Momo the Red Panda"}, {"jelly", "Nebula Jelly"}, {"moon", "Luna the Pyjama Moon"},
 				{"shark", "Finn the Sky Shark"}, {"reindeer", "Jingle the Reindeer"},
 				{"kitsune", "Yuki the Kitsune"}, {"penguin", "Pebble the Penguin"}, {"hedgehog", "Piko the Hedgehog"}, {"toucan", "Toco the Toucan"},
-				{"monkey", "Kiki the Capuchin"}, {"tiger", "Raja the Tiger Cub"}, {"mini", "Mini-Me"}};
+				{"monkey", "Kiki the Capuchin"}, {"tiger", "Raja the Tiger Cub"}, {"mini", "Mini-Me"},
+				// the block pets (tools/cosmetics/blockpets)
+				{"dragon", "Sprout the Dragonling"}, {"fox", "Rusty the Fox"}, {"cat", "Miso the Cat"}, {"bunny", "Clover the Bunny"},
+				{"frog", "Puddle the Frog"}, {"turtle", "Moss the Turtle"}, {"bee", "Bizzy the Bee"}, {"capybara", "Yuzu the Capybara"},
+				{"drone", "Bolt the Helper Drone"}, {"salamander", "Nixie the Salamander"}, {"dolphin", "Echo the Dolphin"},
+				{"hamster", "Peanut the Hamster"}, {"chameleon", "Kiwi the Chameleon"}};
 		for (String[] p : all) {
 			// The reindeer is a Christmas pet: only around in December.
 			if (!"reindeer".equals(p[0]) || java.time.LocalDate.now().getMonthValue() == 12) {
@@ -69,7 +74,10 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 	/** The pet you picked ("" = none) - kept per account in config/accounts/<uuid>/pets.json, shared with the launcher's Locker. */
 	private static String pet = readPet();
 	private static long petStamp;
+	/** How big the pets are drawn (yours and others'), 50-150%: the module's "Size" and the Locker's slider are this one value. */
 	private double size = 1.0;
+	static final double SIZE_MIN = 0.5;
+	static final double SIZE_MAX = 1.5;
 	private String hitReaction = "Not In PvP Fights";
 	private boolean celebrateKills = true;
 	/** Hide every pet (yours and others') while you're fighting: a hit dealt or taken in the last 6 seconds. */
@@ -161,6 +169,60 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		m.showInFirstPerson = true;
 		m.shape = null;
 		m.brain = null;
+	}
+
+	/** The pet size (1 = as made) - shared by the module's settings and the Locker's slider. */
+	static double size() {
+		return instance == null ? 1.0 : instance.size;
+	}
+
+	/** Sets the pet size, snapped to 5% steps (the profile saves it with the module's other settings). */
+	static void setSize(double value) {
+		if (instance != null) {
+			instance.size = snapSize(value);
+		}
+	}
+
+	static double snapSize(double value) {
+		return Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(value * 20) / 20.0));
+	}
+
+	static String sizeLabel(double value) {
+		return Math.round(value * 100) + "%";
+	}
+
+	private static volatile boolean tourPerch;
+
+	/**
+	 * Dev-only (screenshot tour): shows {@code id} (null: none) at {@code size}, straight on your shoulder; {@code old}
+	 * draws the shoulder the way it was before the 2026-12-03 fix. Run with an isolated home.
+	 */
+	public static void tourShoulder(String id, double size, boolean old) {
+		PetsModule m = instance;
+		if (m == null) {
+			return;
+		}
+		preview = id;
+		m.setEnabled(id != null);
+		m.ride = false;
+		m.tricks = true;
+		m.sleepAfter = 180;
+		m.showInFirstPerson = true;
+		m.hideWhileFighting = false;
+		m.size = size;
+		PetBrain.tourOldShoulder = old;
+		tourPerch = id != null;
+	}
+
+	/** Dev-only (screenshot tour): picks {@code id} for the Locker and sets the size its slider shows. */
+	public static void tourLocker(String id, double size) {
+		setPet(id);
+		setSize(size);
+	}
+
+	/** Dev-only (screenshot tour): back onto the shoulder at once (after a walk). */
+	public static void tourPerchAgain() {
+		tourPerch = true;
 	}
 
 	/** Turns the Pets module on (after taking a pet out in the Store). */
@@ -263,6 +325,7 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 				}
 			}
 			brain.emoting(net.veloclient.velo.client.emotes.Emotes.playing(key));
+			brain.crouch(sneaking(other));
 			brain.update(dt, pos[0], pos[1], pos[2], bodyYaw(other), other.getYaw(), (float) m.size, ground, m, 0f);
 			out.add(new Frame(brain, pos[0], pos[1], pos[2], (float) (pos[0] - cam[0]), (float) (pos[1] - cam[1]), (float) (pos[2] - cam[2]),
 					id.equals("mini") ? skinTexture(other) : null));
@@ -322,6 +385,9 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 	*///?}
 
 	/** The pet you have ("" for none). */
+	/** A pet shown on you without owning it, like the Locker's try-on (the cosmetics benchmark). */
+	public static volatile String preview;
+
 	static String pet() {
 		return pet;
 	}
@@ -329,11 +395,14 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 	/** Picks a pet ("" for none): saved for the launcher, and into the look you have on. */
 	static void setPet(String id) {
 		pet = id == null ? "" : id;
+		if (!pet.isEmpty()) {
+			net.veloclient.velo.client.cosmetics.LockerVisibility.show("pets");   // equipped means visible: Pets on
+		}
 		try {
 			com.google.gson.JsonObject json = new com.google.gson.JsonObject();
 			json.addProperty("pet", pet.isEmpty() ? null : pet);
 			java.nio.file.Files.createDirectories(petFile().getParent());
-			java.nio.file.Files.writeString(petFile(), json.toString());
+			net.veloclient.velo.config.AtomicFiles.write(petFile(), json.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			petStamp = java.nio.file.Files.getLastModifiedTime(petFile()).toMillis();
 		} catch (Exception ignored) {
 			// only this session has it
@@ -480,18 +549,23 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 			return null;
 		}
 		LivingEntity self = PvpCompat.localPlayer();
-		if (self == null || pet.isEmpty() || !owns(pet)) {
+		String shown = preview != null ? preview : pet;
+		if (self == null || shown.isEmpty() || preview == null && !owns(shown)) {
 			m.brain = null;
 			return null;
 		}
 		// Mini-Me comes in both arm widths, matching your skin
-		String id = "mini".equals(pet) && !slimSkin(self) ? "mini_wide" : pet;
+		String id = "mini".equals(shown) && !slimSkin(self) ? "mini_wide" : shown;
 		if (m.brain == null || !m.brain.model.id.equals(id)) {
 			PetModel model = PetModel.load(id);
 			if (model == null) {
 				return null;
 			}
 			m.brain = new PetBrain(model);
+		}
+		if (tourPerch) {
+			tourPerch = false;
+			m.brain.tourHold("perch");
 		}
 		long now = System.nanoTime();
 		// Hidden in first person (not riding): nobody sees the pose, it only has to keep following - 60 Hz is plenty
@@ -533,6 +607,7 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		m.brain.stay(m.staying && !riding);
 		m.brain.front(false); // its normal spot beside/behind you, also in first person - ahead of you it got in the way
 		m.brain.emoting(m.emoteAlong && net.veloclient.velo.client.emotes.Emotes.localEmote() != null);
+		m.brain.crouch(sneaking(self));
 		m.brain.update(dt, pos[0], pos[1], pos[2], bodyYaw(self), self.getYaw(), (float) m.size, ground, m, riding ? m.rideScale : 0f);
 		double[] cam = PvpCompat.cameraPos();
 		if (!m.showInFirstPerson && firstPerson()) {
@@ -555,7 +630,7 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 
 	//? if <26.1 {
 	private static Object skinTexture(LivingEntity self) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return self instanceof net.minecraft.client.network.AbstractClientPlayerEntity p ? p.getSkinTextures().texture() : null;
 		*///?} else {
 		return self instanceof net.minecraft.client.network.AbstractClientPlayerEntity p ? p.getSkin().body().texturePath() : null;
@@ -563,7 +638,7 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 	}
 
 	private static boolean slimSkin(LivingEntity self) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return self instanceof net.minecraft.client.network.AbstractClientPlayerEntity p && p.getSkinTextures().model() == net.minecraft.client.util.SkinTextures.Model.SLIM;
 		*///?} else {
 		return self instanceof net.minecraft.client.network.AbstractClientPlayerEntity p && p.getSkin().model() == net.minecraft.entity.player.PlayerSkinType.SLIM;
@@ -610,6 +685,15 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		*///?}
 	}
 
+	/** In the sneaking pose (the model's shoulders are lower). */
+	private static boolean sneaking(LivingEntity entity) {
+		//? if <26.1 {
+		return entity.isInSneakingPose();
+		//?} else {
+		/*return entity.isCrouching();
+		*///?}
+	}
+
 	private static float bodyYaw(LivingEntity entity) {
 		//? if <26.1 {
 		return entity.bodyYaw;
@@ -645,7 +729,7 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 				KeybindConfig.field("Sit & Stay / Come Back Key", STAY_KEY),
 				KeybindConfig.field("Trick Key", TRICK_KEY),
 				new ConfigField.ToggleField("Show Other Players' Pets", () -> showOthers, v -> showOthers = v),
-				new ConfigField.SliderField("Size", 0.5, 1.5, () -> size, v -> size = Math.round(v * 20) / 20.0, v -> Math.round(v * 100) + "%"),
+				new ConfigField.SliderField("Size", SIZE_MIN, SIZE_MAX, () -> size, v -> size = snapSize(v), PetsModule::sizeLabel),
 				new ConfigField.ChoiceField("React When You're Hit", HIT_OPTIONS, () -> hitReaction, v -> hitReaction = v),
 				new ConfigField.ToggleField("Celebrate Your Kills", () -> celebrateKills, v -> celebrateKills = v),
 				new ConfigField.ToggleField("Tricks, Shoulder Ride & Sleep When Idle", () -> tricks, v -> tricks = v),

@@ -93,7 +93,7 @@ final class PetDetailScreen extends VeloWindow {
 		VeloDraw.fillRounded(context, px, py, PREVIEW_WIDTH, ph, 8, 0xFF0E0E14);
 		int size = Math.min(PREVIEW_WIDTH - 8, ph - 8);
 		context.enableScissor(px + 1, py + 1, px + PREVIEW_WIDTH - 1, py + ph - 1);
-		if (!PetPreviews.draw(context, petId, px + (PREVIEW_WIDTH - size) / 2, py + (ph - size) / 2, size)) {
+		if (!PetPreviews.draw(context, petId, px + (PREVIEW_WIDTH - size) / 2, py + (ph - size) / 2, size, true)) {
 			String loading = "Loading the preview...";
 			context.drawTextWithShadow(this.textRenderer, loading, px + (PREVIEW_WIDTH - this.textRenderer.getWidth(loading)) / 2, py + ph / 2 - 4, VeloStyle.textMuted());
 		}
@@ -112,7 +112,7 @@ final class PetDetailScreen extends VeloWindow {
 			context.drawTextWithShadow(this.textRenderer, lines.get(i), ix, y + 32 + i * 10, VeloStyle.textMuted());
 		}
 		List<String> how = VeloUi.wrap("Follows you everywhere, does tricks when you stand still, sits on your shoulder and celebrates your kills."
-				+ " Every Velo player around you sees it. Size and tricks: the Pets module.", iw);
+				+ " Every Velo player around you sees it. Size: Locker > Pets. Tricks: the Pets module.", iw);
 		for (int i = 0; i < Math.min(4, how.size()); i++) {
 			context.drawTextWithShadow(this.textRenderer, how.get(i), ix, y + 100 + i * 10, VeloStyle.textMuted());
 		}

@@ -128,20 +128,68 @@ public final class ServerCompat {
 		resetVanillaList(s);
 	}
 
-	/** Starts a ping if this server hasn't been pinged yet. */
-	public static void pingIfNeeded(Screen s, Server server, Runnable changed) {
-		net.minecraft.client.network.ServerInfo info = server.info;
-		if (info.getStatus() != net.minecraft.client.network.ServerInfo.Status.INITIAL) {
+	/** Puts servers.dat in this order (an insertion done as swaps, then saved) and refreshes vanilla's hidden list. */
+	public static void reorder(Screen s, List<Server> order) {
+		net.minecraft.client.option.ServerList list = screen(s).getServerList();
+		if (list == null) {
 			return;
 		}
+		for (int i = 0; i < order.size() && i < list.size(); i++) {
+			for (int j = i; j < list.size(); j++) {
+				if (list.get(j) == order.get(i).info) {
+					if (j != i) {
+						list.swapEntries(i, j);
+					}
+					break;
+				}
+			}
+		}
+		list.saveFile();
+		resetVanillaList(s);
+	}
+
+	/** Starts a ping if this server hasn't been pinged yet. */
+	public static void pingIfNeeded(Screen s, Server server, Runnable changed) {
+		if (server.info.getStatus() != net.minecraft.client.network.ServerInfo.Status.INITIAL) {
+			return;
+		}
+		start(screen(s).getServerListPinger(), server.info, true, changed);
+	}
+
+	/** A pinger of its own, for a server outside the list (the direct-connect preview): tick it while it's used. */
+	public static Object newPinger() {
+		return new net.minecraft.client.network.MultiplayerServerListPinger();
+	}
+
+	public static void tickPinger(Object pinger) {
+		((net.minecraft.client.network.MultiplayerServerListPinger) pinger).tick();
+	}
+
+	/** Closes every connection the pinger still has open (a stale ping, the screen closed). */
+	public static void cancelPinger(Object pinger) {
+		((net.minecraft.client.network.MultiplayerServerListPinger) pinger).cancel();
+	}
+
+	/** Pings {@code server} (again) with {@code pinger} - vanilla's status handshake; nothing is written to servers.dat. */
+	public static void ping(Object pinger, Server server, Runnable changed) {
+		start((net.minecraft.client.network.MultiplayerServerListPinger) pinger, server.info, false, changed);
+	}
+
+	/** True when vanilla would let Join connect to {@code address}. */
+	public static boolean validAddress(String address) {
+		return net.minecraft.client.network.ServerAddress.isValid(address);
+	}
+
+	private static void start(net.minecraft.client.network.MultiplayerServerListPinger pinger, net.minecraft.client.network.ServerInfo info,
+			boolean save, Runnable changed) {
 		info.setStatus(net.minecraft.client.network.ServerInfo.Status.PINGING);
 		info.label = Text.empty();
 		info.playerCountLabel = Text.empty();
 		MinecraftClient client = MinecraftClient.getInstance();
-		net.minecraft.client.network.MultiplayerServerListPinger pinger = screen(s).getServerListPinger();
 		PINGS.submit(() -> {
 			try {
-				Runnable saver = () -> client.execute(() -> net.minecraft.client.option.ServerList.updateServerListEntry(info));
+				Runnable saver = !save ? () -> {
+				} : () -> client.execute(() -> net.minecraft.client.option.ServerList.updateServerListEntry(info));
 				Runnable done = () -> {
 					//? if >=1.21.10 {
 					int protocol = net.minecraft.SharedConstants.getGameVersion().protocolVersion();
@@ -353,19 +401,62 @@ public final class ServerCompat {
 		resetVanillaList(s);
 	}
 
-	public static void pingIfNeeded(Screen s, Server server, Runnable changed) {
-		net.minecraft.client.multiplayer.ServerData info = server.info;
-		if (info.state() != net.minecraft.client.multiplayer.ServerData.State.INITIAL) {
+	public static void reorder(Screen s, List<Server> order) {
+		net.minecraft.client.multiplayer.ServerList list = screen(s).getServers();
+		if (list == null) {
 			return;
 		}
+		for (int i = 0; i < order.size() && i < list.size(); i++) {
+			for (int j = i; j < list.size(); j++) {
+				if (list.get(j) == order.get(i).info) {
+					if (j != i) {
+						list.swap(i, j);
+					}
+					break;
+				}
+			}
+		}
+		list.save();
+		resetVanillaList(s);
+	}
+
+	public static void pingIfNeeded(Screen s, Server server, Runnable changed) {
+		if (server.info.state() != net.minecraft.client.multiplayer.ServerData.State.INITIAL) {
+			return;
+		}
+		start(screen(s).getPinger(), server.info, true, changed);
+	}
+
+	public static Object newPinger() {
+		return new net.minecraft.client.multiplayer.ServerStatusPinger();
+	}
+
+	public static void tickPinger(Object pinger) {
+		((net.minecraft.client.multiplayer.ServerStatusPinger) pinger).tick();
+	}
+
+	public static void cancelPinger(Object pinger) {
+		((net.minecraft.client.multiplayer.ServerStatusPinger) pinger).removeAll();
+	}
+
+	public static void ping(Object pinger, Server server, Runnable changed) {
+		start((net.minecraft.client.multiplayer.ServerStatusPinger) pinger, server.info, false, changed);
+	}
+
+	public static boolean validAddress(String address) {
+		return net.minecraft.client.multiplayer.resolver.ServerAddress.isValidAddress(address);
+	}
+
+	private static void start(net.minecraft.client.multiplayer.ServerStatusPinger pinger, net.minecraft.client.multiplayer.ServerData info,
+			boolean save, Runnable changed) {
 		info.setState(net.minecraft.client.multiplayer.ServerData.State.PINGING);
 		info.motd = net.minecraft.network.chat.Component.empty();
 		info.status = net.minecraft.network.chat.Component.empty();
 		MinecraftClient client = MinecraftClient.getInstance();
-		net.minecraft.client.multiplayer.ServerStatusPinger pinger = screen(s).getPinger();
 		PINGS.submit(() -> {
 			try {
-				Runnable saver = () -> client.execute(() -> net.minecraft.client.multiplayer.ServerList.saveSingleServer(info));
+				Runnable saver = !save ? () -> {
+				} : () -> client.execute(() -> net.minecraft.client.multiplayer.ServerList.saveSingleServer(info));
 				Runnable done = () -> {
 					info.setState(info.protocol == net.minecraft.SharedConstants.getCurrentVersion().protocolVersion()
 							? net.minecraft.client.multiplayer.ServerData.State.SUCCESSFUL : net.minecraft.client.multiplayer.ServerData.State.INCOMPATIBLE);

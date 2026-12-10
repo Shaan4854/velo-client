@@ -44,7 +44,17 @@ public final class VeloServerApp {
 	/** Installs, daily actives and online samples for the owner panel. */
 	private static StatsService stats;
 	private static OgBadge og;
+
+	/** A website sign-in / visit by a signed-in player: counts as "web" activity (and its country) for the day. */
+	static void webActive(String uuid, String ip) {
+		StatsService s = stats;
+		if (s != null && uuid != null) {
+			s.active(uuid, SessionRegistry.KIND_WEB, ip);
+		}
+	}
 	private static PartnerPlayRewards partnerRewards;
+	/** Every player's uploaded cloaks and the Community gallery (the Locker's cloak tabs). */
+	static CloakUploads cloakUploads;
 
 	public static void main(String[] args) throws IOException {
 		int port = resolvePort();
@@ -52,6 +62,7 @@ public final class VeloServerApp {
 		OnlineFeed onlineFeed = new OnlineFeed(registry);
 		Path dataDir = Path.of(envOr("VELO_DATA_DIR", "data")).toAbsolutePath();
 		CapeStore capes = new CapeStore(dataDir);
+		cloakUploads = new CloakUploads(dataDir, capes);
 		social = new SocialService(dataDir, registry);
 		String adminToken = envOr("VELO_ADMIN_TOKEN", null);
 		try {
@@ -76,6 +87,8 @@ public final class VeloServerApp {
 		java.util.Map<String, Integer> oldPrices = new java.util.HashMap<>();
 		store.config().items.forEach(i -> oldPrices.put(i.id(), i.price()));
 		cosmetics.seedFromClasspath("/cosmetics-seed/", oldPrices);
+		// the art the game and the launcher no longer carry (tools/assets/remote_assets.py), served by AssetRoutes
+		cosmetics.seedAssets("/cosmetics-seed/");
 		store.setCosmetics(cosmetics);
 
 		try {
@@ -125,12 +138,22 @@ public final class VeloServerApp {
 		SocialRoutes.register(server, registry, social);
 		PartyService parties = new PartyService(social);
 		PartyRoutes.register(server, registry, social, parties);
+		// Party voice: encrypted Opus over UDP (VELO_VOICE_PORT, default 25600/udp), keys exchanged over this HTTPS API.
+		VoiceService voice = new VoiceService(social, parties, staff, dataDir, envOr("VELO_VOICE_HOST", envOr("VELO_RELAY_HOST", "api.velo-client.com")),
+				Integer.parseInt(envOr("VELO_VOICE_PORT", "25600")));
+		VoiceRoutes.register(server, registry, social, voice);
+		try {
+			new VoiceRelay(voice, Integer.parseInt(envOr("VELO_VOICE_PORT", "25600"))).start();
+		} catch (IOException e) {
+			System.out.println("[voice] Couldn't start the party voice relay: " + e.getMessage());
+		}
 		ReportService reportService = new ReportService(dataDir);
 		store.setPartnerCodes(new net.veloclient.server.store.PartnerCodes(dataDir));
 		StoreRoutes.register(server, registry, store, dataDir);
 		StoreRoutes.setPanelOwner(store.firstOwnerUuid());
 		WebRoutes.register(server, registry, social, new SkinService(dataDir));
 		CosmeticsRoutes.register(server, registry, store, cosmetics, adminToken);
+		AssetRoutes.register(server, registry, store, staff, cosmetics);
 		// Discord: linking (unlocks the Velo Neon cape) and announcements through channel webhooks.
 		DiscordLinks discordLinks = new DiscordLinks(dataDir, store);
 		partnerRewards = new PartnerPlayRewards(dataDir, store);
@@ -158,6 +181,8 @@ public final class VeloServerApp {
 		store.setStaffLookup(uuid -> staff.isStaff(uuid) || rolePlus.has(uuid));
 		registry.setPlusLookup(store::isPlus);
 		StaffRoutes.register(server, registry, staff, social, parties, capes, store, cosmetics, discordLinks, announcer, adminToken);
+		StaffRoutes.voiceClips = voice.clips();
+		StaffRoutes.registerVoice(server, registry, staff, social, store, announcer, voice);
 		StaffRoutes.registerRolePlus(server, discordLinks, rolePlus, adminToken);
 		PlusTokens plusTokens = new PlusTokens(envOr("VELO_PLUS_SIGNING_KEY", null));
 		AddonStore addonStore = new AddonStore(dataDir);
@@ -247,6 +272,9 @@ public final class VeloServerApp {
 				uuid -> store.isOwner(uuid, social.usernameOf(uuid)) ? StaffService.MANAGER : staff.level(uuid));
 		ModerationRoutes.register(server, registry, moderation, staff, social, store, clipShares, worlds, capes, reportService,
 				envOr("VELO_SITE_URL", "https://velo-client.com"));
+		// Locker cloak tabs: My Uploads + Community, and their staff review list.
+		cloakUploads.importReviewed(moderation::capeReviewed);
+		CloakRoutes.register(server, registry, capes, cloakUploads, store, social, moderation, staff);
 		NewsRoutes.register(server, registry, new NewsService(dataDir), reportService, store, adminToken);
 		new DoctorService(dataDir).register(server, registry, reportService, adminToken);
 		new ProfileShareService(dataDir).register(server, registry);
@@ -257,6 +285,17 @@ public final class VeloServerApp {
 		SchematicRoutes.register(server, registry, schematics, store);
 		server.createContext("/v1/admin/cape/remove", exchange -> handle(exchange, "POST", ex -> handleAdminCapeRemove(ex, capes, adminToken)));
 		PanelRoutes.register(server, registry, stats, store, adminToken);
+		// Countries page: DB-IP Country Lite (offline, monthly). The table on disk is read now so the first heartbeats count;
+		// the monthly download runs in the background and is checked once a day.
+		GeoIpCountry geoIp = new GeoIpCountry(dataDir);
+		geoIp.loadLocal();
+		stats.geo(geoIp);
+		PanelRoutes.registerCountries(server, stats, adminToken);
+		Executors.newSingleThreadScheduledExecutor(r -> {
+			Thread t = new Thread(r, "velo-geoip");
+			t.setDaemon(true);
+			return t;
+		}).scheduleAtFixedRate(geoIp::refresh, 10, 24 * 3600, TimeUnit.SECONDS);
 		try {
 			new PerfService(dataDir).register(server, adminToken);
 			new TierService().register(server);
@@ -267,6 +306,9 @@ public final class VeloServerApp {
 		// Creators page: the list is the owner's, channel numbers/pictures/latest videos refresh themselves every 3 hours.
 		CreatorService creators = new CreatorService(dataDir, envOr("VELO_YTDLP", "yt-dlp"));
 		PlusFeatureRoutes.registerCreators(server, registry, store, creators);
+		// Home page video feed: Velo's own channel + the creators' Velo videos, refreshed right after the creators.
+		VideoService videos = new VideoService(dataDir, envOr("VELO_YTDLP", "yt-dlp"));
+		PlusFeatureRoutes.registerVideos(server, registry, store, videos);
 		Executors.newSingleThreadScheduledExecutor(r -> {
 			Thread t = new Thread(r, "velo-creators");
 			t.setDaemon(true);
@@ -276,6 +318,11 @@ public final class VeloServerApp {
 				creators.refreshAll();
 			} catch (RuntimeException e) {
 				System.err.println("[velo] creators refresh: " + e);
+			}
+			try {
+				videos.refresh(creators.channels());
+			} catch (RuntimeException e) {
+				System.err.println("[velo] videos refresh: " + e);
 			}
 		}, 20, 3 * 3600, TimeUnit.SECONDS);
 		SocialStatsService socials = new SocialStatsService(dataDir, envOr("VELO_YTDLP", "yt-dlp"), envOr("VELO_YOUTUBE_API_KEY", null));
@@ -294,6 +341,7 @@ public final class VeloServerApp {
 		}).scheduleAtFixedRate(() -> {
 			int[] live = registry.countsByKind();
 			stats.sample(live[0], live[1], live[2]);
+			stats.sampleCountries(registry.liveUuidKinds());
 		}, 1, 5, TimeUnit.MINUTES);
 
 		// Expired sessions/challenges are already ignored by every lookup
@@ -504,7 +552,7 @@ public final class VeloServerApp {
 		}
 		String token = registry.createSession(uuid, challenge.username(), challenge.kind());
 		social.onAuthenticated(uuid, challenge.username());
-		stats.signedIn(uuid, challenge.username(), challenge.kind());
+		stats.signedIn(uuid, challenge.username(), challenge.kind(), WebRoutes.clientIp(exchange));
 		if (store != null) {
 			store.launchBonus(uuid, challenge.username(), stats.firstSeen(uuid));
 		}
@@ -514,7 +562,7 @@ public final class VeloServerApp {
 
 	/** {@code wear}: equipped bodywear, "id,id,..." (item ids without "wear_"). */
 	private record HeartbeatRequest(String sessionToken, String capeId, String wingsId, String auraId, Boolean idle, Boolean hidePlus, String nameStyle,
-			String emote, String wear, String pet, Boolean og, String petAct) {
+			String emote, String wear, String pet, Boolean og, String petAct, String shield) {
 	}
 
 	/** {@code ogEligible}: this account may switch to the OG badge (see {@link OgBadge}). */
@@ -525,7 +573,7 @@ public final class VeloServerApp {
 	private record CosmeticsOfRequest(java.util.List<String> uuids, Boolean includeOnline) {
 	}
 
-	private record LookView(String uuid, String capeId, String wingsId, String auraId, String wear, String pet) {
+	private record LookView(String uuid, String capeId, String wingsId, String auraId, String wear, String pet, String shield) {
 	}
 
 	private record CosmeticsOfResponse(java.util.List<LookView> users) {
@@ -553,8 +601,8 @@ public final class VeloServerApp {
 			SessionRegistry.OnlineUser now = online.get(uuid);
 			if (now != null) {
 				// online: the heartbeat already checked ownership of what they wear
-				if (includeOnline && (now.capeId() != null || now.wingsId() != null || now.auraId() != null || now.wear() != null || now.pet() != null)) {
-					out.add(new LookView(uuid, now.capeId(), now.wingsId(), now.auraId(), now.wear(), now.pet()));
+				if (includeOnline && (now.capeId() != null || now.wingsId() != null || now.auraId() != null || now.wear() != null || now.pet() != null || now.shield() != null)) {
+					out.add(new LookView(uuid, now.capeId(), now.wingsId(), now.auraId(), now.wear(), now.pet(), now.shield()));
 				}
 				continue;
 			}
@@ -564,12 +612,12 @@ public final class VeloServerApp {
 			}
 			String cape = look.capeId();
 			if (cape != null && cape.startsWith(CapeStore.CUSTOM_PREFIX)) {
-				String hash = capes.hashFor(uuid, store.isPlus(uuid));
-				cape = capes.isRedacted(uuid) ? CapeStore.REDACTED_CAPE : hash != null && cape.equals(CapeStore.CUSTOM_PREFIX + hash) ? cape : null;
+				String hash = mayShowCustom(uuid, cape, capes);
+				cape = capes.isRedacted(uuid) ? CapeStore.REDACTED_CAPE : hash != null ? cape : null;
 			} else if (cape != null && !CapeStore.REDACTED_CAPE.equals(cape) && !store.mayDisplayCape(uuid, cape)) {
 				cape = null;
 			}
-			out.add(new LookView(uuid, cape, look.wingsId(), look.auraId(), look.wear(), look.pet()));
+			out.add(new LookView(uuid, cape, look.wingsId(), look.auraId(), look.wear(), look.pet(), look.shield()));
 		}
 		JsonHttp.writeJson(exchange, 200, new CosmeticsOfResponse(out));
 	}
@@ -581,9 +629,9 @@ public final class VeloServerApp {
 			return;
 		}
 		SessionRegistry.Session session = registry.session(request.sessionToken());
-		// A player banned from custom capes shows none (their upload is ignored).
-		String ownCustomHash = session == null || staff != null && staff.banFor(session.uuid(), "capes") != null ? null
-				: capes.hashFor(session.uuid(), store.isPlus(session.uuid()));
+		// A player banned from custom capes shows none (their upload is ignored). Otherwise custom:<hash> is their own
+		// upload or a Community cloak they may wear (see CloakUploads.mayWear).
+		String ownCustomHash = session == null ? null : mayShowCustom(session.uuid(), request.capeId(), capes);
 		// Store capes are only shown for players who actually own them (server-side ownership).
 		String capeId = session != null && !store.mayDisplayCape(session.uuid(), request.capeId()) ? null : request.capeId();
 		// Staff removed this player's custom cloak: everyone sees the black "REDACTED" cloak instead, while the player
@@ -618,8 +666,12 @@ public final class VeloServerApp {
 		// Name styles are a Velo+ perk.
 		String nameStyle = session != null && store.isPlus(session.uuid()) ? request.nameStyle() : null;
 		SessionRegistry.Session refreshed = registry.heartbeat(request.sessionToken(), capeId, ownCustomHash, wingsId, auraId, nameStyle);
+		if (refreshed != null && ownCustomHash != null && "game".equals(refreshed.kind())
+				&& (CapeStore.CUSTOM_PREFIX + ownCustomHash).equals(refreshed.capeId())) {
+			cloakUploads.noteWorn(refreshed.uuid(), ownCustomHash);   // "Popular" in Community counts each wearer once
+		}
 		if (refreshed != null) {
-			stats.active(refreshed.uuid(), refreshed.kind());
+			stats.active(refreshed.uuid(), refreshed.kind(), WebRoutes.clientIp(exchange));
 		}
 		if (refreshed != null && "game".equals(refreshed.kind())) {
 			store.onGameHeartbeat(refreshed.uuid());
@@ -665,8 +717,15 @@ public final class VeloServerApp {
 			// What the pet is told to do: "<stay 0|1>;<trick|cheer|none>;<number>" - only with a pet out.
 			String petAct = request.petAct();
 			registry.setPetAct(refreshed.uuid(), pet != null && petAct != null && petAct.matches("[01];(trick|cheer|none);[0-9]{1,5}") ? petAct : null);
+			// Shield skins: store items too ("shield_<id>"), shown to others only if owned.
+			String shield = request.shield();
+			if (shield != null && (!shield.matches("[a-z0-9_-]{1,40}") || !store.knownItem("shield_" + shield)
+					|| !store.mayDisplayCape(refreshed.uuid(), "shield_" + shield))) {
+				shield = null;
+			}
+			registry.setShield(refreshed.uuid(), shield);
 			if (lastLooks != null) {
-				lastLooks.record(refreshed.uuid(), refreshed.capeId(), refreshed.wingsId(), refreshed.auraId(), wear, pet);
+				lastLooks.record(refreshed.uuid(), refreshed.capeId(), refreshed.wingsId(), refreshed.auraId(), wear, pet, shield);
 			}
 		}
 		if (refreshed != null && "launcher".equals(refreshed.kind())
@@ -749,20 +808,33 @@ public final class VeloServerApp {
 	private record CapeUploadResponse(String capeId) {
 	}
 
-	/** Raw PNG/GIF body, authenticated with the session token as {@code Authorization: Bearer}. */
+	/**
+	 * Raw PNG/GIF body, authenticated with the session token as {@code Authorization: Bearer}. Adds it to the player's
+	 * uploads (see {@link CloakRoutes#upload}); without {@code ?library=1} it's also the cloak they show.
+	 */
 	private static void handleCapeUpload(HttpExchange exchange, SessionRegistry registry, CapeStore capes) throws Exception {
-		SessionRegistry.Session session = registry.session(JsonHttp.bearerToken(exchange));
-		if (session == null) {
-			JsonHttp.writeError(exchange, 401, "Unknown or expired session - re-authenticate");
-			return;
+		CloakRoutes.upload(exchange, registry, capes, cloakUploads, store, staff);
+	}
+
+	/**
+	 * The hash in {@code custom:<hash>} when {@code uuid} may show it: the cloak they uploaded (animated only while Velo+),
+	 * or a Community cloak (approved + shared; animated ones need the wearer's Velo+). Null otherwise, also for players
+	 * banned from custom cloaks.
+	 */
+	static String mayShowCustom(String uuid, String capeId, CapeStore capes) {
+		if (capeId == null || !capeId.trim().startsWith(CapeStore.CUSTOM_PREFIX)
+				|| staff != null && staff.banFor(uuid, "capes") != null) {
+			return null;
 		}
-		if (staff != null && staff.banFor(session.uuid(), "capes") != null) {
-			JsonHttp.writeError(exchange, 403, "You're banned from custom cloaks: " + staff.banFor(session.uuid(), "capes").reason);
-			return;
+		String hash = capeId.trim().substring(CapeStore.CUSTOM_PREFIX.length()).trim();
+		if (!hash.matches("[0-9a-f]{64}")) {
+			return null;
 		}
-		byte[] bytes = JsonHttp.readRawBody(exchange, CapeStore.MAX_UPLOAD_BYTES);
-		String hash = capes.store(session.uuid(), bytes, store.isPlus(session.uuid()));
-		JsonHttp.writeJson(exchange, 200, new CapeUploadResponse(CapeStore.CUSTOM_PREFIX + hash));
+		boolean plus = store.isPlus(uuid);
+		if (hash.equals(capes.hashFor(uuid, plus))) {
+			return hash;
+		}
+		return cloakUploads != null && cloakUploads.mayWear(uuid, hash, plus) ? hash : null;
 	}
 
 	private record OkResponse(boolean ok) {

@@ -1,6 +1,6 @@
 package net.veloclient.velo.client.hud;
 
-//? if >=1.21.2 {
+//? if >=1.21.5 {
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 //?}
@@ -43,7 +43,8 @@ public final class HudManager {
 		var module = ModuleRegistry.get("custom-crosshair").orElse(null);
 		MinecraftClient client = MinecraftClient.getInstance();
 		if (!(module instanceof net.veloclient.velo.client.modules.qol.CustomCrosshairModule) || !module.isEnabled()
-				|| !client.options.getPerspective().isFirstPerson()) {
+				|| !client.options.getPerspective().isFirstPerson()
+				|| net.veloclient.velo.client.crosshair.CrosshairManager.equipped().isEmpty()) {
 			return false;
 		}
 		boolean hit = client.targetedEntity instanceof net.minecraft.entity.LivingEntity && client.targetedEntity.isAlive();
@@ -56,7 +57,7 @@ public final class HudManager {
 	}
 
 	public static void register() {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT.register(HudManager::onHudRender);
 		*///?} else {
 		HudElementRegistry.attachElementAfter(VanillaHudElements.HOTBAR, HUD_LAYER_ID, HudManager::onHudRender);
@@ -80,7 +81,8 @@ public final class HudManager {
 			var module = ModuleRegistry.get("custom-crosshair").orElse(null);
 			MinecraftClient client = MinecraftClient.getInstance();
 			if (!(module instanceof net.veloclient.velo.client.modules.qol.CustomCrosshairModule) || !module.isEnabled()
-					|| !client.options.getPerspective().isFirstPerson()) {
+					|| !client.options.getPerspective().isFirstPerson()
+					|| net.veloclient.velo.client.crosshair.CrosshairManager.equipped().isEmpty()) {
 				vanilla.render(context, tickCounter);
 				return;
 			}
@@ -109,6 +111,27 @@ public final class HudManager {
 				vanilla.render(context, tickCounter);
 			}
 		});
+		// Hotbar Layout: every vanilla part that sits on or above the hotbar draws under the hotbar's transform, so they
+		// move and scale together (1.21.1/1.21.4: HotbarLayoutMixin).
+		for (Identifier part : new Identifier[] {VanillaHudElements.HOTBAR, VanillaHudElements.SPECTATOR_MENU, VanillaHudElements.ARMOR_BAR,
+				VanillaHudElements.HEALTH_BAR, VanillaHudElements.FOOD_BAR, VanillaHudElements.AIR_BAR, VanillaHudElements.MOUNT_HEALTH,
+				VanillaHudElements.INFO_BAR, VanillaHudElements.EXPERIENCE_LEVEL, VanillaHudElements.HELD_ITEM_TOOLTIP,
+				VanillaHudElements.SPECTATOR_TOOLTIP, VanillaHudElements.OVERLAY_MESSAGE}) {
+			// (the texts vanilla puts above the bars go under a hotbar that sits high on the screen)
+			boolean above = part.equals(VanillaHudElements.HELD_ITEM_TOOLTIP) || part.equals(VanillaHudElements.SPECTATOR_TOOLTIP)
+					|| part.equals(VanillaHudElements.OVERLAY_MESSAGE);
+			HudElementRegistry.replaceElement(part, vanilla -> (context, tickCounter) -> {
+				boolean moved = above ? net.veloclient.velo.client.modules.hud.HotbarLayoutModule.pushAbove(context)
+						: net.veloclient.velo.client.modules.hud.HotbarLayoutModule.push(context);
+				try {
+					vanilla.render(context, tickCounter);
+				} finally {
+					if (moved) {
+						net.veloclient.velo.client.modules.hud.HotbarLayoutModule.pop(context);
+					}
+				}
+			});
+		}
 		//?}
 	}
 
@@ -171,6 +194,7 @@ public final class HudManager {
 		net.veloclient.velo.client.waypoints.WaypointRenderer.renderHud(context, screenWidth, screenHeight);
 		net.veloclient.velo.client.modules.performance.AntiFarmLagModule.renderItemLabels(context, screenWidth, screenHeight);
 		net.veloclient.velo.client.modules.qol.PartyPingModule.renderHud(context, screenWidth, screenHeight);
+		net.veloclient.velo.client.modules.pvp.OpponentArmorModule.renderAboveHead(context, screenWidth, screenHeight);
 		net.veloclient.velo.client.redstone.RmAnalysis.renderOutside(context, screenWidth, screenHeight);
 		// Velo Turbo: the modules redraw at most 360 times a second; frames in between reuse what they drew. In whole-HUD
 		// mode the recording already wraps the entire HUD (TurboHudWholeMixin) - the modules just draw into it.

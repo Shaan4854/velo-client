@@ -22,9 +22,10 @@ public final class VeloServers {
 
 	public static void afterInit(MinecraftClient client, Screen screen) {
 		try {
-			// Essential puts its own entries (friends' worlds, favourites) into vanilla's list: with it, that list stays
-			if (ServerCompat.isServerScreen(screen) && VeloScreens.servers() && !ESSENTIAL) {
-				installList(screen);
+			if (ServerCompat.isServerScreen(screen) && VeloScreens.servers()) {
+				if (!essentialsTab()) {
+					installList(screen);
+				}
 				VeloSkin.skin(screen);
 				return;
 			}
@@ -37,9 +38,30 @@ public final class VeloServers {
 			}
 			if (VeloScreens.dialogs() && isDialog(screen)) {
 				VeloSkin.skin(screen);
+				if (isDirectConnect(screen)) {
+					DirectPreview.install(screen, widgets(screen), false);   // one card with the live server preview
+				} else if (isManageServer(screen)) {
+					DirectPreview.install(screen, widgets(screen), true);   // Add / Edit Server: the same card, with the name
+				}
 			}
 		} catch (RuntimeException | LinkageError e) {
 			net.veloclient.velo.VeloClient.LOGGER.warn("Velo server list couldn't hook into {} - vanilla's stays", screen.getClass().getName(), e);
+		}
+	}
+
+	/**
+	 * Essential puts tabs on the multiplayer screen: 0 is the player's own servers (Velo's list), friends' worlds and its
+	 * discover tab are entries it puts into vanilla's list, which stays for those. A tab switch builds a new screen.
+	 */
+	private static boolean essentialsTab() {
+		if (!ESSENTIAL) {
+			return false;
+		}
+		try {
+			Class<?> config = Class.forName("gg.essential.config.EssentialConfig");
+			return (int) config.getMethod("getCurrentMultiplayerTab").invoke(config.getField("INSTANCE").get(null)) != 0;
+		} catch (ReflectiveOperationException | LinkageError e) {
+			return true;   // an Essential that works differently: its list stays
 		}
 	}
 
@@ -79,6 +101,22 @@ public final class VeloServers {
 		return screen instanceof net.minecraft.client.gui.screen.world.SelectWorldScreen;
 		//?} else {
 		/*return screen instanceof net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+		*///?}
+	}
+
+	private static boolean isDirectConnect(Screen screen) {
+		//? if <26.1 {
+		return screen instanceof net.minecraft.client.gui.screen.multiplayer.DirectConnectScreen;
+		//?} else {
+		/*return screen instanceof net.minecraft.client.gui.screens.DirectJoinServerScreen;
+		*///?}
+	}
+
+	private static boolean isManageServer(Screen screen) {
+		//? if <26.1 {
+		return screen instanceof net.minecraft.client.gui.screen.multiplayer.AddServerScreen;
+		//?} else {
+		/*return screen instanceof net.minecraft.client.gui.screens.ManageServerScreen;
 		*///?}
 	}
 

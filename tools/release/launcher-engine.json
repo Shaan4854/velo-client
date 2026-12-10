@@ -1,0 +1,6 @@
+{
+  "_": "THE switch of docs/rust-launcher-switch.md. java: only the Java launcher is built and shipped. both: every build also carries the native (Rust) launcher's zips; installers stay Java. native: the installers, the website, the AUR package are the native launcher's; the Java installers are parked (dl/java/). Read by the CI 'decide' jobs; change it in a commit, the tag decides. FORK: kept on java/java on purpose (upstream's 1.6.3 default is native/native). The native launcher has Microsoft sign-in only - no offline accounts, no fork backend, no offline cosmetics - and its updater follows velo345/velo-client. Mode native would ship the fork's players onto it. Revisit only after the native launcher gets the fork features.",
+  "tester": "java",
+  "release": "java",
+  "appimage": false
+}

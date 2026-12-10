@@ -199,6 +199,18 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 	private final List<net.veloclient.velo.client.gui.widget.VeloUi.Hit> toolbarHits = new ArrayList<>();
 	private final java.util.Map<HudModule, Float> hoverAnim = new java.util.HashMap<>();
 
+	// No vanilla blur behind the editor (only the light veil below): the hotbar and chat that Hotbar/Chat Layout move are
+	// vanilla's own, drawn behind this screen - blurred they were unreadable while you drag them.
+	//? if <26.1 {
+	@Override
+	public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+	}
+	//?} else {
+	/*@Override
+	public void extractBackground(net.minecraft.client.gui.GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
+	}
+	*///?}
+
 	@Override
 	public void render(DrawContext context, int mouseX, int mouseY, float delta) {
 		Theme theme = ThemeManager.active();
@@ -262,8 +274,10 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 			int cy = labelBox[1] - 20 < 36 ? labelBox[1] + labelBox[3] + 6 : labelBox[1] - 20;
 			VeloDraw.shadow(context, cx, cy, cw, 15, 5, 8, 2, 0x60000000);
 			VeloDraw.fillRounded(context, cx, cy, cw, 15, 5, accent);
-			MenuKit.text(context, this.textRenderer, name, cx + 7, cy + 4, 0xFFFFFFFF);
-			MenuKit.text(context, this.textRenderer, size, cx + 13 + this.textRenderer.getWidth(name), cy + 5, 0xD0FFFFFF);
+			// on the accent like the Done button: readable on a white or light accent too
+			int ink = MenuKit.onAccent();
+			MenuKit.text(context, this.textRenderer, name, cx + 7, cy + 4, ink);
+			MenuKit.text(context, this.textRenderer, size, cx + 13 + this.textRenderer.getWidth(name), cy + 5, (ink & 0xFFFFFF) | 0xD0000000);
 		}
 		super.render(context, mouseX, mouseY, delta);
 		drawToolbar(context, mouseX, mouseY, dt, accent);
@@ -478,7 +492,7 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 
 	// ---- 1.21.1: vanilla input still comes as numbers; the screen uses 1.21.9's event objects ----
 	private boolean velo$superKeyPressed(net.minecraft.client.input.KeyInput c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.keyPressed(c.key(), c.scancode(), c.modifiers());
 		*///?} else {
 		return super.keyPressed(c);
@@ -486,7 +500,7 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 	}
 
 	private boolean velo$superKeyReleased(net.minecraft.client.input.KeyInput c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.keyReleased(c.key(), c.scancode(), c.modifiers());
 		*///?} else {
 		return super.keyReleased(c);
@@ -494,7 +508,7 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 	}
 
 	private boolean velo$superMouseClicked(net.minecraft.client.gui.Click c, boolean d) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseClicked(c.x(), c.y(), c.button());
 		*///?} else {
 		return super.mouseClicked(c, d);
@@ -502,7 +516,7 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 	}
 
 	private boolean velo$superMouseDragged(net.minecraft.client.gui.Click c, double dx, double dy) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseDragged(c.x(), c.y(), c.button(), dx, dy);
 		*///?} else {
 		return super.mouseDragged(c, dx, dy);
@@ -510,14 +524,14 @@ public final class HudEditScreen extends Screen implements net.veloclient.velo.c
 	}
 
 	private boolean velo$superMouseReleased(net.minecraft.client.gui.Click c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseReleased(c.x(), c.y(), c.button());
 		*///?} else {
 		return super.mouseReleased(c);
 		//?}
 	}
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*@Override
 	public boolean mouseClicked(double x, double y, int button) {
 		return mouseClicked(new net.veloclient.velo.client.compat.Click(x, y, button), net.veloclient.velo.client.compat.Click.doubled(x, y, button));

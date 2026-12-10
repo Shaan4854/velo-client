@@ -7,6 +7,9 @@
 		"ClientPlayerEntityMixin",
 		"PlayerTabOverlayMixin",
 		"EntityRendererMixin",
+		"PlayerRendererMixin",
+		"KillFxAttackMixin",
+		"KillFxRenderMixin",
 		"TourGameGuiMixin",
 		"GameGuiHudMixin",
 		"GameRendererFovMixin",
@@ -14,7 +17,20 @@
 		"ArmorLayerTintMixin",
 		"ItemInHandBlockHitMixin",
 		"FreelookMixins",
-		"GameRendererFreelookMixin"
+		"GameRendererFreelookMixin",
+		"GameGuiPvpMixin",
+		"WorldRendererOutlineMixin",
+		"ParticleManagerMixin",
+		"LowFireMixin",
+		"WorldTimeMixin",
+		"FovModifierMixin",
+		"ChatGuiMixin",
+		"HitboxMixin",
+		"ZoomScrollMixin",
+		"PauseMenuMixin",
+		"RenderTargetDirectMixin",
+		"ScreenshotDirectMixin",
+		"ScreenshotFolderMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

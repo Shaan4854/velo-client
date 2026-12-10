@@ -448,6 +448,15 @@ public final class PetRenderer {
 		}
 	}
 
+	/** Every picture of the pet registered (RemoteAssets: downloaded from the Velo server; the fx sprites stay in the jar). */
+	private static boolean texturesReady(PetModel model) {
+		boolean ready = true;
+		for (String texture : model.textures) {
+			ready &= net.veloclient.velo.client.cosmetics.RemoteAssets.texture(texture, false) != null;
+		}
+		return ready;
+	}
+
 	// ---------------------------------------------------------------- per version
 
 	//? if <26.1 {
@@ -470,6 +479,9 @@ public final class PetRenderer {
 	private static void submitOne(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue,
 			PetsModule.Frame frame) {
 		PetModel model = frame.brain().model;
+		if (!texturesReady(model)) {
+			return; // its pictures are still coming from the Velo server
+		}
 		PetPose pose = frame.brain().out;
 		int light = light(frame.x(), frame.y(), frame.z());
 		var overlay = net.minecraft.client.render.OverlayTexture.DEFAULT_UV;
@@ -484,15 +496,23 @@ public final class PetRenderer {
 				var layer = m.transparent ? net.minecraft.client.render.RenderLayers.entityTranslucent(texture)
 						: net.minecraft.client.render.RenderLayers.entityCutoutNoCull(texture);
 				int color = argb(m.transparent ? alpha : 1, 1, 1, 1);
-				queue.submitCustom(matrices, layer, (entry, consumer) -> emit(data, size, entry.getPositionMatrix(), (x, y, z, u, v, nx, ny, nz) ->
-						consumer.vertex(x, y, z, color, u, v, overlay, light, nx, ny, nz)));
+				queue.submitCustom(matrices, layer, (entry, consumer) -> {
+					if (!net.veloclient.velo.client.cosmetics.render.CosmeticVertexWriter.writeExpanded(consumer, size / 8, data, 8, 0, 5, 3,
+							entry.getPositionMatrix(), color, overlay, light)) {
+						emit(data, size, entry.getPositionMatrix(), (x, y, z, u, v, nx, ny, nz) -> consumer.vertex(x, y, z, color, u, v, overlay, light, nx, ny, nz));
+					}
+				});
 			}
 			float glow = glow(pose.emissive[batch.material]) * (m.transparent ? alpha : 1);
 			if (m.emissive >= 0 && glow > 0.01f) {
 				float[] tint = pose.emissiveColor;
 				int color = argb(glow, tint[batch.material * 3], tint[batch.material * 3 + 1], tint[batch.material * 3 + 2]);
-				queue.submitCustom(matrices, net.minecraft.client.render.RenderLayers.eyes(id(model.textures[m.emissive])), (entry, consumer) ->
-						emit(data, size, entry.getPositionMatrix(), (x, y, z, u, v, nx, ny, nz) -> consumer.vertex(x, y, z, color, u, v, overlay, 0xF000F0, nx, ny, nz)));
+				queue.submitCustom(matrices, net.minecraft.client.render.RenderLayers.eyes(id(model.textures[m.emissive])), (entry, consumer) -> {
+					if (!net.veloclient.velo.client.cosmetics.render.CosmeticVertexWriter.writeExpanded(consumer, size / 8, data, 8, 0, 5, 3,
+							entry.getPositionMatrix(), color, overlay, 0xF000F0)) {
+						emit(data, size, entry.getPositionMatrix(), (x, y, z, u, v, nx, ny, nz) -> consumer.vertex(x, y, z, color, u, v, overlay, 0xF000F0, nx, ny, nz));
+					}
+				});
 			}
 		}
 		FxBatch[] fx = buildFx(frame.brain(), frame.ox(), frame.oy(), frame.oz(), sc);
@@ -527,6 +547,9 @@ public final class PetRenderer {
 	private static void submitOne(com.mojang.blaze3d.vertex.PoseStack matrices, net.minecraft.client.renderer.SubmitNodeCollector queue,
 			PetsModule.Frame frame) {
 		PetModel model = frame.brain().model;
+		if (!texturesReady(model)) {
+			return; // its pictures are still coming from the Velo server
+		}
 		PetPose pose = frame.brain().out;
 		int light = light(frame.x(), frame.y(), frame.z());
 		int overlay = net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY;

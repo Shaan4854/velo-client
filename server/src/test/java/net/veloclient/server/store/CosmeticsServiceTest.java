@@ -29,15 +29,32 @@ class CosmeticsServiceTest {
 		store = new StoreService(StoreConfig.load(dir), db, new TebexCheckout(null, null), Set.of(OWNER), null, null,
 				query -> new String[] {query, "Player"});
 		store.setCosmetics(cosmetics);
+		store.setClock(java.time.Clock.fixed(java.time.Instant.parse("2027-03-10T12:00:00Z"), java.time.ZoneOffset.UTC)); // fixed date: no Advent, sale or daily-deal drift
 	}
 
 	@Test
-	void seedKeepsOldPricesAndStatuses() {
+	void seedKeepsOldPricesAndStatuses() throws Exception {
 		assertEquals(1234, cosmetics.item("wings_raven").price);
 		assertTrue(cosmetics.buyable("wings_raven"));
-		assertEquals(CosmeticsService.STATUS_TESTING, cosmetics.item("wings_neon_cyan").status);
-		assertFalse(cosmetics.buyable("wings_neon_cyan"));
-		assertNotNull(cosmetics.item("wings_neon_cyan").files.get("mesh"));
+		// Any wings the seed ships as "testing" (which ones changes with every release) keep that status and aren't sold.
+		String testing = seedItemWithStatus("wings", CosmeticsService.STATUS_TESTING);
+		assertEquals(CosmeticsService.STATUS_TESTING, cosmetics.item(testing).status);
+		assertFalse(cosmetics.buyable(testing));
+		assertNotNull(cosmetics.item(testing).files.get("mesh"));
+	}
+
+	private static String seedItemWithStatus(String type, String status) throws Exception {
+		try (var in = CosmeticsServiceTest.class.getResourceAsStream("/cosmetics-seed/seed.json")) {
+			var items = com.google.gson.JsonParser.parseString(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8))
+					.getAsJsonObject().getAsJsonArray("items");
+			for (var e : items) {
+				var item = e.getAsJsonObject();
+				if (type.equals(item.get("type").getAsString()) && item.has("status") && status.equals(item.get("status").getAsString())) {
+					return item.get("id").getAsString();
+				}
+			}
+		}
+		throw new AssertionError("the seed has no " + status + " " + type);
 	}
 
 	@Test

@@ -74,6 +74,26 @@ final class PetBrain {
 	private double stayZ;
 	/** Its owner's emote is playing: the pet does its trick along (again and again while it lasts). */
 	private boolean emoting;
+	/** Its owner is sneaking (the shoulders drop), eased 0..1 so a pet on the shoulder rides down with them. */
+	private boolean crouching;
+	private float crouch;
+
+	/**
+	 * The shoulder the shoulder scenes (perch, sleep, wake) are built round, in reel pixels (= player-model pixels): its
+	 * top, and how far out from your middle a pet's inner side has to stay - the head is 8 px wide, its hat layer half a
+	 * pixel more. A pet on your shoulder is scaled about its own inner side, pinned there: at any size it sits on the
+	 * shoulder and grows outwards, away from your head (it used to scale about your feet: tiny pets sank into your
+	 * chest, big ones floated over your shoulder - and boxy ones like the penguin sat half inside your head).
+	 */
+	private static final float SHOULDER_Y = 24f;
+	private static final float HEAD_CLEAR = 4.6f;
+	/** At most this far out (px) to clear the head, so a wide pet still sits on the shoulder rather than off its edge. */
+	private static final float MAX_PUSH = 1.4f;
+	/**
+	 * Sneaking lowers the shoulders: the arms' pivot drops 3.2 model pixels and the whole model 2/16 of a block
+	 * (vanilla's sneaking pose), in reel pixels.
+	 */
+	private static final float CROUCH_DROP = 3.2f + 2f / 0.9375f;
 
 	private final Matrix4f frame = new Matrix4f();
 	private final Matrix4f rel = new Matrix4f();
@@ -130,6 +150,24 @@ final class PetBrain {
 		front = on;
 	}
 
+	/** Dev-only (screenshot tour): the shoulder as it was before 2026-12-03 (scaled about your feet), for before/after shots. */
+	static volatile boolean tourOldShoulder;
+
+	/** Dev-only (screenshot tour): straight into {@code name}'s held part (on the shoulder now, no hop). */
+	void tourHold(String name) {
+		if (!model.clips.containsKey(name)) {
+			return;
+		}
+		startScene(name);
+		sceneT = model.clips.get(name).seconds(model.fps) + 0.5f;
+		fade = 1;
+	}
+
+	/** Its owner sneaks (or stands up again). */
+	void crouch(boolean on) {
+		crouching = on;
+	}
+
 	/** Its owner is (or stops) playing an emote: the pet joins in with its kill celebration. */
 	void emoting(boolean on) {
 		emoting = on;
@@ -162,6 +200,7 @@ final class PetBrain {
 	void update(float dt, double px, double py, double pz, float bodyYaw, float headYaw, float size, double ground, PetsSettings settings,
 			float ride) {
 		dt = Math.max(0.0005f, Math.min(0.1f, dt));
+		crouch += ((crouching ? 1f : 0f) - crouch) * (1 - (float) Math.exp(-dt * 25));
 		float playerA = (float) -Math.toRadians(bodyYaw);
 		trackPlayer(dt, px, py, pz, headYaw);
 		float unit = PIXEL * size;
@@ -176,10 +215,8 @@ final class PetBrain {
 			yaw = playerA;
 			roll = 0;
 			loopT += dt;
-			sampleLoop(a, "idle", loopT);
-			sampleLoop(b, "move", loopT);
 			float k = smooth(((float) speed - 1f) / 4f);
-			a.blendTowards(b, k);
+			gait(k, dt);
 			frame.identity().rotateY(playerA).translate(rideX, rideLift, rideZ).scale(unit * ride);
 			fx.clear();
 			addFx("idle", loopFrame("idle"), 1 - k);
@@ -320,15 +357,14 @@ final class PetBrain {
 		// ---- this frame's pose ----
 		if (scene == null) {
 			loopT += dt;
-			sampleLoop(a, "idle", loopT);
-			sampleLoop(b, "move", loopT);
 			float k = model.flies() ? smooth((spPx - 22) / 40) : smooth((spPx - 6) / 18);
-			a.blendTowards(b, k);
+			gait(k, dt);
 			frame.identity().translate((float) (x - px), (float) (y - py), (float) (z - pz)).rotateY(yaw).rotateZ(roll).scale(unit);
 			fx.clear();
 			addFx("idle", loopFrame("idle"), 1 - k);
 			addFx("move", loopFrame("move"), k);
 		} else {
+			gaitAge = 1f; // the loops are sampled afresh once the scene is over
 			PetModel.Clip clip = model.clips.get(scene);
 			float length = clip.seconds(model.fps);
 			float t = sceneT;
@@ -352,10 +388,35 @@ final class PetBrain {
 				sampleScene(a, clip, t, length, holds ? ("perch".equals(scene) ? 2.6f : 2.0f) : -1);
 			}
 			frame.identity().rotateY(playerA).scale(unit);
+			if (!tourOldShoulder && ("perch".equals(scene) || "sleep".equals(scene) || "wake".equals(scene))) {
+				onShoulder(size);
+			}
 			fx.clear();
 			addFx(scene, (int) (t * model.fps), 1);
 		}
 		finishPose(dt);
+	}
+
+	/**
+	 * A shoulder scene moved so the pet is scaled about your shoulder instead of your feet, and lowered with your
+	 * shoulders while you sneak - into {@link #frame} (reel pixels at {@code size} x a player pixel), so its baked effects
+	 * (the sleep's Zzz) move along. Only as far as it's up there: on the way up or down the clip's ground part stays.
+	 */
+	private void onShoulder(float size) {
+		float up = smooth((a.rootP[1] - 8f) / 14f);
+		if (up <= 0) {
+			return;
+		}
+		float s = Math.max(0.05f, size);
+		// p' = pin / size + (p - pivot): drawn at size, the pivot lands on the pin and everything keeps its place round it.
+		// Sideways the pivot is the pet's inner side, pinned clear of the head; every pet perches on the +x shoulder (a
+		// fixed side: the shark circles over your head through x = 0).
+		float inner = model.perchInner();
+		if (Float.isNaN(inner)) {
+			inner = HEAD_CLEAR;
+		}
+		float pin = inner >= HEAD_CLEAR ? inner : Math.min(HEAD_CLEAR, inner + MAX_PUSH);
+		frame.translate((pin / s - inner) * up, (SHOULDER_Y * (1f / s - 1f) - CROUCH_DROP * crouch / s) * up, 0);
 	}
 
 	/** Effects fade, the root into player-relative space and the blend from the previous state. */
@@ -473,6 +534,40 @@ final class PetBrain {
 		lastPy = py;
 		lastPz = pz;
 		lastYaw = headYaw;
+	}
+
+	private PetPose gaitPose;
+	private float gaitAge = 1f;
+	private float gaitMix;
+
+	/**
+	 * The idle and move loops mixed by {@code k}, into {@link #a}. Only the loops that show are sampled, and the skeleton
+	 * at most 120 times a second - at hundreds of FPS, sampling both every frame was the pet's biggest cost (a player's
+	 * recording, 2026-11-30: ~3% of the render thread). Where the pet stands still moves every frame.
+	 */
+	private void gait(float k, float dt) {
+		if (gaitPose == null) {
+			gaitPose = new PetPose(model);
+		}
+		gaitAge += dt;
+		if (gaitAge < 1f / 120f && Math.abs(k - gaitMix) < 0.05f) {
+			a.copyFrom(gaitPose);
+			return;
+		}
+		if (k < 1) {
+			sampleLoop(a, "idle", loopT);
+		}
+		if (k > 0) {
+			sampleLoop(b, "move", loopT);
+		}
+		if (k >= 1) {
+			a.copyFrom(b);
+		} else {
+			a.blendTowards(b, k);
+		}
+		gaitPose.copyFrom(a);
+		gaitAge = 0;
+		gaitMix = k;
 	}
 
 	private void sampleLoop(PetPose into, String name, float t) {

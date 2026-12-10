@@ -29,10 +29,10 @@ public final class ModuleScenes {
 			"item-position", "kill-effects", "hitbox-visualizer");
 	/** Scenes without a figure. */
 	private static final Set<String> PLAIN = Set.of("hearts", "hunger", "armor-bar", "xp-bar", "hotbar", "hud-style", "small-caps",
-			"block-outline", "tnt-timer", "anti-deepslate", "hide-foliage", "full-bright", "no-break-particles", "container-animations",
+			"block-outline", "tnt-timer", "anti-deepslate", "hide-foliage", "full-bright", "no-texture", "no-light", "distant-detail", "no-break-particles", "container-animations",
 			"waypoints", "better-tab-list", "chat-heads", "block-break-progress", "glint-colorizer", "item-physics", "chunk-animator", "phantom",
 			"motion-blur", "input-sampler", "color-grading", "chunk-border-overlay", "world-border-visualizer", "light-level-overlay",
-			"old-animations", "low-fire", "potion-timers", "scoreboard-hud");
+			"old-animations", "low-fire", "potion-timers", "scoreboard-hud", "opponent-armor");
 
 	private ModuleScenes() {
 	}
@@ -179,6 +179,7 @@ public final class ModuleScenes {
 		context.enableScissor(x, y, x + w, y + h);
 		try {
 			switch (module.id()) {
+				case "opponent-armor" -> net.veloclient.velo.client.modules.pvp.OpponentArmorModule.drawPreview(context, x, y, w, h);
 				case "hearts" -> {
 					int left = cx - 40;
 					boolean drawn = player != null && net.veloclient.velo.client.modules.hud.HeartsModule.render(context, player, left, cy + 4, 10, -1,
@@ -330,6 +331,42 @@ public final class ModuleScenes {
 						}
 					}
 				}
+				case "distant-detail" -> {
+					// near (big blocks, left): always full detail; far (small blocks, right of the line): on = no plants,
+					// opaque leaves, flat shading
+					int s = 30;
+					int ground = cy + 10;
+					int nearX = x + 8;
+					for (int i = 0; i < 2; i++) {
+						block(context, "grass_block_side", nearX + i * s, ground, s, 0xFFFFFFFF);
+						block(context, i == 0 ? "short_grass" : "poppy", nearX + i * s, ground - s, s, i == 0 ? 0xFF7CBD6B : 0xFFFFFFFF);
+					}
+					block(context, "oak_leaves", nearX + s, ground - 2 * s, s, 0xFF59AE30);
+					int line = nearX + 2 * s + 8;
+					for (int yy = y + 6; yy < y + h - 6; yy += 6) {
+						context.fill(line, yy, line + 1, yy + 3, 0x66FFFFFF);
+					}
+					int f = 14;
+					int farX = line + 8;
+					int cols = Math.max(1, (x + w - 6 - farX) / f);
+					for (int i = 0; i < cols; i++) {
+						int bx = farX + i * f;
+						block(context, "grass_block_side", bx, ground + s - f, f, on ? 0xFFD8D8D8 : 0xFFFFFFFF);
+						if (i % 3 == 1) {
+							// a small tree: leaves over a trunk
+							block(context, "oak_log", bx, ground + s - 2 * f, f, 0xFFFFFFFF);
+							if (on) {
+								context.fill(bx - f, ground + s - 3 * f, bx + 2 * f, ground + s - 2 * f, 0xFF3F6E2A);
+							} else {
+								for (int k = -1; k <= 1; k++) {
+									block(context, "oak_leaves", bx + k * f, ground + s - 3 * f, f, 0xFF59AE30);
+								}
+							}
+						} else if (!on) {
+							block(context, i % 3 == 0 ? "short_grass" : "dandelion", bx, ground + s - 2 * f, f, i % 3 == 0 ? 0xFF7CBD6B : 0xFFFFFFFF);
+						}
+					}
+				}
 				case "full-bright" -> {
 					int s = 30;
 					for (int i = 0; i < 5; i++) {
@@ -339,6 +376,45 @@ public final class ModuleScenes {
 					}
 					if (!on) {
 						context.fill(x, y, x + w, y + h, 0xC0000000);
+					}
+				}
+				case "no-texture" -> {
+					// on: each block in its own average colour (what the atlas becomes)
+					String[] tex = {"stone", "dirt", "oak_planks", "cobblestone", "bricks", "sand"};
+					int[] avg = {0xFF7E7E7E, 0xFF866043, 0xFFA2834F, 0xFF7A7A7A, 0xFF976253, 0xFFDBCFA3};
+					int s = 30;
+					for (int i = 0; i < 5; i++) {
+						for (int j = 0; j < 4; j++) {
+							int k = (i + j * 2) % tex.length;
+							int bx = x + 4 + i * s;
+							int by = y + 4 + j * s;
+							if (on) {
+								context.fill(bx, by, bx + s, by + s, avg[k]);
+							} else {
+								block(context, tex[k], bx, by, s, 0xFFFFFFFF);
+							}
+						}
+					}
+				}
+				case "no-light" -> {
+					// off: torch-lit falloff and dark corners (ambient occlusion); on: everything flat and fully bright
+					int s = 30;
+					for (int i = 0; i < 5; i++) {
+						for (int j = 0; j < 4; j++) {
+							int bx = x + 4 + i * s;
+							int by = y + 4 + j * s;
+							int level = on ? 255 : Math.max(40, 235 - (int) (Math.hypot(i - 1, j - 1) * 55));
+							block(context, j == 3 ? "cobblestone" : "stone", bx, by, s, 0xFF000000 | level << 16 | level << 8 | level);
+							if (!on && j == 3) {
+								context.fill(bx, by, bx + s, by + 6, 0x66000000);
+							}
+							if (!on && i == 0) {
+								context.fill(bx, by, bx + 6, by + s, 0x55000000);
+							}
+						}
+					}
+					if (!on) {
+						block(context, "torch", x + 4 + s, y + 4 + s, s, 0xFFFFFFFF);
 					}
 				}
 				case "no-break-particles" -> {
@@ -830,7 +906,7 @@ public final class ModuleScenes {
 	// ---- pose helpers (1.21.1 has a 3D MatrixStack, later versions a 2D one) ----
 
 	public static void push(DrawContext context) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*context.getMatrices().push();
 		*///?} else {
 		context.getMatrices().pushMatrix();
@@ -838,7 +914,7 @@ public final class ModuleScenes {
 	}
 
 	public static void pop(DrawContext context) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*context.getMatrices().pop();
 		*///?} else {
 		context.getMatrices().popMatrix();
@@ -846,7 +922,7 @@ public final class ModuleScenes {
 	}
 
 	public static void move(DrawContext context, float x, float y) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*context.getMatrices().translate(x, y, 0);
 		*///?} else {
 		context.getMatrices().translate(x, y);
@@ -854,7 +930,7 @@ public final class ModuleScenes {
 	}
 
 	public static void scale(DrawContext context, float x, float y) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*context.getMatrices().scale(x, y, 1f);
 		*///?} else {
 		context.getMatrices().scale(x, y);
@@ -862,7 +938,7 @@ public final class ModuleScenes {
 	}
 
 	private static void rotate(DrawContext context, float radians) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*context.getMatrices().multiply(new org.joml.Quaternionf().rotateZ(radians));
 		*///?} else {
 		context.getMatrices().mul(new org.joml.Matrix3x2f().rotation(radians));

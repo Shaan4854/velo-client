@@ -41,10 +41,10 @@ public final class CosmeticsService {
 	public static final String STATUS_TESTING = "testing";
 	public static final String STATUS_HIDDEN = "hidden";
 	private static final Set<String> STATUSES = Set.of(STATUS_RELEASED, STATUS_TESTING, STATUS_HIDDEN);
-	private static final Set<String> TYPES = Set.of("wings", "cape", "aura", "emote", "killfx", "wear", "pet");
-	private static final Pattern ITEM_ID = Pattern.compile("(wings|cape|aura|emote|killfx|wear|pet)_[a-z0-9_-]{1,40}");
+	private static final Set<String> TYPES = Set.of("wings", "cape", "aura", "emote", "killfx", "wear", "pet", "shield");
+	private static final Pattern ITEM_ID = Pattern.compile("(wings|cape|aura|emote|killfx|wear|pet|shield)_[a-z0-9_-]{1,40}");
 	/** Where bodywear sits: one item per slot, every slot combinable. */
-	public static final Set<String> WEAR_SLOTS = Set.of("head", "ears", "face", "mask", "neck", "wrist", "feet", "back");
+	public static final Set<String> WEAR_SLOTS = Set.of("head", "ears", "face", "mask", "headband", "neck", "wrist", "feet", "ankle", "back");
 	private static final Pattern COLLECTION_ID = Pattern.compile("[a-z0-9_-]{1,40}");
 	private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
 	public static final int MAX_FILE_BYTES = 12 * 1024 * 1024;
@@ -223,6 +223,139 @@ public final class CosmeticsService {
 		if (changed) {
 			save();
 		}
+	}
+
+	// ---- Remote assets (tools/assets/remote_assets.py: art that left the mod jar) ----
+
+	/** sha256 -> the item whose art it is, "" for public art (title panorama, skyboxes, store previews). */
+	private final Map<String, String> assets = new java.util.concurrent.ConcurrentHashMap<>();
+
+	/** A file of the bundled asset index ({@code assets/index.json}). */
+	private record AssetEntry(String path, String sha256, long size, String item) {
+	}
+
+	private record AssetIndex(List<AssetEntry> files) {
+	}
+
+	/**
+	 * Stores the art the game no longer carries (seed {@code assets/}, listed in {@code assets/index.json}) in the file store.
+	 * Trusted seed bytes: any format (the upload route's format check is for owner uploads). A missing file is logged and
+	 * skipped - it never stops the server.
+	 */
+	public void seedAssets(String root) throws IOException {
+		AssetIndex index;
+		try (InputStream in = CosmeticsService.class.getResourceAsStream(root + "assets/index.json")) {
+			if (in == null) {
+				return;
+			}
+			index = GSON.fromJson(new String(in.readAllBytes(), StandardCharsets.UTF_8), AssetIndex.class);
+		}
+		int stored = 0;
+		for (AssetEntry entry : index.files()) {
+			if (entry.sha256() == null || !SHA256.matcher(entry.sha256()).matches()) {
+				continue;
+			}
+			Path path = filesDir.resolve(entry.sha256());
+			if (!Files.exists(path)) {
+				try (InputStream in = CosmeticsService.class.getResourceAsStream(root + "assets/" + entry.path())) {
+					if (in == null) {
+						System.out.println("[cosmetics] Asset missing from the jar: " + entry.path());
+						continue;
+					}
+					byte[] bytes = in.readAllBytes();
+					String sha = HexFormat.of().formatHex(sha256(bytes));
+					if (!sha.equals(entry.sha256())) {
+						System.out.println("[cosmetics] Asset " + entry.path() + " doesn't match its index - skipped");
+						continue;
+					}
+					Path tmp = Files.createTempFile(filesDir, "asset", ".tmp");
+					Files.write(tmp, bytes);
+					Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+					stored++;
+				}
+			}
+			assets.put(entry.sha256(), entry.item() == null ? "" : entry.item());
+		}
+		System.out.println("[cosmetics] Remote assets: " + assets.size() + " known, " + stored + " new");
+	}
+
+	private static byte[] sha256(byte[] bytes) {
+		try {
+			return MessageDigest.getInstance("SHA-256").digest(bytes);
+		} catch (java.security.NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/** Who may have a file: {@code items} it belongs to (empty = public art), {@code storeArt} = a store preview of an item. */
+	public record FileAccess(Set<String> items, boolean storeArt, boolean inStore) {
+		public boolean isPublic() {
+			return items.isEmpty() || storeArt;
+		}
+	}
+
+	/** Store art roles: what a store page shows of an item anyone may look at. */
+	private static final Set<String> STORE_ART = Set.of("preview", "card", "sheet", "sheet_hd", "thumb");
+
+	/** The access rule for a stored file, or null when it is neither a remote asset nor the art of a catalog item. */
+	public synchronized FileAccess access(String sha256) {
+		Set<String> items = new java.util.HashSet<>();
+		boolean storeArt = false;
+		boolean inStore = false;
+		boolean known = false;
+		String asset = assets.get(sha256);
+		if (asset != null) {
+			known = true;
+			if (asset.isEmpty()) {
+				storeArt = true;
+			} else {
+				items.add(asset);
+			}
+		}
+		long now = System.currentTimeMillis();
+		for (Item item : data.items) {
+			if (item.files == null) {
+				continue;
+			}
+			for (Map.Entry<String, String> file : item.files.entrySet()) {
+				if (sha256.equals(file.getValue())) {
+					known = true;
+					if (STORE_ART.contains(file.getKey())) {
+						storeArt = true;
+					} else {
+						items.add(item.id);
+					}
+				}
+			}
+		}
+		for (String id : items) {
+			Item item = find(id);
+			if (item != null && inStore(item, now)) {
+				inStore = true;
+			}
+		}
+		return known ? new FileAccess(Set.copyOf(items), storeArt, inStore) : null;
+	}
+
+	/** Whether a catalog item lists the file (the old public {@code /v1/cosmetics/file} route serves only those). */
+	public synchronized boolean catalogFile(String sha256) {
+		for (Item item : data.items) {
+			if (item.files != null && item.files.containsValue(sha256)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** Every file the game may ask for (remote assets and catalog art), for tools/assets/remote_assets.py --live. */
+	public synchronized List<String> knownFiles() {
+		Set<String> all = new java.util.TreeSet<>(assets.keySet());
+		for (Item item : data.items) {
+			if (item.files != null) {
+				all.addAll(item.files.values());
+			}
+		}
+		return List.copyOf(all);
 	}
 
 	/** Stores a seed item's bundled files and returns role -> sha256, or null when one is missing from the jar. */
@@ -575,7 +708,7 @@ public final class CosmeticsService {
 	 */
 	public synchronized Item upsert(Item change, boolean clearWindow) throws IOException, StoreService.StoreException {
 		if (change == null || change.id == null || !ITEM_ID.matcher(change.id).matches()) {
-			throw new StoreService.StoreException(400, "Item ids look like wings_<name>, cape_<name>, aura_<name>, emote_<name>, killfx_<name>, wear_<name> or pet_<name> (lowercase, digits, _ or -)");
+			throw new StoreService.StoreException(400, "Item ids look like wings_<name>, cape_<name>, aura_<name>, emote_<name>, killfx_<name>, wear_<name>, pet_<name> or shield_<name> (lowercase, digits, _ or -)");
 		}
 		Item item = find(change.id);
 		boolean created = item == null;
@@ -583,7 +716,7 @@ public final class CosmeticsService {
 			item = new Item();
 			item.id = change.id;
 			item.type = change.id.startsWith("wings_") ? "wings" : change.id.startsWith("aura_") ? "aura"
-					: change.id.startsWith("emote_") ? "emote" : change.id.startsWith("killfx_") ? "killfx" : change.id.startsWith("wear_") ? "wear" : change.id.startsWith("pet_") ? "pet" : "cape";
+					: change.id.startsWith("emote_") ? "emote" : change.id.startsWith("killfx_") ? "killfx" : change.id.startsWith("wear_") ? "wear" : change.id.startsWith("pet_") ? "pet" : change.id.startsWith("shield_") ? "shield" : "cape";
 			item.name = change.id;
 			item.description = "";
 			item.status = STATUS_TESTING;
@@ -674,7 +807,7 @@ public final class CosmeticsService {
 		}
 		// Auras and kill effects are drawn by code in the clients - no files.
 		List<String> required = "wings".equals(item.type) ? List.of("mesh", "texture") : "cape".equals(item.type) ? List.of("gif")
-				: "emote".equals(item.type) ? List.of("anim") : "pet".equals(item.type) ? List.of("sheet") : List.of();
+				: "emote".equals(item.type) ? List.of("anim") : "pet".equals(item.type) ? List.of("sheet") : "shield".equals(item.type) ? List.of("texture") : List.of();
 		for (String role : required) {
 			if (!item.files.containsKey(role)) {
 				throw new StoreService.StoreException(400, "A " + item.type + " item needs its " + role + " file");

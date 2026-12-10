@@ -48,6 +48,10 @@ public final class HudAutoLayout {
 	public static void update(int screenW, int screenH) {
 		Map<HudPosition.Corner, List<HudModule>> groups = new EnumMap<>(HudPosition.Corner.class);
 		for (Module module : ModuleRegistry.all()) {
+			if (module instanceof AnchoredHud anchored && anchored.isEnabled()) {
+				anchored.anchor(screenW, screenH);   // vanilla's spot until dragged - never stacked into a corner
+				continue;
+			}
 			if (module instanceof HudModule hud && hud.isEnabled() && !hud.position().placed()) {
 				groups.computeIfAbsent(hud.position().corner(), c -> new ArrayList<>()).add(hud);
 			}
@@ -78,6 +82,24 @@ public final class HudAutoLayout {
 					continue;
 				}
 				hud.position().setAuto((screenW - width(hud)) / 2, y, screenW, screenH);
+				y += h + GAP;
+			}
+		}
+		// Crosshair: a fixed GUI-pixel offset below-right of the screen centre (so it sits the same at every GUI
+		// scale), clear of vanilla's crosshair and its attack indicator (centre +-8 px, up to 16 px below), stacked
+		// downward and kept on screen.
+		List<HudModule> crosshair = groups.get(HudPosition.Corner.CROSSHAIR);
+		if (crosshair != null) {
+			int x0 = screenW / 2 + 12;
+			int y = screenH / 2 + 10;
+			for (HudModule hud : crosshair) {
+				int h = height(hud);
+				if (h <= 0) {
+					continue;
+				}
+				int w = width(hud);
+				int x = Math.max(0, Math.min(x0, screenW - w - MARGIN));
+				hud.position().setAuto(x, Math.max(0, Math.min(y, screenH - h - MARGIN)), screenW, screenH);
 				y += h + GAP;
 			}
 		}

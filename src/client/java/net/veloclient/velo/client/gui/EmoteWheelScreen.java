@@ -148,15 +148,26 @@ public final class EmoteWheelScreen extends Screen {
 		VeloDraw.strokeArc(context, cx, cy, inner - 3.5f, 1f, 0f, 360f, VeloUi.withAlpha(0xFFFFFFFF, Math.round(0x2E * ease)));
 		String label = hovered >= 0 ? EmoteCatalog.name(module.slot(hovered)) : "Emotes";
 		int maxW = Math.round((inner - 6f) * 2f);
-		String shown = label;
-		if (net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown)) > maxW) {
-			while (shown.length() > 1 && net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown + "…")) > maxW) {
-				shown = shown.substring(0, shown.length() - 1);
+		if (!label.equals(titleLabel) || maxW != titleMaxWidth) {
+			// shaped once per name, not every frame (text shaping showed up in a player's lag recording)
+			titleLabel = label;
+			titleMaxWidth = maxW;
+			String shown = label;
+			if (net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown)) > maxW) {
+				while (shown.length() > 1 && net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown + "…")) > maxW) {
+					shown = shown.substring(0, shown.length() - 1);
+				}
+				shown = shown.trim() + "…";
 			}
-			shown = shown.trim() + "…";
+			Text title = net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown);
+			//? if <26.1 {
+			titleOrdered = title.asOrderedText();
+			//?} else {
+			/*titleOrdered = title.getVisualOrderText();
+			*///?}
+			titleWidth = net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, title);
 		}
-		Text title = net.veloclient.velo.client.gui.title.MenuKit.uiBold(shown);
-		net.veloclient.velo.client.gui.title.MenuKit.text(context, this.textRenderer, title, Math.round(cx - net.veloclient.velo.client.gui.title.MenuKit.width(this.textRenderer, title) / 2f),
+		net.veloclient.velo.client.gui.title.MenuKit.textOrdered(context, this.textRenderer, titleOrdered, Math.round(cx - titleWidth / 2f),
 				Math.round(cy) - 4, VeloUi.withAlpha(hovered >= 0 ? 0xFFFFFFFF : 0xFFEDEDF2, alpha));
 		if (empty()) {
 			context.drawCenteredTextWithShadow(this.textRenderer, Text.literal("No emotes yet - click here to get some in the Store"),
@@ -164,6 +175,15 @@ public final class EmoteWheelScreen extends Screen {
 		}
 		super.render(context, mouseX, mouseY, delta);
 	}
+
+	private String titleLabel;
+	private int titleMaxWidth;
+	private int titleWidth;
+	//? if <26.1 {
+	private net.minecraft.text.OrderedText titleOrdered;
+	//?} else {
+	/*private net.minecraft.util.FormattedCharSequence titleOrdered;
+	*///?}
 
 	private final Object[] slotFigures = new Object[] {new Object(), new Object(), new Object(), new Object(), new Object(), new Object(), new Object(), new Object()};
 
@@ -231,7 +251,7 @@ public final class EmoteWheelScreen extends Screen {
 
 	// ---- 1.21.1: vanilla input still comes as numbers; the screens use 1.21.9's event objects ----
 	private boolean velo$superKeyPressed(net.minecraft.client.input.KeyInput c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.keyPressed(c.key(), c.scancode(), c.modifiers());
 		*///?} else {
 		return super.keyPressed(c);
@@ -239,7 +259,7 @@ public final class EmoteWheelScreen extends Screen {
 	}
 
 	private boolean velo$superKeyReleased(net.minecraft.client.input.KeyInput c) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.keyReleased(c.key(), c.scancode(), c.modifiers());
 		*///?} else {
 		return super.keyReleased(c);
@@ -247,14 +267,14 @@ public final class EmoteWheelScreen extends Screen {
 	}
 
 	private boolean velo$superMouseClicked(net.minecraft.client.gui.Click c, boolean d) {
-		//? if <1.21.2 {
+		//? if <1.21.5 {
 		/*return super.mouseClicked(c.x(), c.y(), c.button());
 		*///?} else {
 		return super.mouseClicked(c, d);
 		//?}
 	}
 
-	//? if <1.21.2 {
+	//? if <1.21.5 {
 	/*@Override
 	public boolean mouseClicked(double x, double y, int button) {
 		return mouseClicked(new net.veloclient.velo.client.compat.Click(x, y, button), net.veloclient.velo.client.compat.Click.doubled(x, y, button));

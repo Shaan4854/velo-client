@@ -12,8 +12,9 @@ import java.util.List;
 /**
  * Vulkan or OpenGL for a profile. On Minecraft 26.2 and newer the game has both: it keeps the choice in the profile's
  * options.txt ({@code preferredGraphicsBackend:"vulkan"}), so that file is the one source of truth and the in-game video
- * setting shows the same value. On 1.21.11 Vulkan comes from VulkanMod (installed by
- * PerformanceModsInstaller while Vulkan is picked); the choice lives in the profile's {@code graphics-api.txt}.
+ * setting shows the same value. On 1.21.11 the choice lives in the profile's {@code graphics-api.txt}: builds with
+ * Velo's own renderer start on Vulkan unless the player picks OpenGL (or a mod needs it); other builds offer Vulkan
+ * through VulkanMod (installed by PerformanceModsInstaller while it's picked).
  * Older versions (1.8.9, 1.9.4) only run OpenGL - no choice shown.
  */
 public final class GraphicsApi {
@@ -32,13 +33,23 @@ public final class GraphicsApi {
 	 */
 	private static final java.util.Set<String> VULKANMOD_VERSIONS = java.util.Set.of("1.21.11");
 
-	/** True when the profile can choose (Vulkan built in, or through VulkanMod). */
+	/** True when the profile can choose (Vulkan built in, Velo's own renderer, or through VulkanMod). */
 	public static boolean supported(String mcVersion) {
-		return nativeVulkan(mcVersion) || viaVulkanMod(mcVersion);
+		return nativeVulkan(mcVersion) || chosenInLauncher(mcVersion);
 	}
 
-	/** Vulkan through VulkanMod (1.21.11). */
+	/** Velo's own Vulkan renderer (1.21.11, in builds whose jar carries it). */
+	public static boolean ownRenderer(String mcVersion) {
+		return mcVersion != null && GameJars.hasOwnVulkan(mcVersion);
+	}
+
+	/** Vulkan through VulkanMod (1.21.11), where Velo's own renderer isn't there. */
 	public static boolean viaVulkanMod(String mcVersion) {
+		return mcVersion != null && VULKANMOD_VERSIONS.contains(mcVersion) && !ownRenderer(mcVersion);
+	}
+
+	/** Versions where only the launcher knows the choice (the game has no option for it). */
+	private static boolean chosenInLauncher(String mcVersion) {
 		return mcVersion != null && VULKANMOD_VERSIONS.contains(mcVersion);
 	}
 
@@ -75,10 +86,66 @@ public final class GraphicsApi {
 	 * "vulkan" left in options.txt by a copied 26.2 profile must not install VulkanMod and set mods aside by itself.
 	 */
 	public static String effective(String instanceId, String mcVersion) {
-		if (viaVulkanMod(mcVersion)) {
+		if (ownRenderer(mcVersion) && DEFAULT.equals(launcherChoice(instanceId))) {
+			// Velo's renderer is the default: only the player's pick, or a mod that draws with OpenGL, keeps it off
+			boolean mac = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("mac");
+			return mac || needsOpenGl(InstancePaths.modsDir(instanceId)) ? OPENGL : VULKAN;
+		}
+		if (chosenInLauncher(mcVersion)) {
 			return VULKAN.equals(launcherChoice(instanceId)) ? VULKAN : OPENGL;
 		}
 		return effective(instanceId);
+	}
+
+	/**
+	 * Mods that draw with OpenGL themselves (Iris shader packs, Distant Horizons, ...): on Vulkan they do nothing or end
+	 * the game, so a profile that has one doesn't get Vulkan by default.
+	 */
+	private static final java.util.Set<String> OPENGL_ONLY_MODS = java.util.Set.of("iris", "canvas", "vulkanmod",
+			"distanthorizons", "voxy", "nvidium", "flashback", "replaymod", "rrls");
+
+	private record JarId(long size, long modified, String id) {
+	}
+
+	/** Mod id per jar: this is asked for every profile card, so each jar is only opened once. */
+	private static final java.util.Map<Path, JarId> JAR_IDS = new java.util.concurrent.ConcurrentHashMap<>();
+
+	static boolean needsOpenGl(Path modsDir) {
+		if (!Files.isDirectory(modsDir)) {
+			return false;
+		}
+		try (java.util.stream.Stream<Path> files = Files.list(modsDir)) {
+			return files.filter(f -> f.getFileName().toString().endsWith(".jar"))
+					.anyMatch(f -> OPENGL_ONLY_MODS.contains(modId(f)));
+		} catch (IOException e) {
+			return false;
+		}
+	}
+
+	private static String modId(Path jar) {
+		try {
+			long size = Files.size(jar);
+			long modified = Files.getLastModifiedTime(jar).toMillis();
+			JarId known = JAR_IDS.get(jar);
+			if (known != null && known.size() == size && known.modified() == modified) {
+				return known.id();
+			}
+			String id = "";
+			try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar.toFile())) {
+				java.util.zip.ZipEntry entry = zip.getEntry("fabric.mod.json");
+				if (entry != null) {
+					try (var reader = new java.io.InputStreamReader(zip.getInputStream(entry), StandardCharsets.UTF_8)) {
+						id = com.google.gson.JsonParser.parseReader(reader).getAsJsonObject().get("id").getAsString();
+					}
+				}
+			} catch (IOException | RuntimeException e) {
+				// not a readable mod jar: it doesn't decide anything
+			}
+			JAR_IDS.put(jar, new JarId(size, modified, id));
+			return id;
+		} catch (IOException e) {
+			return "";
+		}
 	}
 
 	private static Path choiceFile(String instanceId) {
@@ -118,6 +185,10 @@ public final class GraphicsApi {
 
 	/** Shown next to the toggle: how Vulkan gets in on this version. */
 	public static String vulkanNote(String mcVersion) {
+		if (ownRenderer(mcVersion)) {
+			return "Vulkan on " + mcVersion + " is Velo's own renderer (new), with Sodium, and the default. Shader packs"
+					+ " (Iris) need OpenGL: profiles with Iris or another OpenGL-only mod start on OpenGL.";
+		}
 		return viaVulkanMod(mcVersion) ? "Vulkan on " + mcVersion + " runs through VulkanMod (installed for you). Sodium, Iris and"
 				+ " other OpenGL mods are set aside while it's on and come back when you pick OpenGL." : null;
 	}

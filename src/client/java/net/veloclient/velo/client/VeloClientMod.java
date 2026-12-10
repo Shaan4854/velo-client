@@ -82,10 +82,15 @@ public final class VeloClientMod implements ClientModInitializer {
 		}
 		// A Cloud Sync restore waiting for this start goes in before anything reads its settings.
 		net.veloclient.velo.client.cloud.CloudSync.applyPendingAtStartup();
-		// Dedicated GPUs on "Default" (= OpenGL) move to Vulkan once; undoes itself if that start fails.
+		net.veloclient.velo.client.modules.performance.PerformanceBoostModule.checkForNewProfile(); // before anything writes options.txt
+		// 26.2+: Vulkan is the default on dedicated GPUs (VulkanDefault*Mixin); here only a forced OpenGL is given back.
 		net.veloclient.velo.client.modules.performance.AutoVulkan.beforeOptionsLoad();
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STARTED.register(
 				client -> net.veloclient.velo.client.modules.performance.AutoVulkan.onStarted());
+		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
+				client -> net.veloclient.velo.client.modules.performance.MobTickCache.tick());
+		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
+				net.veloclient.velo.client.report.SpikeRecorder::tick);
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
 				client -> net.veloclient.velo.client.cloud.CloudSync.tick());
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
@@ -118,6 +123,10 @@ public final class VeloClientMod implements ClientModInitializer {
 				});
 		// The launcher's Stop / Relaunch asks the game to close instead of killing it (saves the world).
 		net.veloclient.velo.client.util.CloseRequest.register();
+		// Velo party voice: join a party and you're in voice (encrypted, through the Velo relay).
+		net.veloclient.velo.client.voice.VoiceGame.init();
+		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents.CLIENT_STOPPING.register(
+				client -> net.veloclient.velo.client.voice.VoiceChat.shutdown());
 		// Your real ping (tab list row, Ping HUD) - servers often send fake per-player pings.
 		net.veloclient.velo.client.util.OwnPing.register();
 		// Before any profile loads: saved keybinds convert between GLFW (<26.3) and SDL (26.3+) codes.
@@ -140,6 +149,8 @@ public final class VeloClientMod implements ClientModInitializer {
 		net.veloclient.velo.client.devtools.DrawerTour.register();
 		net.veloclient.velo.client.devtools.DrawerBench.register();
 		net.veloclient.velo.client.devtools.FullBrightTest.register();
+		net.veloclient.velo.client.devtools.PortSmoke.register();
+		net.veloclient.velo.client.devtools.LockerSmoke.register();
 		net.veloclient.velo.client.devtools.TierTagTest.register();
 		net.veloclient.velo.client.util.PerfTelemetry.register();
 		net.veloclient.velo.client.util.FontWarmup.register();
@@ -197,6 +208,8 @@ public final class VeloClientMod implements ClientModInitializer {
 			net.veloclient.velo.client.social.PartyVoice.tick();
 		});
 		net.veloclient.velo.client.profile.VeloProfileStore.loadActiveDeferred();
+		// shader packs: this profile's pack from Video Settings > Shader Packs (or none), after the module profile above
+		net.veloclient.velo.client.gui.shaders.ShaderPackSelection.restoreOnFirstTick();
 		// Previously only loaded lazily the first time the Crosshair select
 		// screen was opened, so the persisted "equipped" crosshair never
 		// actually rendered on a fresh launch - CustomCrosshairModule reads
@@ -211,12 +224,17 @@ public final class VeloClientMod implements ClientModInitializer {
 		net.veloclient.velo.client.devtools.CosmeticsBench.register();
 		net.veloclient.velo.client.devtools.CrowdBench.register();
 		net.veloclient.velo.client.devtools.SpawnBench.register();
+		net.veloclient.velo.client.devtools.ParticleBench.register();
+		net.veloclient.velo.client.devtools.ShaderBench.register();
 		net.veloclient.velo.client.devtools.ServerBench.register();
 		net.veloclient.velo.client.devtools.MoveBench.register();
+		net.veloclient.velo.client.devtools.SparkBench.register();
+		net.veloclient.velo.client.devtools.ModuleABBench.register();
 		net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(
 				net.veloclient.velo.client.modules.performance.HudCacheTuner::tick);
 		net.veloclient.velo.client.devtools.FarmBench.register();
 		net.veloclient.velo.client.devtools.ItemBench.register();
+		net.veloclient.velo.client.devtools.FontBench.register();
 		VeloClient.LOGGER.info("Velo Client ready ({} modules registered)", ModuleRegistry.all().size());
 	}
 
@@ -294,39 +312,53 @@ public final class VeloClientMod implements ClientModInitializer {
 	}
 
 	private void registerSocialOverlay() {
+		// LiveSwitch leaves the mods Velo depends on alone, also from its own key and commands.
+		net.veloclient.velo.client.mods.LiveSwitchBridge.guard();
 		net.veloclient.velo.client.social.SocialNotifications.register();
 		// Velo's Statistics and Controls screens replace vanilla's.
 		net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
 			net.veloclient.velo.client.gui.VeloStatsScreen.maybeReplace(client, screen);
+			net.veloclient.velo.client.gui.VeloSwitchboardScreen.maybeReplace(client, screen);
 			net.veloclient.velo.client.gui.VeloKeybindsScreen.maybeReplace(client, screen);
 			net.veloclient.velo.client.gui.VeloAdvancementsScreen.maybeReplace(client, screen);
 			net.veloclient.velo.client.gui.packs.VeloPacksScreen.maybeReplace(client, screen);
 			net.veloclient.velo.client.gui.servers.VeloServers.afterInit(client, screen);
 			addSkinsButton(screen, scaledWidth);
+			net.veloclient.velo.client.gui.shaders.ShaderPacksScreen.addVideoButton(screen, scaledWidth);
 			offerCrashReport(client, screen);
 		});
 		net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, scaledWidth, scaledHeight) -> {
 			net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen).register((s, context, mouseX, mouseY, tickDelta) -> {
-				net.veloclient.velo.client.modules.qol.ShulkerPreview.render(s, context, mouseX, mouseY);
+				// A resized inventory (Inventory Size): its overlay follows its units, notifications stay in the window's.
+				float scale = net.veloclient.velo.client.modules.qol.InventoryScale.of(s);
+				//? if <1.21.5 {
+				/*int innerX = (int) (mouseX / scale), innerY = (int) (mouseY / scale), outerX = mouseX, outerY = mouseY;
+				*///?} else {
+				int innerX = mouseX, innerY = mouseY, outerX = (int) (mouseX * scale), outerY = (int) (mouseY * scale);
+				//?}
+				net.veloclient.velo.client.modules.qol.InventoryScale.overlay(s, context,
+						() -> net.veloclient.velo.client.modules.qol.ShulkerPreview.render(s, context, innerX, innerY));
 				if (net.veloclient.velo.client.util.MenuWarmup.isLoadingScreen(s)) {
 					net.veloclient.velo.client.util.MenuWarmup.afterLoadingFrame(s, context);
 				}
-				net.veloclient.velo.client.social.NotificationOverlay.renderOverScreen(s, context, mouseX, mouseY);
+				net.veloclient.velo.client.social.NotificationOverlay.renderOverScreen(s, context, outerX, outerY);
 			});
-			//? if <1.21.2 {
+			//? if <1.21.5 {
 			/*net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents.allowMouseClick(screen).register((s, x, y, button) ->
 					!net.veloclient.velo.client.modules.qol.ShulkerPreview.click(s, x, y, button));
 			net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.allowKeyPress(screen).register((s, key, scancode, modifiers) ->
 					!(key == net.veloclient.velo.client.util.Keys.ESCAPE && net.veloclient.velo.client.modules.qol.ShulkerPreview.escape(s)));
 			net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents.allowMouseClick(screen).register((s, x, y, button) ->
-					!net.veloclient.velo.client.social.NotificationOverlay.click(x, y));
+					!net.veloclient.velo.client.social.NotificationOverlay.click(x * net.veloclient.velo.client.modules.qol.InventoryScale.of(s),
+							y * net.veloclient.velo.client.modules.qol.InventoryScale.of(s)));
 			*///?} else {
 			net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents.allowMouseClick(screen).register((s, click) ->
 					!net.veloclient.velo.client.modules.qol.ShulkerPreview.click(s, click.x(), click.y(), click.button()));
 			net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents.allowKeyPress(screen).register((s, key) ->
 					!(key.key() == net.veloclient.velo.client.util.Keys.ESCAPE && net.veloclient.velo.client.modules.qol.ShulkerPreview.escape(s)));
 			net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents.allowMouseClick(screen).register((s, click) ->
-					!net.veloclient.velo.client.social.NotificationOverlay.click(click.x(), click.y()));
+					!net.veloclient.velo.client.social.NotificationOverlay.click(click.x() * net.veloclient.velo.client.modules.qol.InventoryScale.of(s),
+							click.y() * net.veloclient.velo.client.modules.qol.InventoryScale.of(s)));
 			//?}
 		});
 	}
@@ -346,6 +378,7 @@ public final class VeloClientMod implements ClientModInitializer {
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.EnemyEffectsModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.EnemyHungerModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.TargetHudModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.OpponentArmorModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.ComboCounterModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.ReachDisplayModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.PotCounterModule());
@@ -361,6 +394,7 @@ public final class VeloClientMod implements ClientModInitializer {
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.pvp.FightRecapModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.ClipsModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.PartyPingModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.voice.VoiceChatModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.ChatTweaksModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.redstone.HopperSpeedModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.redstone.FastGrowModule());
@@ -405,6 +439,8 @@ public final class VeloClientMod implements ClientModInitializer {
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.hud.ArmorBarModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.hud.XpBarModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.hud.HotbarModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.hud.HotbarLayoutModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.hud.ChatLayoutModule());
 		ModuleRegistry.register(new ActionBarLogModule());
 		ModuleRegistry.register(new SessionStatsModule());
 		ModuleRegistry.register(new WaypointsModule());
@@ -419,6 +455,7 @@ public final class VeloClientMod implements ClientModInitializer {
 		ModuleRegistry.register(new ToggleSneakModule());
 		ModuleRegistry.register(new ZoomModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.CenteredInventoryModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.InventoryScaleModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.C2meModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.AlternateCurrentModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.CosmeticsQualityModule());
@@ -430,6 +467,7 @@ public final class VeloClientMod implements ClientModInitializer {
 		ModuleRegistry.register(new SmallCapsModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.FriendsModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.EmojiChatModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.qol.SoundVolumeModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.HideFoliageModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.NoBreakParticlesModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.AntiDeepslateModule());
@@ -440,6 +478,44 @@ public final class VeloClientMod implements ClientModInitializer {
 		//? if >=26.2 {
 		/*ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.VeloShadersModule());
 		net.veloclient.velo.client.modules.rendering.VeloShadersModule.registerPack();
+		// Shader packs on Vulkan (experimental, shaderpack/java): Video Settings > Shader Packs... picks one
+		try {
+			ModuleRegistry.register((net.veloclient.velo.module.Module) Class.forName("net.veloclient.velo.shaderpack.runtime.ShaderPackModule")
+					.getDeclaredConstructor().newInstance());
+		} catch (ClassNotFoundException ignored) {
+			// release build or another version
+		} catch (ReflectiveOperationException | LinkageError e) {
+			net.veloclient.velo.VeloClient.LOGGER.warn("Shader packs module unavailable", e);
+		}
+		*///?} else if >=26.1 {
+		/*// Velo Shaders' screen passes (VeloShadersModule.SCREEN_PASSES_ONLY)
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.VeloShadersModule());
+		net.veloclient.velo.client.modules.rendering.VeloShadersModule.registerPack();
+		// Shader packs on Velo's own Vulkan renderer (dev builds: shaderpack/java261); it refuses packs without that renderer
+		try {
+			ModuleRegistry.register((net.veloclient.velo.module.Module) Class.forName("net.veloclient.velo.shaderpack.runtime.ShaderPackModule")
+					.getDeclaredConstructor().newInstance());
+		} catch (ClassNotFoundException ignored) {
+			// release build
+		} catch (ReflectiveOperationException | LinkageError e) {
+			net.veloclient.velo.VeloClient.LOGGER.warn("Shader packs module unavailable", e);
+		}
+		*///?} else if >=1.21.11 {
+		// Velo Shaders' screen passes (VeloShadersModule.SCREEN_PASSES_ONLY)
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.VeloShadersModule());
+		net.veloclient.velo.client.modules.rendering.VeloShadersModule.registerPack();
+		// Shader packs on Velo's own Vulkan renderer (dev builds: shaderpack/java + java261, Yarn-renamed); refused without it
+		try {
+			ModuleRegistry.register((net.veloclient.velo.module.Module) Class.forName("net.veloclient.velo.shaderpack.runtime.ShaderPackModule")
+					.getDeclaredConstructor().newInstance());
+		} catch (ClassNotFoundException ignored) {
+			// release build
+		} catch (ReflectiveOperationException | LinkageError e) {
+			net.veloclient.velo.VeloClient.LOGGER.warn("Shader packs module unavailable", e);
+		}
+		//?} else {
+		/*// no Vulkan renderer that can host them: an entry that says so instead of a missing module
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.VeloShadersInfoModule());
 		*///?}
 
 		// Rendering
@@ -473,6 +549,9 @@ public final class VeloClientMod implements ClientModInitializer {
 			ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.SkyboxModule());
 		}
 		ModuleRegistry.register(new FullBrightModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.NoTextureModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.NoLightModule());
+		ModuleRegistry.register(new net.veloclient.velo.client.modules.performance.DistantDetailModule());
 		ModuleRegistry.register(new FovModule());
 		ModuleRegistry.register(new net.veloclient.velo.client.modules.rendering.ScreenStretchModule());
 		ModuleRegistry.register(new InputSamplerModule());

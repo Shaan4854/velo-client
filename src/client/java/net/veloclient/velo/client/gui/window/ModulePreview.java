@@ -28,7 +28,7 @@ public final class ModulePreview {
 			"attack-indicator", "hit-color", "hit-particles", "low-fire", "item-position", "old-animations", "fov", "free-look", "zoom",
 			"damage-numbers", "health-indicator", "low-health-warning", "height-limit", "own-name-tag", "nick-hider", "small-caps",
 			"chunk-border-overlay", "hitbox-visualizer", "light-level-overlay", "world-border-visualizer", "spawn-radius",
-			"particle-debug-overlay", "motion-blur", "particle-limiter", "enemy-effects", "enemy-hunger", "phantom");
+			"particle-debug-overlay", "motion-blur", "particle-limiter", "enemy-effects", "enemy-hunger", "phantom", "opponent-armor");
 
 	private ModulePreview() {
 	}
@@ -72,9 +72,11 @@ public final class ModulePreview {
 	public static void drawHud(DrawContext context, HudModule hud, int x, int y, int w, int h, float delta) {
 		// sample content (like the HUD editor): empty elements show an example of what they do
 		net.veloclient.velo.client.hud.HudSample.begin();
+		net.veloclient.velo.client.hud.HudSample.beginOffScreen();
 		try {
 			drawHudSampled(context, hud, x, y, w, h, delta);
 		} finally {
+			net.veloclient.velo.client.hud.HudSample.endOffScreen();
 			net.veloclient.velo.client.hud.HudSample.end();
 		}
 	}
