@@ -23,6 +23,15 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/v1/")) return new Response("Not found", { status: 404, headers: CORS });
+    // Our own answer, never upstream's: upstream's policy now says engine=native (its Rust launcher), and a fork
+    // install that caches that would hop onto a launcher with Microsoft sign-in only - no offline accounts, no fork
+    // backend - and an updater that follows velo345/velo-client. The fork stays on the Java launcher.
+    if (url.pathname === "/v1/update-policy") {
+      return new Response(JSON.stringify({ minimum: null, message: null, engine: "java", testerEngine: "java" }), {
+        status: 200,
+        headers: { "content-type": "application/json", ...CORS },
+      });
+    }
     if (!OWN.test(url.pathname)) return passthrough(request, url, env);
     const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(request);
