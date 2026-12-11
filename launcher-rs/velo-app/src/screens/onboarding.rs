@@ -271,7 +271,7 @@ fn sign_in_step(ui: &mut Ui, view: &Rc<View>) -> NodeId {
                         render(ui, &view, false);
                     }
                 })]);
-                t.set(Some(poll));
+                timer.set(Some(poll));
             });
             let body = ui.vbox(16.0, &[why, microsoft, offline, note]);
             (body, ghost(ui, "Skip for now", next_step))

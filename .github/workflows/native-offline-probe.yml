@@ -140,6 +140,9 @@ jobs:
           "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
           "== pictures"; Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
 
+      # This step writes ONE real row into the fork Worker's reports store, because that is what proves the path.
+      # Whoever reads the artifact must delete that row by id (DELETE /v1/reports?id=..., owner key) as part of the
+      # run's closeout, so the store only ever holds real player reports.
       - name: Evidence 4 - one bug report through the launcher
         if: always()
         shell: pwsh
