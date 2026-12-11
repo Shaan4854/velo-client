@@ -30,7 +30,6 @@ jobs:
       GALLIUM_DRIVER: llvmpipe
       MESA_GL_VERSION_OVERRIDE: "4.5"
       MESA_GLSL_VERSION_OVERRIDE: "450"
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
     steps:
       - uses: actions/checkout@v4
 
@@ -43,7 +42,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils mesa-vulkan-drivers vulkan-tools libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils x11-apps xdotool openbox jq
-          echo '--- vulkaninfo summary'; vulkaninfo --summary 2>&1 | head -25 || true
+          echo '--- vulkaninfo summary'; vulkaninfo --summary 2>&1 | head -30 || true
+          echo '--- icd files'; ls -la /usr/share/vulkan/icd.d/ 2>&1 || true
           echo '--- glxinfo'; DISPLAY= glxinfo -B 2>&1 | head -8 || true
 
       - name: Check the live asset route from this runner
@@ -92,7 +92,7 @@ jobs:
           VELO_RUN_JVM_ARGS: "-Dvelo.screenshotTour=/tmp/tour263 -Dvelo.screenshotTour.boot=true -Dvelo.screenshotTour.world=TourWorld26 -Dvelo.offlineCosmetics=true -Dvelo.screenshotTour.scenes=locker,storecapes,emotetest -Dvelo.tourWings=phoenix -Dvelo.tourEmote=wave -Xmx3g"
         run: |
           mkdir -p shots263 /tmp/tour263
-          Xvfb :99 -screen 0 1280x720x24 > xvfb263.log 2>&1 &
+          Xvfb :99 -screen 0 1280x720x24 +extension GLX +render -noreset > xvfb263.log 2>&1 &
           sleep 3
           openbox > openbox263.log 2>&1 &
           sleep 1
@@ -140,7 +140,9 @@ jobs:
           cp -r shots11 out/ 2>/dev/null || true
           cp -r /tmp/tour263 out/tour263 2>/dev/null || true
           cp -r /tmp/tour11 out/tour11 2>/dev/null || true
-          cp server-gen-26.3.log server-gen-1.21.11.log client263.log client11.log glxinfo263.txt glxinfo11.txt openbox263.log openbox11.log xvfb263.log xvfb11.log 2>/dev/null || true
+          for f in server-gen-26.3.log server-gen-1.21.11.log client263.log client11.log glxinfo263.txt glxinfo11.txt openbox263.log openbox11.log xvfb263.log xvfb11.log; do cp "$f" out/ 2>/dev/null || echo "missing: $f"; done
+          { for f in client263.log client11.log; do [ -f "$f" ] && echo "$f: $(grep -ci "couldn't download cosmetic file" "$f") download failures"; done; } > out/download-errors.txt 2>&1 || true
+          cat out/download-errors.txt || true
           # the client's art cache: one file per sha256 it downloaded from the Worker
           for root in "$HOME/.velo-client/cache/cosmetics" .; do
             [ -d "$root" ] || continue
