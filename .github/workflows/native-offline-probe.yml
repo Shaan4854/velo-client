@@ -302,13 +302,15 @@ jobs:
           $dirA = "$PWD\appA"; $dirB = "$PWD\appB"
           New-Item -ItemType Directory -Force -Path $dirA, $dirB, "$PWD\shots" | Out-Null
 
+          # A fresh profile opens the setup card over everything, so the first click closes it: without that the
+          # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | nav:locker;wait:8000;click:text:Wings;wait:4000;click:text:Phoenix Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
+          equip | click:text:Start playing;wait:1500;click:text:Continue;wait:2500;nav:locker;wait:8000;click:text:Wings;wait:4000;click:text:Phoenix Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
-          lobby | wait:45000;nav:home;wait:15000;shot:b-party-lobby;wait:90000 | 2000
+          lobby | click:text:Start playing;wait:1500;click:text:Continue;wait:2500;wait:40000;nav:home;wait:20000;shot:b-party-lobby;wait:90000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
 
           function OfflineUuid([string]$name) {
@@ -337,33 +339,34 @@ jobs:
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
           $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
-          $a = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourA.txt" -PassThru
+          $procA = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourA.txt" -PassThru
           Start-Sleep -Seconds 6
           $env:APPDATA = $dirB; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerB"; $env:VELO_PERF = "$dirB\perf.log"
-          $b = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourB.txt" -PassThru
-          "launchers started: A=$($a.Id) B=$($b.Id)"
+          $procB = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourB.txt" -PassThru
+          "launchers started: A=$($procA.Id) B=$($procB.Id)"
           Start-Sleep -Seconds 30
 
-          $A = Claim "WingPlayerA"; $B = Claim "WingPlayerB"
-          "A uuid $($A.uuid) token $($A.token.Substring(0,8))..."
-          "B uuid $($B.uuid) token $($B.token.Substring(0,8))..."
-          "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $A.token
-          "== B accepts";            Call "/v1/social/respond" @{ uuid = $A.uuid; accept = $true } $B.token
-          "== party created by A";   $party = Call "/v1/party/create" $null $A.token; $party | ConvertTo-Json -Compress
-          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $A.token; $inv | ConvertTo-Json -Compress
+          # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
+          # $a.Refresh() threw. Distinct names from here on.
+          $claimA = Claim "WingPlayerA"; $claimB = Claim "WingPlayerB"
+          "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
+          "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
+          "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
+          "== B accepts";            Call "/v1/social/respond" @{ uuid = $claimA.uuid; accept = $true } $claimB.token
+          "== party created by A";   $party = Call "/v1/party/create" $null $claimA.token; $party | ConvertTo-Json -Compress
+          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $claimA.token; $inv | ConvertTo-Json -Compress
           $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
           "party id: $partyId"
-          "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $B.token | ConvertTo-Json -Compress
-          "== party state for B";    try { Invoke-RestMethod -Method Get -Uri "$base/v1/party/sync" -Headers @{ Authorization = "Bearer $($B.token)" } | ConvertTo-Json -Depth 6 -Compress } catch { "  sync failed: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
+          "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
 
           foreach ($t in 30,60,90,120,150,180) {
             Start-Sleep -Seconds 30
-            $a.Refresh(); $b.Refresh()
-            "after ${t}s: A alive=$(-not $a.HasExited) B alive=$(-not $b.HasExited) shots=$((Get-ChildItem $PWD\shots -Filter *.png -ErrorAction SilentlyContinue | Measure-Object).Count)"
-            if ($b.HasExited) { break }
+            $procA.Refresh(); $procB.Refresh()
+            "after ${t}s: A alive=$(-not $procA.HasExited) B alive=$(-not $procB.HasExited)"
+            if ($procB.HasExited) { break }
           }
-          if (-not $a.HasExited) { Stop-Process -Id $a.Id -Force }
-          if (-not $b.HasExited) { Stop-Process -Id $b.Id -Force }
+          if (-not $procA.HasExited) { Stop-Process -Id $procA.Id -Force }
+          if (-not $procB.HasExited) { Stop-Process -Id $procB.Id -Force }
           "== pictures"; Get-ChildItem $dirA, $dirB -Recurse -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
           "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
           "== B log"; Get-Content "$dirB\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
