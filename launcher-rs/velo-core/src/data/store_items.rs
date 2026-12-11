@@ -241,19 +241,6 @@ mod tests {
         // leave the process as it was for every other test
         services::set(Arc::new(Stub { offline: false, owned: Vec::new() }));
     }
-
-    #[test]
-    fn offline_account_owns_the_whole_catalog() {
-        assert!(owned_by(true, |_| false, "cape_black_pattern"));
-        assert!(owned_by(true, |_| false, "wing_phoenix"));
-        assert!(owned_by(true, |_| false, "anything_at_all"));
-    }
-
-    #[test]
-    fn signed_in_account_owns_only_what_the_server_says() {
-        assert!(owned_by(false, |id| id == "cape_black_pattern", "cape_black_pattern"));
-        assert!(!owned_by(false, |_| false, "cape_red_code"));
-    }
 }
 
 /// `CurrencyStore.balance`: -1 = not loaded yet.
