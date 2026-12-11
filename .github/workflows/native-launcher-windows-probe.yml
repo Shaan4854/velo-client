@@ -48,7 +48,7 @@ jobs:
           $zip = Get-ChildItem pkg -Recurse -Filter *.zip | Select-Object -First 1
           if ($zip) { "zip: $($zip.FullName) ($($zip.Length) bytes)"; Expand-Archive -Path $zip.FullName -DestinationPath app -Force }
           else { "no zip inside the artifact"; New-Item -ItemType Directory -Force -Path app | Out-Null; Copy-Item pkg\* app -Recurse -Force }
-          Get-ChildItem -Recurse app -Filter *.exe | ForEach-Object {
+          Get-ChildItem -Recurse app,pkg -Include *.exe -ErrorAction SilentlyContinue | ForEach-Object {
             $s = Get-AuthenticodeSignature $_.FullName
             "{0} | {1} | {2} bytes" -f $_.Name, $s.Status, $_.Length
           }
@@ -56,28 +56,30 @@ jobs:
       - name: Start the launcher
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse app -Filter *.exe | Where-Object { $_.Name -like '*Launcher*' } | Select-Object -First 1
+          $exe = Get-ChildItem -Recurse app -Filter *.exe | Where-Object { $_.Name -like '*launcher*' } | Select-Object -First 1
           if (-not $exe) { $exe = Get-ChildItem -Recurse app -Filter *.exe | Select-Object -First 1 }
           "starting: $($exe.FullName)"
           $p = Start-Process -FilePath $exe.FullName -PassThru
-          $marks = @()
-          foreach ($t in 10,20,30,45,60) {
-            Start-Sleep -Seconds ($t - ($marks | Measure-Object -Sum | Select-Object -ExpandProperty Sum -ErrorAction SilentlyContinue) )
+          foreach ($t in 10,20,30,40,50,60) {
+            Start-Sleep -Seconds 10
             $p.Refresh()
-            $marks += $t
             if ($p.HasExited) { "after ${t}s: EXITED with code $($p.ExitCode)"; break }
             "after ${t}s: alive, window title '$($p.MainWindowTitle)', responding=$($p.Responding)"
           }
           $alive = -not $p.HasExited
           "ALIVE_AFTER_60S=$alive"
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
           try {
-            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
             $b = New-Object Drawing.Bitmap 1280,800
             $g = [Drawing.Graphics]::FromImage($b)
             $g.CopyFromScreen(0,0,0,0,$b.Size)
             $b.Save("$PWD\screen.png")
-            "screenshot bytes: $((Get-Item screen.png).Length)"
+            "screenshot saved: $((Get-Item screen.png).Length) bytes"
           } catch { "screenshot failed: $_" }
+          # enumerate top-level windows too: works even when a capture is not possible
+          Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object Id, ProcessName, MainWindowTitle | Out-File windows.txt
+          Get-Content windows.txt
           if ($alive) { Stop-Process -Id $p.Id -Force; "stopped the launcher" }
 
       - name: The launcher's own logs
