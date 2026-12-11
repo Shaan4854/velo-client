@@ -1,21 +1,21 @@
 name: Cosmetics art render (software GL)
 
-# Dev/test only, throwaway branch - never main. Runs the Velo dev client under Xvfb with Mesa software
-# OpenGL against the LIVE fork Worker, opens the cosmetics locker and the capes store, and screenshots
+# Dev/test only, throwaway branch - never main. Runs the Velo dev client under Xvfb with software
+# rendering against the LIVE fork Worker, opens the cosmetics locker and the capes store, and screenshots
 # what renders. This is the proof that the new /v1/assets/file/<sha256> route actually feeds the game.
+#
+# Run 1 (48736585268) died in 26.3 before the main menu: renderpearl found no Vulkan ICD
+# ("vkCreateInstance -9") and llvmpipe's GLX had no matching visual for its OpenGL window. So this
+# version installs lavapipe (mesa-vulkan-drivers) and keeps 1.21.11 as an automatic fallback.
 on:
   push:
     branches: [ci/cosmetics-art-shot]
   workflow_dispatch:
     inputs:
-      minecraft_project:
-        description: "Gradle project of the Minecraft version to run"
-        required: false
-        default: "26.3"
       run_seconds:
-        description: "How long to let the client run before collecting results"
+        description: "Hard cap on each client run"
         required: false
-        default: "600"
+        default: "1500"
 
 permissions:
   contents: read
@@ -23,10 +23,14 @@ permissions:
 jobs:
   shot:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
-      MC: ${{ inputs.minecraft_project || '26.3' }}
       BACKEND: https://velo-fork.shaaanansari786.workers.dev
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
+      MESA_GL_VERSION_OVERRIDE: "4.5"
+      MESA_GLSL_VERSION_OVERRIDE: "450"
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
     steps:
       - uses: actions/checkout@v4
 
@@ -35,10 +39,12 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Install display and software GL
+      - name: Install display, software GL and software Vulkan
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils x11-apps xdotool openbox jq
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils mesa-vulkan-drivers vulkan-tools libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils x11-apps xdotool openbox jq
+          echo '--- vulkaninfo summary'; vulkaninfo --summary 2>&1 | head -25 || true
+          echo '--- glxinfo'; DISPLAY= glxinfo -B 2>&1 | head -8 || true
 
       - name: Check the live asset route from this runner
         run: |
@@ -51,71 +57,100 @@ jobs:
             [ "$got" = "$sha" ] || exit 1
           done
 
-      - name: Generate a flat world with the vanilla server
-        timeout-minutes: 12
+      - name: Generate flat worlds with the vanilla servers (26.3 and 1.21.11)
+        timeout-minutes: 20
         run: |
-          M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
-          J=$(curl -s "$M" | jq -r '.downloads.server.url')
-          echo "server jar: $J"
-          mkdir -p srv && cd srv && curl -sL -o server.jar "$J"
-          echo 'eula=true' > eula.txt
-          printf '%s\n' 'level-type=minecraft:flat' 'level-name=TourWorld' 'online-mode=false' 'spawn-protection=0' 'gamemode=creative' 'view-distance=4' 'simulation-distance=4' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'difficulty=peaceful' > server.properties
-          mkfifo cmd; (sleep 900 > cmd) &
-          timeout 480 java -Xmx1g -jar server.jar nogui < cmd > ../server-gen.log 2>&1 &
-          SP=$!
-          for i in $(seq 1 180); do grep -q 'Done (' ../server-gen.log 2>/dev/null && break; sleep 2; done
-          sleep 3; echo stop > cmd
-          for i in $(seq 1 40); do kill -0 $SP 2>/dev/null || break; sleep 1; done
-          kill $SP 2>/dev/null || true; pkill -f 'sleep 900' || true
-          tail -3 ../server-gen.log; ls TourWorld | head
-          for d in run versions/$MC/run $MC/run run-client; do mkdir -p "../$d/saves"; cp -r TourWorld "../$d/saves/TourWorld"; done
+          gen() {
+            MC=$1; NAME=$2
+            M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
+            J=$(curl -s "$M" | jq -r '.downloads.server.url')
+            echo "== $MC server: $J"
+            rm -rf srv-$MC; mkdir -p srv-$MC; cd srv-$MC
+            curl -sL -o server.jar "$J"
+            echo 'eula=true' > eula.txt
+            printf '%s\n' 'level-type=minecraft:flat' "level-name=$NAME" 'online-mode=false' 'spawn-protection=0' 'gamemode=creative' 'view-distance=4' 'simulation-distance=4' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'difficulty=peaceful' > server.properties
+            mkfifo cmd; (sleep 600 > cmd) &
+            timeout 300 java -Xmx1g -jar server.jar nogui < cmd > ../server-gen-$MC.log 2>&1 &
+            SP=$!
+            for i in $(seq 1 150); do grep -q 'Done (' ../server-gen-$MC.log 2>/dev/null && break; sleep 2; done
+            sleep 3; echo stop > cmd
+            for i in $(seq 1 30); do kill -0 $SP 2>/dev/null || break; sleep 1; done
+            kill $SP 2>/dev/null || true; pkill -f 'sleep 600' || true
+            tail -2 ../server-gen-$MC.log; ls | head -5
+            cd ..
+            for d in run versions/$MC/run $MC/run; do mkdir -p "$d/saves"; cp -r "srv-$MC/$NAME" "$d/saves/$NAME"; done
+          }
+          gen 26.3 TourWorld26
+          gen 1.21.11 TourWorld11
 
-      - name: Boot the client under Xvfb and shoot the cosmetics screens
+      - name: Boot the 26.3 client under Xvfb and shoot the cosmetics screens
+        id: m263
         env:
-          LIBGL_ALWAYS_SOFTWARE: "1"
-          GALLIUM_DRIVER: llvmpipe
-          MESA_GL_VERSION_OVERRIDE: "4.5"
-          MESA_GLSL_VERSION_OVERRIDE: "450"
           DISPLAY: ":99"
           # Tour: boot straight into the flat world, then the locker (capes tab + wings preview), the capes
           # store page and an emote - every screen that draws downloaded cosmetics art.
-          VELO_RUN_JVM_ARGS: "-Dvelo.screenshotTour=/tmp/tour -Dvelo.screenshotTour.boot=true -Dvelo.screenshotTour.world=TourWorld -Dvelo.offlineCosmetics=true -Dvelo.screenshotTour.scenes=locker,storecapes,emotetest -Dvelo.tourWings=phoenix -Dvelo.tourEmote=wave -Xmx3g"
+          VELO_RUN_JVM_ARGS: "-Dvelo.screenshotTour=/tmp/tour263 -Dvelo.screenshotTour.boot=true -Dvelo.screenshotTour.world=TourWorld26 -Dvelo.offlineCosmetics=true -Dvelo.screenshotTour.scenes=locker,storecapes,emotetest -Dvelo.tourWings=phoenix -Dvelo.tourEmote=wave -Xmx3g"
         run: |
-          mkdir -p shots /tmp/tour
-          Xvfb :99 -screen 0 1280x720x24 > xvfb.log 2>&1 &
+          mkdir -p shots263 /tmp/tour263
+          Xvfb :99 -screen 0 1280x720x24 > xvfb263.log 2>&1 &
           sleep 3
-          openbox > openbox.log 2>&1 &
+          openbox > openbox263.log 2>&1 &
           sleep 1
-          glxinfo -B > glxinfo.txt 2>&1 || true
+          DISPLAY=:99 glxinfo -B > glxinfo263.txt 2>&1 || true
           printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:4' 'simulationDistance:5' 'fancyGraphics:false' 'maxFps:30' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
-          for d in run versions/$MC/run $MC/run run-client; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
-          ( i=0; while true; do sleep 30; i=$((i+1)); import -display :99 -window root shots/screen-$(printf %03d $i).png 2>/dev/null || true; xwininfo -root -tree > shots/tree-$(printf %03d $i).txt 2>&1 || true; ls /tmp/tour > shots/tour-$(printf %03d $i).txt 2>&1 || true; done ) &
-          ./gradlew :$MC:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1500m --args="--username TestPlayer26" > client.log 2>&1 &
-          GRADLE=$!
-          sleep $(( ${{ inputs.run_seconds || '600' }} ))
-          echo '--- java processes'; pgrep -af java | cut -c1-200
-          for p in $(pgrep -f net.fabricmc.devlaunchinjector); do
-            echo "--- render thread of $p"; jstack $p 2>/dev/null | grep -A10 '"Render thread"' | head -14 || true
-          done > diag.txt 2>&1
-          import -display :99 -window root shots/final.png || true
-          kill $GRADLE 2>/dev/null || true
+          for d in run versions/26.3/run 26.3/run; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
+          ( i=0; while true; do sleep 20; i=$((i+1)); import -display :99 -window root shots263/screen-$(printf %03d $i).png 2>/dev/null || true; ls /tmp/tour263 > shots263/tour-$(printf %03d $i).txt 2>&1 || true; done ) &
+          timeout $(( ${{ inputs.run_seconds || '1500' }} )) ./gradlew :26.3:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1500m --args="--username TestPlayer26" > client263.log 2>&1 || true
+          echo "gradle exit: $?"
+          import -display :99 -window root shots263/final.png || true
           pkill -f net.fabricmc.devlaunchinjector || true
-          echo '--- tour files'; ls -la /tmp/tour || true
-          echo '--- cosmetics log lines'; grep -iE "cosmetic|asset|download" client.log | tail -30 || true
+          n=$(ls /tmp/tour263/*.png 2>/dev/null | wc -l)
+          echo "26.3 tour shots: $n"
+          if [ "$n" -gt 0 ]; then echo "ok=true" >> $GITHUB_OUTPUT; else echo "ok=false" >> $GITHUB_OUTPUT; fi
+          echo '--- backend lines'; grep -E "Failed to create backend|BackendCreationException|Vulkan|Using OpenGL" client263.log | head -12 || true
+          echo '--- velo lines'; grep -E "Velo Client ready|Velo screenshot tour|Setting user" client263.log | head -6 || true
+
+      - name: Boot the 1.21.11 client if 26.3 produced nothing
+        if: always() && steps.m263.outputs.ok != 'true'
+        env:
+          DISPLAY: ":98"
+          VELO_RUN_JVM_ARGS: "-Dvelo.screenshotTour=/tmp/tour11 -Dvelo.screenshotTour.boot=true -Dvelo.screenshotTour.world=TourWorld11 -Dvelo.offlineCosmetics=true -Dvelo.screenshotTour.scenes=locker,storecapes,emotetest -Dvelo.tourWings=phoenix -Dvelo.tourEmote=wave -Xmx3g"
+        run: |
+          mkdir -p shots11 /tmp/tour11
+          Xvfb :98 -screen 0 1280x720x24 > xvfb11.log 2>&1 &
+          sleep 3
+          DISPLAY=:98 openbox > openbox11.log 2>&1 &
+          sleep 1
+          DISPLAY=:98 glxinfo -B > glxinfo11.txt 2>&1 || true
+          printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:4' 'simulationDistance:5' 'fancyGraphics:false' 'maxFps:30' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options11.txt
+          for d in run versions/1.21.11/run 1.21.11/run; do mkdir -p $d; cp /tmp/options11.txt $d/options.txt; done
+          ( i=0; while true; do sleep 20; i=$((i+1)); import -display :98 -window root shots11/screen-$(printf %03d $i).png 2>/dev/null || true; ls /tmp/tour11 > shots11/tour-$(printf %03d $i).txt 2>&1 || true; done ) &
+          timeout $(( ${{ inputs.run_seconds || '1500' }} )) ./gradlew :1.21.11:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1500m --args="--username TestPlayer26" > client11.log 2>&1 || true
+          echo "gradle exit: $?"
+          import -display :98 -window root shots11/final.png || true
+          pkill -f net.fabricmc.devlaunchinjector || true
+          echo "1.21.11 tour shots: $(ls /tmp/tour11/*.png 2>/dev/null | wc -l)"
+          echo '--- velo lines'; grep -E "Velo Client ready|Velo screenshot tour|Setting user|Failed to create backend" client11.log | head -6 || true
 
       - name: Collect results
         if: always()
         run: |
           mkdir -p out
-          cp -r shots out/ 2>/dev/null || true
-          cp -r /tmp/tour out/tour 2>/dev/null || true
-          cp server-gen.log client.log diag.txt xvfb.log openbox.log glxinfo.txt out/ 2>/dev/null || true
-          # the client's art cache: one file per sha256 it downloaded (64 hex characters, no extension)
-          find . /tmp/tour -path ./out -prune -o -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' -print 2>/dev/null > out/cached-art.txt || true
+          cp -r shots263 out/ 2>/dev/null || true
+          cp -r shots11 out/ 2>/dev/null || true
+          cp -r /tmp/tour263 out/tour263 2>/dev/null || true
+          cp -r /tmp/tour11 out/tour11 2>/dev/null || true
+          cp server-gen-26.3.log server-gen-1.21.11.log client263.log client11.log glxinfo263.txt glxinfo11.txt openbox263.log openbox11.log xvfb263.log xvfb11.log 2>/dev/null || true
+          # the client's art cache: one file per sha256 it downloaded from the Worker
+          for root in "$HOME/.velo-client/cache/cosmetics" .; do
+            [ -d "$root" ] || continue
+            find "$root" -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' 2>/dev/null
+          done | sort -u > out/cached-art.txt
           echo "cached art files: $(wc -l < out/cached-art.txt)"
-          head -5 out/cached-art.txt || true
-          find . -name latest.log -not -path './out/*' -exec cp {} out/game-latest.log \; 2>/dev/null || true
-          echo '--- screenshot list'; ls -la out/shots out/tour 2>/dev/null | head -60
+          head -3 out/cached-art.txt || true
+          ls -la "$HOME/.velo-client/cache/cosmetics" 2>/dev/null > out/cache-dir.txt || true
+          du -sh "$HOME/.velo-client/cache/cosmetics" 2>/dev/null | tee -a out/cache-dir.txt || true
+          echo '--- screenshot counts'; ls out/shots263 out/shots11 out/tour263 out/tour11 2>/dev/null | head -40
 
       - uses: actions/upload-artifact@v4
         if: always()
