@@ -253,8 +253,10 @@ fn sign_in_step(ui: &mut Ui, view: &Rc<View>) -> NodeId {
             ui.set_wrap_text(why, true);
             // Fork: offline accounts, the way the Java launcher has them - beside Microsoft sign-in, clearly labelled.
             let offline = ui.button("Play offline instead");
-            ui.add_classes(offline, &["ghost-button", "button-lg"]);
-            let note = widgets::label(ui, "Offline account: no Microsoft account, no password. Velo Network works, Minecraft's online servers do not.", &["t-muted"]);
+            let offline_glyph = icons::icon(ui, "user", 15.0, Rgba::WHITE);
+            ui.set_graphic(offline, Some(offline_glyph));
+            ui.add_classes(offline, &["primary-button", "button-lg"]);
+            let note = widgets::label(ui, "Offline account: no Microsoft account. Velo Network works, Minecraft's online servers do not.", &["t-muted"]);
             ui.set_wrap_text(note, true);
             let v_offline = view.clone();
             ui.on_action(offline, move |ui, _| {

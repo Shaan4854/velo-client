@@ -228,10 +228,13 @@ fn build_browser(app_: &Rc<App>, ui: &mut Ui, why: &str) -> BrowserView {
     ui.set_default_button(sign_in, true);
     ui.set_max_width(sign_in, MAX);
     // Fork: the offline account sits next to Microsoft sign-in, clearly labelled as the offline one.
-    let offline = widgets::button(ui, "Play offline instead", &["signin-switch"]);
+    let offline = widgets::button(ui, "Play offline instead", &["primary-button", "button-lg"]);
+    let offline_glyph = icons::icon(ui, "user", 15.0, Rgba::WHITE);
+    ui.set_graphic(offline, Some(offline_glyph));
+    ui.set_max_width(offline, MAX);
     let offline_row = ui.hbox(0.0, &[offline]);
     ui.set_alignment(offline_row, Pos::Center);
-    let offline_note = widgets::label(ui, "No Microsoft account? Play offline: Velo Network works, Minecraft's online servers do not.", &["signin-status"]);
+    let offline_note = widgets::label(ui, "Offline account: no Microsoft account. Velo Network works, Minecraft's online servers do not.", &["signin-status"]);
     ui.set_wrap_text(offline_note, true);
     let ready = ui.vbox(10.0, &[sign_in, offline_row, offline_note]);
     ui.set_alignment(ready, Pos::Center);
