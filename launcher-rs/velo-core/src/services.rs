@@ -7,7 +7,9 @@ use crate::gson::Tree;
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 
-pub const DEFAULT_SERVER_URL: &str = "https://api.velo-client.com";
+// FORK: the fork's own Worker (social, party, cosmetics, reports). Still overridable at runtime with
+// VELO_SERVER_URL or network.json {"serverUrl"}; the store and news it does not serve are proxied upstream.
+pub const DEFAULT_SERVER_URL: &str = "https://velo-fork.shaaanansari786.workers.dev";
 /// The official server's old address - a saved `network.json` still naming it follows the move.
 const LEGACY_SERVER_URLS: [&str; 2] = ["https://client.asteriasmp.net", "http://client.asteriasmp.net"];
 
@@ -15,6 +17,11 @@ pub trait Services: Send + Sync {
     /// `LauncherSocial.sessionToken()`: None until signed in and verified.
     fn session_token(&self) -> Option<String> {
         None
+    }
+    /// Fork: an offline account has no Velo account, so the Store has nothing to say about what it owns - the
+    /// Locker falls back to the whole local catalog.
+    fn offline(&self) -> bool {
+        false
     }
     /// `StoreApi.owns` / `owned` / `balance` / `walletLoaded` / `isOwner`.
     fn owns(&self, _item_id: &str) -> bool {

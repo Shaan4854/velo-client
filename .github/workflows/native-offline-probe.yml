@@ -43,6 +43,10 @@ jobs:
         shell: bash
         run: cd launcher-rs && cargo test -p velo-net --lib offline 2>&1 | tail -25
 
+      - name: Offline ownership unit tests
+        shell: bash
+        run: cd launcher-rs && cargo test -p velo-core --lib store_items 2>&1 | tail -25
+
       - name: Build the launcher
         shell: bash
         run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -25
@@ -89,12 +93,44 @@ jobs:
           "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 25 }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 
+      - name: Third start - the Locker with the offline account
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $dir = "$PWD\tour"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @'
+          # offline account: every cosmetic in the Locker should be yours to wear
+          capes | nav:locker;wait:5000;shot:locker-capes | 2500
+          wings | click:text:WINGS;wait:4000;shot:locker-wings | 2500
+          auras | click:text:AURAS;wait:4000;shot:locker-auras | 2500
+          pets | click:text:PETS;wait:4000;shot:locker-pets | 2500
+          '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
+          "== tour"; Get-Content "$dir\tour.txt"
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $env:VELO_PERF = "$dir\perf.log"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$dir\tour.txt" -PassThru
+          foreach ($t in 30,60,90,120,150,180) {
+            Start-Sleep -Seconds 30
+            $p.Refresh()
+            $shots = (Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | Measure-Object).Count
+            "after ${t}s: alive=$(-not $p.HasExited) shots=$shots"
+            if ($p.HasExited) { break }
+          }
+          if (-not $p.HasExited) {
+            Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+            $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$dir\third.png")
+            Stop-Process -Id $p.Id -Force
+          }
+          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" | ForEach-Object { $_.Line }
+          "== pictures"; Get-ChildItem $dir -Filter *.png | Select-Object Name, Length | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
+
       - name: Collect
         if: always()
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Copy-Item first.png,second.png out/ -ErrorAction SilentlyContinue
+          if (Test-Path tour) { Copy-Item tour out\tour -Recurse -Force -ErrorAction SilentlyContinue }
           if (Test-Path "$env:APPDATA\VeloClient") { Copy-Item "$env:APPDATA\VeloClient" out\VeloClient -Recurse -Force -ErrorAction SilentlyContinue }
           Copy-Item launcher-rs/Cargo.lock out/Cargo.lock -ErrorAction SilentlyContinue
           Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt

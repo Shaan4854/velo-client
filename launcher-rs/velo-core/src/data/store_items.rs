@@ -111,9 +111,34 @@ pub fn open_gif(env: &Env, item: &StoreItem) -> Result<Vec<u8>> {
     }
 }
 
-/// `StoreOwnership.owns`: the Velo server's record.
+/// `StoreOwnership.owns`: the Velo server's record. FORK: an offline account owns the whole catalog - there is no
+/// server to buy from, and the Locker is the only way to try a cosmetic before wearing it.
 pub fn owns(item_id: &str) -> bool {
-    services::get().owns(item_id)
+    let services = services::get();
+    owned_by(services.offline(), |id| services.owns(id), item_id)
+}
+
+/// The rule itself, without the global: offline owns everything, otherwise the server's record decides.
+fn owned_by(offline: bool, server_owns: impl Fn(&str) -> bool, item_id: &str) -> bool {
+    offline || server_owns(item_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owned_by;
+
+    #[test]
+    fn offline_account_owns_the_whole_catalog() {
+        assert!(owned_by(true, |_| false, "cape_black_pattern"));
+        assert!(owned_by(true, |_| false, "wing_phoenix"));
+        assert!(owned_by(true, |_| false, "anything_at_all"));
+    }
+
+    #[test]
+    fn signed_in_account_owns_only_what_the_server_says() {
+        assert!(owned_by(false, |id| id == "cape_black_pattern", "cape_black_pattern"));
+        assert!(!owned_by(false, |_| false, "cape_red_code"));
+    }
 }
 
 /// `CurrencyStore.balance`: -1 = not loaded yet.

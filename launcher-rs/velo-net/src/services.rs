@@ -19,6 +19,10 @@ impl velo_core::services::Services for NetServices {
         self.core.session_token()
     }
 
+    fn offline(&self) -> bool {
+        self.core.offline_account()
+    }
+
     fn owns(&self, item_id: &str) -> bool {
         self.store.owns(item_id)
     }
@@ -28,11 +32,16 @@ impl velo_core::services::Services for NetServices {
     }
 
     fn balance(&self) -> i32 {
+        // an offline account has no Velo Coins and no server to ask
+        if self.offline() {
+            return 0;
+        }
         self.store.balance()
     }
 
     fn wallet_loaded(&self) -> bool {
-        self.store.wallet_loaded()
+        // nothing to wait for: there is no wallet to fetch
+        self.offline() || self.store.wallet_loaded()
     }
 
     fn is_owner(&self) -> bool {

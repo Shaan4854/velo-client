@@ -268,6 +268,8 @@ impl LauncherSocial {
 
     /// (Re)starts for `new_session` - call on sign-in and account switch; None signs out.
     pub fn set_session(self: &Arc<Self>, new_session: Option<MinecraftSession>) {
+        // Fork: everything the data layer calls "owned" comes from the local catalog while an offline account is in.
+        self.core.set_offline_account(new_session.as_ref().is_some_and(|s| s.is_offline()));
         {
             let mut inner = self.lock();
             if inner.demo {
@@ -503,6 +505,23 @@ impl LauncherSocial {
 
     fn authenticate_with(&self, generation: u64, current: &MinecraftSession) -> Result<(), Failure> {
         let uuid = current.uuid.replace('-', "").to_lowercase();
+        // Fork: an offline account has no Mojang session to prove. The fork's Worker signs it in with a per-install
+        // secret instead (POST /v1/session/offline-claim) - the same trust-on-first-use the game client uses, so a
+        // launcher and the game started from it are the same player.
+        if current.is_offline() {
+            let secret = self.offline_secret()?;
+            let claim = object([
+                ("uuid", uuid.into()),
+                ("username", current.username.clone().into()),
+                ("secret", secret.into()),
+                ("kind", "launcher".into()),
+            ]);
+            let answer = self.post_json("/v1/session/offline-claim", &claim, None)?;
+            let token = json::str_of(&answer, "sessionToken").ok_or_else(|| bad("sessionToken"))?;
+            self.check_alive(generation)?;
+            self.core.set_session_token(Some(token));
+            return Ok(());
+        }
         let challenge = object([("uuid", uuid.clone().into()), ("username", current.username.clone().into()), ("kind", "launcher".into())]);
         let answer = self.post_json("/v1/session/challenge", &challenge, None)?;
         let server_id = json::str_of(&answer, "serverId").ok_or_else(|| bad("serverId"))?;
@@ -530,6 +549,25 @@ impl LauncherSocial {
         self.check_alive(generation)?;
         self.core.set_session_token(Some(token));
         Ok(())
+    }
+
+    /// The per-install secret an offline account claims its name with: made once, kept in the launcher's root.
+    /// Losing it only means claiming the name again - the Worker keeps the account by name and uuid.
+    fn offline_secret(&self) -> Result<String, Failure> {
+        let path = self.core.env.config().join("offline-secret");
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            let trimmed = existing.trim().to_string();
+            if !trimmed.is_empty() {
+                return Ok(trimmed);
+            }
+        }
+        let mut bytes = [0u8; 24];
+        getrandom::fill(&mut bytes).map_err(|e| Failure::Other(format!("no random source: {e}")))?;
+        let secret: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = std::fs::create_dir_all(self.core.env.config());
+        std::fs::write(&path, &secret).map_err(|e| Failure::Other(format!("can't save the offline secret: {e}")))?;
+        log::info("Offline account: new per-install secret saved");
+        Ok(secret)
     }
 
     /// velo-client.com asked for a sign-in code: publishes a `web_code` event whose `from_name` is the code.
