@@ -306,11 +306,11 @@ jobs:
           # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | click:text:Start playing;wait:1500;click:text:Continue;wait:2500;nav:locker;wait:8000;click:text:Wings;wait:4000;click:text:Phoenix Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
+          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:3000;scroll:-40:60:16;wait:1200;click:text:Phoenix Wings;wait:3000;shot:a-wearing-wings;wait:150000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
-          lobby | click:text:Start playing;wait:1500;click:text:Continue;wait:2500;wait:40000;nav:home;wait:20000;shot:b-party-lobby;wait:90000 | 2000
+          lobby | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;shot:b-party-lobby;wait:90000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
 
           function OfflineUuid([string]$name) {
@@ -335,6 +335,18 @@ jobs:
               "  $path failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
               return $null
             }
+          }
+
+          # Warm-up start for each profile, with no tour: the first start of a profile opens the setup card and the
+          # "Getting started" popover, and both sit over the Locker and swallow the clicks (that is what the last two
+          # runs showed). One short start each creates the profile and its markers; the tour run then has neither.
+          foreach ($pair in @(@{ dir = $dirA; name = "WingPlayerA" }, @{ dir = $dirB; name = "WingPlayerB" })) {
+            $env:APPDATA = $pair.dir; $env:VELO_OFFLINE_ACCOUNT = $pair.name
+            Remove-Item Env:\VELO_PERF -ErrorAction SilentlyContinue
+            $warm = Start-Process -FilePath $exe.FullName -PassThru
+            Start-Sleep -Seconds 18
+            if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force }
+            "warmed up $($pair.name): config=$(Test-Path "$($pair.dir)\VeloClient\config")"
           }
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
