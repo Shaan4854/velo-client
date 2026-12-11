@@ -13,6 +13,31 @@ permissions:
   contents: read
 
 jobs:
+  # Step 5: the release names and the updater, against the pipeline's fixture feed - nothing is published.
+  release-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build dependencies
+        shell: bash
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake libopus-dev pkg-config
+
+      - name: Release file names and manifests
+        shell: bash
+        run: python3 launcher-rs/gate/pipeline/run.py --only names --no-server 2>&1 | tail -40
+
+      - name: Rust updater against the fixture release feed
+        shell: bash
+        run: python3 launcher-rs/gate/pipeline/run.py --only rust 2>&1 | tail -60
+
   offline:
     runs-on: windows-latest
     timeout-minutes: 75
