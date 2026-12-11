@@ -1502,6 +1502,27 @@ pub fn start(ui: &mut Ui, boot: Boot) {
     }
     crate::perf::start(ui);
     crate::perf::start_lag_tour(ui);
+    // Fork, dev only (-Dvelo.reportProbe=1): sends one real bug report through the same builder and the same
+    // NewsApi.sendReport the "Report a bug" dialog uses, and logs the id the Worker gave back.
+    if velo_system::flags::get("velo.reportProbe").is_some() {
+        let (env, news) = (app.env.clone(), app.net.news.clone());
+        std::thread::spawn(move || {
+            let mut report = serde_json::Map::new();
+            report.insert("kind".into(), serde_json::json!("bug"));
+            report.insert("source".into(), serde_json::json!("launcher"));
+            report.insert("title".into(), serde_json::json!("Instinct probe: launcher report path"));
+            report.insert(
+                "message".into(),
+                serde_json::json!("Automated check that a report sent by the launcher lands in the fork Worker's reports store. No action needed."),
+            );
+            report.insert("area".into(), serde_json::json!("launcher"));
+            crate::screens::bug_report::attach_logs(&env, &mut report);
+            match news.send_report(&serde_json::Value::Object(report)) {
+                Ok(id) => velo_core::log::info(format!("Report probe sent: id={id}")),
+                Err(e) => velo_core::log::info(format!("Report probe failed: {}", e.message)),
+            }
+        });
+    }
     // Dev-only (-Dvelo.tourPopover=<seconds>): opens the profile switcher that long after start, for a screenshot of the dropdown
     if let Some(seconds) = velo_system::flags::get("velo.tourPopover").and_then(|s| s.trim().parse::<f64>().ok()) {
         widgets::later(ui, seconds * 1000.0, |ui| {

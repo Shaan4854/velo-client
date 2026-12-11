@@ -124,6 +124,24 @@ jobs:
           "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" | ForEach-Object { $_.Line }
           "== pictures"; Get-ChildItem $dir -Filter *.png | Select-Object Name, Length | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
 
+      - name: Fourth start - send one bug report
+        shell: pwsh
+        run: |
+          $root = "$env:APPDATA\VeloClient"
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $before = (Get-Item "$root\logs\launcher.log" -ErrorAction SilentlyContinue).Length
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.reportProbe=1" -PassThru
+          foreach ($t in 15,30,45,60) {
+            Start-Sleep -Seconds 15
+            $p.Refresh()
+            "after ${t}s: alive=$(-not $p.HasExited)"
+            $line = Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe (sent|failed)" -ErrorAction SilentlyContinue | Select-Object -Last 1
+            if ($line) { "PROBE: $($line.Line)"; break }
+          }
+          "== report probe lines"; Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe" | ForEach-Object { $_.Line }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
       - name: Collect
         if: always()
         shell: pwsh
