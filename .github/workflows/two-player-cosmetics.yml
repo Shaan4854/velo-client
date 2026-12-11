@@ -1,0 +1,137 @@
+name: Two players see each other's cosmetics (software GL)
+
+# Dev/test only, throwaway branch - never main. One vanilla 26.3 server, two dev clients on two Xvfb
+# displays, both signed in to the live fork Worker with their own offline accounts. Client A wears
+# phoenix wings from its own Velo config; client B stands behind A and screenshots what it sees.
+# The point is the pixels on B's screen, plus the Worker's own /v1/online answer.
+on:
+  push:
+    branches: [ci/two-player-cosmetics]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  two:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      BACKEND: https://velo-fork.shaaanansari786.workers.dev
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: llvmpipe
+      MESA_GL_VERSION_OVERRIDE: "4.5"
+      MESA_GLSL_VERSION_OVERRIDE: "450"
+      MC: "26.3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install display, software GL and software Vulkan
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils mesa-vulkan-drivers vulkan-tools libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils x11-apps xdotool openbox jq
+          vulkaninfo --summary 2>&1 | head -12 || true
+
+      - name: Start a flat vanilla server for the pair
+        run: |
+          M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
+          J=$(curl -s "$M" | jq -r '.downloads.server.url')
+          mkdir -p srv && cd srv && curl -sL -o server.jar "$J"
+          echo 'eula=true' > eula.txt
+          printf '%s\n' 'level-type=minecraft:flat' 'level-name=PairWorld' 'online-mode=false' 'enforce-secure-profile=false' 'spawn-protection=0' 'gamemode=creative' 'difficulty=peaceful' 'view-distance=6' 'simulation-distance=6' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'motd=pair' > server.properties
+          mkfifo cmd; (sleep 7200 > cmd) &
+          nohup java -Xmx1500m -jar server.jar nogui < cmd > ../server.log 2>&1 &
+          for i in $(seq 1 120); do grep -q 'Done (' ../server.log 2>/dev/null && break; sleep 2; done
+          tail -3 ../server.log
+
+      - name: Run client A (wears phoenix wings) and client B, put them face to face, screenshot B
+        run: |
+          mkdir -p shots /tmp/gameB /tmp/veloA/config /tmp/veloB/config
+          # A's equipped wings: the same config file the locker writes (WingsManager reads it at startup)
+          printf '%s' '{"wingsId":"phoenix"}' > /tmp/veloA/config/cosmetics-wings.json
+          printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:6' 'simulationDistance:6' 'fancyGraphics:false' 'maxFps:20' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
+          for d in run versions/26.3/run 26.3/run /tmp/gameB; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
+          Xvfb :99 -screen 0 1280x720x24 +extension GLX +render -noreset > xvfb99.log 2>&1 &
+          Xvfb :98 -screen 0 1280x720x24 +extension GLX +render -noreset > xvfb98.log 2>&1 &
+          sleep 3
+          DISPLAY=:99 openbox > openbox99.log 2>&1 &
+          DISPLAY=:98 openbox > openbox98.log 2>&1 &
+          sleep 1
+          DISPLAY=:99 VELO_RUN_JVM_ARGS="-Dvelo.home=/tmp/veloA -Dvelo.offlineCosmetics=true -Xmx3g" \
+            ./gradlew :26.3:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel \
+            -Dorg.gradle.jvmargs=-Xmx1200m --args="--quickPlayMultiplayer localhost:25565 --username WingPlayerA" > clientA.log 2>&1 &
+          PID=""
+          for i in $(seq 1 300); do PID=$(pgrep -f net.fabricmc.devlaunchinjector | head -1); [ -n "$PID" ] && break; sleep 2; done
+          echo "client A java pid: $PID"
+          [ -n "$PID" ] || { echo "client A never started"; tail -40 clientA.log; exit 1; }
+          tr '\0' '\n' < /proc/$PID/cmdline > cmdA.txt
+          python3 - <<'PY'
+          import random, shlex
+          a = open("cmdA.txt").read().split("\n")
+          if a and a[-1] == "": a.pop()
+          out = [a[0], "-Dvelo.home=/tmp/veloB"]
+          skip = 0
+          for i, x in enumerate(a[1:], start=1):
+              if skip: skip -= 1; continue
+              if x == "--username": skip = 1; continue
+              if x == "--gameDir": out += [x, "/tmp/gameB"]; skip = 1; continue
+              out.append(x)
+          out += ["--username", "ViewerB"]
+          open("runB.sh", "w").write("cd /tmp/gameB && exec " + " ".join(shlex.quote(x) for x in out) + "\n")
+          print("B args:", [x for x in out if x.startswith("--") or x.startswith("-Dvelo")])
+          PY
+          sleep 15
+          DISPLAY=:98 bash runB.sh > clientB.log 2>&1 &
+          ( i=0; while true; do sleep 20; i=$((i+1)); for s in 99 98; do import -display :$s -window root shots/d$s-$(printf %03d $i).png 2>/dev/null || true; done; done ) &
+          ( while true; do echo "$(date +%T) $(curl -s -m 8 $BACKEND/v1/online)" >> online-poll.log; sleep 5; done ) &
+          sc() { echo "$1" > srv/cmd; }
+          for i in $(seq 1 240); do n=$(grep -c 'joined the game' server.log 2>/dev/null || echo 0); [ "$n" -ge 2 ] && break; sleep 5; done
+          echo "players joined: $(grep -c 'joined the game' server.log)"
+          grep 'joined the game' server.log | tail -4
+          sc "gamemode creative WingPlayerA"; sc "gamemode creative ViewerB"; sc "time set 6000"; sc "weather clear"; sc "tp WingPlayerA 0 -60 0 0 0"
+          sleep 3
+          echo "== back view: B five blocks behind A, looking at A"
+          sc "execute as ViewerB at WingPlayerA rotated as WingPlayerA run tp ViewerB ^ ^ ^-5 facing entity WingPlayerA eyes"
+          sleep 50
+          for s in 99 98; do import -display :$s -window root shots/back-d$s.png 2>/dev/null || true; done
+          echo "== front view"
+          sc "execute as ViewerB at WingPlayerA rotated as WingPlayerA run tp ViewerB ^ ^ ^5 facing entity WingPlayerA eyes"
+          sleep 50
+          for s in 99 98; do import -display :$s -window root shots/front-d$s.png 2>/dev/null || true; done
+          echo "== side view"
+          sc "execute as ViewerB at WingPlayerA run tp ViewerB ~3 ~ ~3 facing entity WingPlayerA eyes"
+          sleep 40
+          for s in 99 98; do import -display :$s -window root shots/side-d$s.png 2>/dev/null || true; done
+          echo '--- online list, last poll'
+          tail -1 online-poll.log
+          echo '--- does the Worker see A wearing wings?'
+          tail -1 online-poll.log | grep -o '"username":"WingPlayerA"[^}]*' || echo 'A NOT IN ONLINE LIST'
+          echo '--- client A Velo lines'
+          grep -E "Velo Network|offline|Offline|session|heartbeat" clientA.log | tail -12 || true
+          echo '--- client B Velo lines'
+          grep -E "Velo Network|offline|Offline|session|heartbeat" clientB.log | tail -12 || true
+          echo '--- art cached by each client'
+          for r in /tmp/veloA /tmp/veloB; do echo "$r: $(find $r/cache/cosmetics/files -type f 2>/dev/null | wc -l) files, $(du -sh $r/cache/cosmetics 2>/dev/null | cut -f1)"; done
+          pkill -f net.fabricmc.devlaunchinjector || true
+          pkill -f 'gradlew' || true
+
+      - name: Collect
+        if: always()
+        run: |
+          mkdir -p out
+          cp -r shots out/ 2>/dev/null || true
+          for f in clientA.log clientB.log server.log cmdA.txt runB.sh xvfb99.log xvfb98.log online-poll.log openbox99.log openbox98.log; do cp "$f" out/ 2>/dev/null || echo "missing: $f"; done
+          { echo "A art files: $(find /tmp/veloA/cache/cosmetics/files -type f 2>/dev/null | wc -l)"; echo "B art files: $(find /tmp/veloB/cache/cosmetics/files -type f 2>/dev/null | wc -l)"; du -sh /tmp/veloA /tmp/veloB 2>/dev/null; } > out/art-caches.txt
+          ls -la out out/shots | head -40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-player-cosmetics
+          path: out
+          retention-days: 7
