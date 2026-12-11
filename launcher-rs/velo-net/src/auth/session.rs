@@ -150,6 +150,20 @@ mod tests {
     }
 
     #[test]
+    fn a_microsoft_account_from_the_java_launcher_still_loads() {
+        // Exactly what the Java launcher writes for a Microsoft account: no "type" field at all.
+        let json = r#"{"minecraftAccessToken":"eyJhbGciOiJIUzI1NiJ9.abc.def","accessTokenExpiresAtEpochMillis":1797000000000,"microsoftRefreshToken":"M.R3_BAY.abc","uuid":"069a79f4-44e9-4726-a5be-fca90e38aaf5","username":"Notch"}"#;
+        let s: MinecraftSession = serde_json::from_str(json).unwrap();
+        assert!(!s.is_offline(), "an account without the type field is a Microsoft account");
+        assert_eq!(s.username, "Notch");
+        assert_eq!(s.access_token(), "eyJhbGciOiJIUzI1NiJ9.abc.def");
+        assert_eq!(s.microsoft_refresh_token.as_deref(), Some("M.R3_BAY.abc"));
+        // and writing it back adds no field the Java launcher would not write
+        let back = serde_json::to_string(&s).unwrap();
+        assert!(!back.contains("\"type\""), "{back}");
+    }
+
+    #[test]
     fn offline_session_round_trips_account_json() {
         let s = MinecraftSession::offline("OfflineProbe");
         assert!(s.is_offline());

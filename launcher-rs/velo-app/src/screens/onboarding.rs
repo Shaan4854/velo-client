@@ -251,7 +251,29 @@ fn sign_in_step(ui: &mut Ui, view: &Rc<View>) -> NodeId {
             ui.on_action(microsoft, move |ui, _| sign_in(ui, &v));
             let why = widgets::label(ui, "You need a Minecraft account to play. Signing in also turns on friends, cosmetics and Velo Coins.", &["t-body"]);
             ui.set_wrap_text(why, true);
-            let body = ui.vbox(16.0, &[why, microsoft]);
+            // Fork: offline accounts, the way the Java launcher has them - beside Microsoft sign-in, clearly labelled.
+            let offline = ui.button("Play offline instead");
+            ui.add_classes(offline, &["ghost-button", "button-lg"]);
+            let note = widgets::label(ui, "Offline account: no Microsoft account, no password. Velo Network works, Minecraft's online servers do not.", &["t-muted"]);
+            ui.set_wrap_text(note, true);
+            let v_offline = view.clone();
+            ui.on_action(offline, move |ui, _| {
+                let app = crate::app::app();
+                crate::screens::account::sign_in::show_offline(&app, ui, app.shell().win);
+                let view = v_offline.clone();
+                let timer: Rc<Cell<Option<AnimationId>>> = Rc::default();
+                let t = timer.clone();
+                let poll = ui.timeline(vec![KeyFrame::new(500.0, vec![]).with_action(move |ui| {
+                    if account_name().is_some() {
+                        if let Some(timer) = t.take() {
+                            ui.stop_animation(timer);
+                        }
+                        render(ui, &view, false);
+                    }
+                })]);
+                t.set(Some(poll));
+            });
+            let body = ui.vbox(16.0, &[why, microsoft, offline, note]);
             (body, ghost(ui, "Skip for now", next_step))
         }
     };

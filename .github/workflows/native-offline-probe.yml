@@ -157,13 +157,44 @@ jobs:
           "== report probe lines"; Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 
+      - name: Evidence 5 - the sign-in screen offers Microsoft and offline
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
+          $dir = "$PWD\signin"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @'
+          # a fresh install with no account: onboarding, then the sign-in step, then the offline dialog
+          welcome | wait:3000;shot:onboarding-welcome | 1500
+          signin-options | click:text:Get started;wait:2500;shot:signin-options | 2500
+          offline-dialog | click:text:Play offline instead;wait:2500;shot:offline-dialog | 2500
+          '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
+          # a clean profile, so the launcher has no account and shows onboarding
+          $env:APPDATA = "$PWD\fresh-appdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $env:VELO_PERF = "$dir\perf.log"
+          Remove-Item Env:\VELO_OFFLINE_ACCOUNT -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$dir\tour.txt" -PassThru
+          foreach ($t in 30,60,90) {
+            Start-Sleep -Seconds 30
+            $p.Refresh()
+            "after ${t}s: alive=$(-not $p.HasExited)"
+            if ($p.HasExited) { break }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|exit" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          "== pictures"; Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
+          "== account.json in the clean profile (should not exist)"; Get-Content "$env:APPDATA\VeloClient\config\account.json" -ErrorAction SilentlyContinue
+
       - name: Unit tests (last, so their failure cannot hide evidence)
         if: always()
         shell: bash
         run: |
           cd launcher-rs
-          cargo test -p velo-net --lib offline 2>&1 | tail -25
-          cargo test -p velo-core --lib store_items 2>&1 | tail -25
+          cargo test -p velo-net --lib 2>&1 | tail -30
+          cargo test -p velo-core --lib 2>&1 | tail -30
+          cargo test -p velo-system --test update_feed 2>&1 | tail -30
 
       - name: Collect
         if: always()
@@ -172,6 +203,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Copy-Item first.png,second.png out/ -ErrorAction SilentlyContinue
           if (Test-Path tour) { Copy-Item tour out\tour -Recurse -Force -ErrorAction SilentlyContinue }
+          if (Test-Path signin) { Copy-Item signin out\signin -Recurse -Force -ErrorAction SilentlyContinue }
           if (Test-Path "$env:APPDATA\VeloClient") { Copy-Item "$env:APPDATA\VeloClient" out\VeloClient -Recurse -Force -ErrorAction SilentlyContinue }
           Copy-Item launcher-rs/Cargo.lock out/Cargo.lock -ErrorAction SilentlyContinue
           Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt
