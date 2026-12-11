@@ -992,6 +992,8 @@ impl App {
 
     fn set_session(&self, session: Option<MinecraftSession>) {
         velo_core::data::velo_paths::set_account(session.as_ref().map(|s| s.uuid.as_str()));
+        // Fork: the data layer asks this before the social thread below has run, so it is set here and not there.
+        self.net.core.set_offline_account(session.as_ref().is_some_and(|s| s.is_offline()));
         self.state.borrow_mut().session = session.clone();
         let social = self.net.social.clone();
         // the first contact with the server may block

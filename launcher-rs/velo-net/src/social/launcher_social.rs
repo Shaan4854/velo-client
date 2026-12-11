@@ -268,8 +268,8 @@ impl LauncherSocial {
 
     /// (Re)starts for `new_session` - call on sign-in and account switch; None signs out.
     pub fn set_session(self: &Arc<Self>, new_session: Option<MinecraftSession>) {
-        // Fork: everything the data layer calls "owned" comes from the local catalog while an offline account is in.
-        self.core.set_offline_account(new_session.as_ref().is_some_and(|s| s.is_offline()));
+        // The offline flag is set by the app in App.setSession, synchronously: the data layer reads it before this
+        // runs on its own thread.
         {
             let mut inner = self.lock();
             if inner.demo {

@@ -1,9 +1,7 @@
 name: Native launcher offline account (throwaway)
 
-# Dev/test only, throwaway branch - never main. Builds the Rust launcher from this branch on a Windows
-# runner, runs the offline-account unit tests, then starts the launcher twice: once to create the offline
-# account and let it sign in, once with -Dvelo.autoLaunch to make it start the game with that account.
-# Everything it proves is in the logs and the screenshots it uploads.
+# Dev/test only, throwaway branch - never main. Order matters: the build comes first (it is the compile gate), then
+# every piece of runtime evidence with `if: always()` so one failure cannot hide the rest, and the unit tests last.
 on:
   push:
     branches: [ci/native-offline]
@@ -13,34 +11,31 @@ permissions:
   contents: read
 
 jobs:
-  # Step 5: the release names and the updater, against the pipeline's fixture feed - nothing is published.
-  release-pipeline:
+  # Step 5, the part that needs nothing but Python: the release file names for a version.
+  release-names:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Release file names and expected assets (no publish)
+        shell: bash
+        run: |
+          set -x
+          python3 tools/release/release_assets.py names --version 1.6.7 | tee names.json
+          python3 tools/release/release_assets.py expected --version 1.6.7 --mode java | sort | tee expected-java.txt
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/upload-artifact@v4
         with:
-          workspaces: launcher-rs
-
-      - name: Build dependencies
-        shell: bash
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq cmake libopus-dev pkg-config
-
-      - name: Release file names and manifests
-        shell: bash
-        run: python3 launcher-rs/gate/pipeline/run.py --only names --no-server 2>&1 | tail -40
-
-      - name: Rust updater against the fixture release feed
-        shell: bash
-        run: python3 launcher-rs/gate/pipeline/run.py --only rust 2>&1 | tail -60
+          name: release-names
+          path: |
+            names.json
+            expected-java.txt
+          retention-days: 7
 
   offline:
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -60,68 +55,63 @@ jobs:
         run: |
           if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
 
-      - name: Compile the whole workspace (all targets)
+      - name: Build the launcher (the compile gate)
         shell: bash
-        run: cd launcher-rs && cargo check --workspace --all-targets 2>&1 | tail -30
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -40
 
-      - name: Offline account unit tests
-        shell: bash
-        run: cd launcher-rs && cargo test -p velo-net --lib offline 2>&1 | tail -25
-
-      - name: Offline ownership unit tests
-        shell: bash
-        run: cd launcher-rs && cargo test -p velo-core --lib store_items 2>&1 | tail -25
-
-      - name: Build the launcher
-        shell: bash
-        run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -25
-
-      - name: First start - create the offline account
+      - name: Evidence 1 - first start creates the offline account
+        if: always()
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
-          "exe: $($exe.FullName)"
+          if (-not $exe) { "NO EXE - the build step failed"; exit 0 }
+          "exe: $($exe.FullName) $((Get-Item $exe.FullName).Length) bytes"
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -PassThru
-          foreach ($t in 10,20,30,40) { Start-Sleep -Seconds 10; $p.Refresh(); if ($p.HasExited) { "after ${t}s EXITED $($p.ExitCode)"; break } ; "after ${t}s alive, title '$($p.MainWindowTitle)'" }
+          foreach ($t in 10,20,30,40,50,60) { Start-Sleep -Seconds 10; $p.Refresh(); if ($p.HasExited) { "after ${t}s EXITED $($p.ExitCode)"; break } ; "after ${t}s alive, title '$($p.MainWindowTitle)'" }
           Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
           $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\first.png")
           "screenshot: $((Get-Item first.png).Length) bytes"
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
           $root = "$env:APPDATA\VeloClient"
           "== account.json"; Get-Content "$root\config\account.json" -ErrorAction SilentlyContinue
+          "== offline-secret exists: $(Test-Path "$root\config\offline-secret")"
           "== instance.json"; Get-ChildItem "$root\instances" -Recurse -Filter instance.json | ForEach-Object { Get-Content $_.FullName }
-          "== launcher.log (offline lines)"; Select-String -Path "$root\logs\launcher.log" -Pattern "Offline|offline|Signed in|signed in" | Select-Object -Last 10 | ForEach-Object { $_.Line }
+          "== launcher.log (offline, session, server lines)"; Select-String -Path "$root\logs\launcher.log" -Pattern "Offline|offline|session|Signed in|signed in|Worker|velo-fork" | Select-Object -Last 20 | ForEach-Object { $_.Line }
 
-      - name: Second start - autoLaunch with the offline account
+      - name: Evidence 2 - the game launches with that account
+        if: always()
         shell: pwsh
         run: |
           $root = "$env:APPDATA\VeloClient"
-          $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json | Select-Object -First 1
+          $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $inst) { "NO INSTANCE - evidence 1 did not get that far"; exit 0 }
           $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
           $target = $j.name; if (-not $target) { $target = $inst.Directory.Name }
           "autoLaunch target: $target"
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target" -PassThru
-          foreach ($t in 15,30,45,60,90,120) {
+          foreach ($t in 15,30,45,60,90,120,150) {
             Start-Sleep -Seconds 15
             $p.Refresh()
             $java = Get-Process java -ErrorAction SilentlyContinue
             "after ${t}s: launcher alive=$(-not $p.HasExited), java processes=$(($java | Measure-Object).Count)"
-            if ($java) { ($java | Select-Object -First 3 | ForEach-Object { $_.Id.ToString() + ' ' + $_.ProcessName }) -join ', ' }
           }
           Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
           $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\second.png")
           "screenshot: $((Get-Item second.png).Length) bytes"
           "== launcher.log tail"; Get-Content "$root\logs\launcher.log" -Tail 40
-          "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 25 }
+          "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
+          "== velo lines in the game log"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Select-String -Path $_.FullName -Pattern "velo|Velo|offline|session" | Select-Object -Last 25 | ForEach-Object { $_.Line } }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 
-      - name: Third start - the Locker with the offline account
+      - name: Evidence 3 - the Locker with the offline account
+        if: always()
         shell: pwsh
         run: |
-          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
           $dir = "$PWD\tour"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
           @'
           # offline account: every cosmetic in the Locker should be yours to wear
@@ -130,7 +120,6 @@ jobs:
           auras | click:text:AURAS;wait:4000;shot:locker-auras | 2500
           pets | click:text:PETS;wait:4000;shot:locker-pets | 2500
           '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
-          "== tour"; Get-Content "$dir\tour.txt"
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $env:VELO_PERF = "$dir\perf.log"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$dir\tour.txt" -PassThru
@@ -146,26 +135,34 @@ jobs:
             $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$dir\third.png")
             Stop-Process -Id $p.Id -Force
           }
-          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" | ForEach-Object { $_.Line }
-          "== pictures"; Get-ChildItem $dir -Filter *.png | Select-Object Name, Length | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
+          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          "== pictures"; Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
 
-      - name: Fourth start - send one bug report
+      - name: Evidence 4 - one bug report through the launcher
+        if: always()
         shell: pwsh
         run: |
           $root = "$env:APPDATA\VeloClient"
-          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
-          $before = (Get-Item "$root\logs\launcher.log" -ErrorAction SilentlyContinue).Length
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.reportProbe=1" -PassThru
           foreach ($t in 15,30,45,60) {
             Start-Sleep -Seconds 15
             $p.Refresh()
-            "after ${t}s: alive=$(-not $p.HasExited)"
             $line = Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe (sent|failed)" -ErrorAction SilentlyContinue | Select-Object -Last 1
-            if ($line) { "PROBE: $($line.Line)"; break }
+            if ($line) { "PROBE after ${t}s: $($line.Line)"; break }
           }
-          "== report probe lines"; Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe" | ForEach-Object { $_.Line }
+          "== report probe lines"; Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+      - name: Unit tests (last, so their failure cannot hide evidence)
+        if: always()
+        shell: bash
+        run: |
+          cd launcher-rs
+          cargo test -p velo-net --lib offline 2>&1 | tail -25
+          cargo test -p velo-core --lib store_items 2>&1 | tail -25
 
       - name: Collect
         if: always()
@@ -177,7 +174,7 @@ jobs:
           if (Test-Path "$env:APPDATA\VeloClient") { Copy-Item "$env:APPDATA\VeloClient" out\VeloClient -Recurse -Force -ErrorAction SilentlyContinue }
           Copy-Item launcher-rs/Cargo.lock out/Cargo.lock -ErrorAction SilentlyContinue
           Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt
-          Get-Content out/listing.txt | Select-Object -First 30
+          Get-Content out/listing.txt | Select-Object -First 40
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -130,9 +130,23 @@ mod tests {
 
     #[test]
     fn offline_uuid_is_the_one_minecraft_derives() {
-        // "Notch" as the game derives it (the same uuid the demo friends list in ScreenshotTour uses)
-        assert_eq!(offline_uuid("Notch"), "069a79f444e94726a5befca90e38aaf5");
-        assert_eq!(offline_uuid("WingPlayerA").len(), 32);
+        // Golden values from an independent MD5 implementation, not from memory:
+        //   python3 -c "import hashlib; b=bytearray(hashlib.md5(b'OfflinePlayer:Notch').digest()); ..." -> b50ad385...
+        // The same rule the fork Worker applies (workers-backend/src/registry.ts offlineUuid) and the game expects.
+        for (name, want) in [
+            ("Notch", "b50ad385829d3141a2167e7d7539ba7f"),
+            ("OfflineProbe", "a9de4bb111df3fdeb6310b4390d53882"),
+            ("WingPlayerA", "ac52e848c33430edb746431257c18cd2"),
+            ("a", "52428a0e1e303cb1976ce728b2614047"),
+        ] {
+            let got = offline_uuid(name);
+            assert_eq!(got, want, "{name}");
+            // md5-based version 3, RFC 4122 variant, lowercase hex, no dashes
+            assert_eq!(got.len(), 32);
+            assert!(got.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{got}");
+            assert_eq!(&got[12..13], "3", "version nibble: {got}");
+            assert!(matches!(&got[16..17], "8" | "9" | "a" | "b"), "variant nibble: {got}");
+        }
     }
 
     #[test]
