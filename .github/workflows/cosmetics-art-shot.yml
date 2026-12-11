@@ -1,0 +1,123 @@
+name: Cosmetics art render (software GL)
+
+# Dev/test only, throwaway branch - never main. Runs the Velo dev client under Xvfb with Mesa software
+# OpenGL against the LIVE fork Worker, opens the cosmetics locker and the capes store, and screenshots
+# what renders. This is the proof that the new /v1/assets/file/<sha256> route actually feeds the game.
+on:
+  workflow_dispatch:
+    inputs:
+      minecraft_project:
+        description: "Gradle project of the Minecraft version to run"
+        required: false
+        default: "26.3"
+      run_seconds:
+        description: "How long to let the client run before collecting results"
+        required: false
+        default: "600"
+
+permissions:
+  contents: read
+
+jobs:
+  shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MC: ${{ inputs.minecraft_project || '26.3' }}
+      BACKEND: https://velo-fork.shaaanansari786.workers.dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install display and software GL
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libgl1 mesa-utils libxrandr2 libxxf86vm1 libxcursor1 libxi6 libxinerama1 libopenal1 imagemagick x11-utils x11-apps xdotool openbox jq
+
+      - name: Check the live asset route from this runner
+        run: |
+          set -e
+          IDX=$(curl -s "$BACKEND/v1/assets/index" | jq -r '.sha256 | length')
+          echo "asset index lists $IDX hashes"
+          for sha in $(curl -s "$BACKEND/v1/assets/index" | jq -r '.sha256[0:3][]'); do
+            got=$(curl -s "$BACKEND/v1/assets/file/$sha" | sha256sum | cut -d' ' -f1)
+            echo "$sha -> $got $([ "$got" = "$sha" ] && echo MATCH || echo MISMATCH)"
+            [ "$got" = "$sha" ] || exit 1
+          done
+
+      - name: Generate a flat world with the vanilla server
+        timeout-minutes: 12
+        run: |
+          M=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | jq -r --arg v "$MC" '.versions[]|select(.id==$v)|.url')
+          J=$(curl -s "$M" | jq -r '.downloads.server.url')
+          echo "server jar: $J"
+          mkdir -p srv && cd srv && curl -sL -o server.jar "$J"
+          echo 'eula=true' > eula.txt
+          printf '%s\n' 'level-type=minecraft:flat' 'level-name=TourWorld' 'online-mode=false' 'spawn-protection=0' 'gamemode=creative' 'view-distance=4' 'simulation-distance=4' 'spawn-monsters=false' 'spawn-animals=false' 'spawn-npcs=false' 'difficulty=peaceful' > server.properties
+          mkfifo cmd; (sleep 900 > cmd) &
+          timeout 480 java -Xmx1g -jar server.jar nogui < cmd > ../server-gen.log 2>&1 &
+          SP=$!
+          for i in $(seq 1 180); do grep -q 'Done (' ../server-gen.log 2>/dev/null && break; sleep 2; done
+          sleep 3; echo stop > cmd
+          for i in $(seq 1 40); do kill -0 $SP 2>/dev/null || break; sleep 1; done
+          kill $SP 2>/dev/null || true; pkill -f 'sleep 900' || true
+          tail -3 ../server-gen.log; ls TourWorld | head
+          for d in run versions/$MC/run $MC/run run-client; do mkdir -p "../$d/saves"; cp -r TourWorld "../$d/saves/TourWorld"; done
+
+      - name: Boot the client under Xvfb and shoot the cosmetics screens
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: "4.5"
+          MESA_GLSL_VERSION_OVERRIDE: "450"
+          DISPLAY: ":99"
+          # Tour: boot straight into the flat world, then the locker (capes tab + wings preview), the capes
+          # store page and an emote - every screen that draws downloaded cosmetics art.
+          VELO_RUN_JVM_ARGS: "-Dvelo.screenshotTour=/tmp/tour -Dvelo.screenshotTour.boot=true -Dvelo.screenshotTour.world=TourWorld -Dvelo.offlineCosmetics=true -Dvelo.screenshotTour.scenes=locker,storecapes,emotetest -Dvelo.tourWings=phoenix -Dvelo.tourEmote=wave -Xmx3g"
+        run: |
+          mkdir -p shots /tmp/tour
+          Xvfb :99 -screen 0 1280x720x24 > xvfb.log 2>&1 &
+          sleep 3
+          openbox > openbox.log 2>&1 &
+          sleep 1
+          glxinfo -B > glxinfo.txt 2>&1 || true
+          printf '%s\n' 'onboardAccessibility:false' 'skipMultiplayerWarning:true' 'tutorialStep:none' 'joinedFirstServer:true' 'renderDistance:4' 'simulationDistance:5' 'fancyGraphics:false' 'maxFps:30' 'narrator:0' 'soundCategory_master:0.0' 'fullscreen:false' 'guiScale:2' > /tmp/options.txt
+          for d in run versions/$MC/run $MC/run run-client; do mkdir -p $d; cp /tmp/options.txt $d/options.txt; done
+          ( i=0; while true; do sleep 30; i=$((i+1)); import -display :99 -window root shots/screen-$(printf %03d $i).png 2>/dev/null || true; xwininfo -root -tree > shots/tree-$(printf %03d $i).txt 2>&1 || true; ls /tmp/tour > shots/tour-$(printf %03d $i).txt 2>&1 || true; done ) &
+          ./gradlew :$MC:runClient --no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1500m --args="--username TestPlayer26" > client.log 2>&1 &
+          GRADLE=$!
+          sleep $(( ${{ inputs.run_seconds || '600' }} ))
+          echo '--- java processes'; pgrep -af java | cut -c1-200
+          for p in $(pgrep -f net.fabricmc.devlaunchinjector); do
+            echo "--- render thread of $p"; jstack $p 2>/dev/null | grep -A10 '"Render thread"' | head -14 || true
+          done > diag.txt 2>&1
+          import -display :99 -window root shots/final.png || true
+          kill $GRADLE 2>/dev/null || true
+          pkill -f net.fabricmc.devlaunchinjector || true
+          echo '--- tour files'; ls -la /tmp/tour || true
+          echo '--- cosmetics log lines'; grep -iE "cosmetic|asset|download" client.log | tail -30 || true
+
+      - name: Collect results
+        if: always()
+        run: |
+          mkdir -p out
+          cp -r shots out/ 2>/dev/null || true
+          cp -r /tmp/tour out/tour 2>/dev/null || true
+          cp server-gen.log client.log diag.txt xvfb.log openbox.log glxinfo.txt out/ 2>/dev/null || true
+          # the client's art cache: one file per sha256 it downloaded (64 hex characters, no extension)
+          find . /tmp/tour -path ./out -prune -o -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' -print 2>/dev/null > out/cached-art.txt || true
+          echo "cached art files: $(wc -l < out/cached-art.txt)"
+          head -5 out/cached-art.txt || true
+          find . -name latest.log -not -path './out/*' -exec cp {} out/game-latest.log \; 2>/dev/null || true
+          echo '--- screenshot list'; ls -la out/shots out/tour 2>/dev/null | head -60
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosmetics-art-screenshots
+          path: out
+          retention-days: 7
