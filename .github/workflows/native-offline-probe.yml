@@ -365,11 +365,27 @@ jobs:
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
           "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
           "== B accepts";            Call "/v1/social/respond" @{ uuid = $claimA.uuid; accept = $true } $claimB.token
+          # A skin for each account: the party lobby only builds a dressed player (wings and all) when it has one,
+          # and an offline account has no Mojang skin. A flat test skin is enough - it is not a real skin.
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object Drawing.Bitmap 64, 64
+          $g = [Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([Drawing.Color]::FromArgb(255, 70, 130, 200))
+          $bmp.Save("$PWD\skin.png", [Drawing.Imaging.ImageFormat]::Png)
+          foreach ($who in @(@{ name = "WingPlayerA"; token = $claimA.token }, @{ name = "WingPlayerB"; token = $claimB.token })) {
+            try {
+              $r = Invoke-RestMethod -Method Post -Uri "$base/v1/skin/upload" -Headers @{ Authorization = "Bearer $($who.token)" } -ContentType "image/png" -InFile "$PWD\skin.png"
+              "skin for $($who.name): $($r | ConvertTo-Json -Compress)"
+            } catch { "  skin upload for $($who.name) failed: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
+          }
+
           "== party created by A";   $party = Call "/v1/party/create" $null $claimA.token; $party | ConvertTo-Json -Compress
           "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $claimA.token; $inv | ConvertTo-Json -Compress
           $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
           "party id: $partyId"
           "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
+          Start-Sleep -Seconds 25
+          "== what A is wearing (from the Worker)"; Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token | ConvertTo-Json -Depth 4 -Compress
 
           foreach ($t in 30,60,90,120,150,180) {
             Start-Sleep -Seconds 30
