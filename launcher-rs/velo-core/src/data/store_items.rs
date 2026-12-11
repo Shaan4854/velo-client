@@ -121,19 +121,11 @@ pub fn offline() -> bool {
 /// `StoreOwnership.owns`: the Velo server's record. FORK: an offline account owns the whole catalog - there is no
 /// server to buy from, and the Locker is the only way to try a cosmetic before wearing it.
 pub fn owns(item_id: &str) -> bool {
-    let services = services::get();
-    owned_by(services.offline(), |id| services.owns(id), item_id)
-}
-
-/// The rule itself, without the global: offline owns everything, otherwise the server's record decides.
-fn owned_by(offline: bool, server_owns: impl Fn(&str) -> bool, item_id: &str) -> bool {
-    offline || server_owns(item_id)
+    services::get().owns(item_id)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::owned_by;
-
     use crate::env::Env;
     use crate::services::{self, Services};
     use std::sync::{Arc, Mutex};
@@ -152,7 +144,64 @@ mod tests {
             self.offline
         }
         fn owns(&self, item_id: &str) -> bool {
-            self.owned.iter().any(|o| o == item_id)
+            // the same rule NetServices applies: offline owns everything, otherwise the server's record decides
+            self.offline || self.owned.iter().any(|o| o == item_id)
+        }
+        fn owned(&self) -> Vec<String> {
+            self.owned.clone()
+        }
+        fn wallet_loaded(&self) -> bool {
+            true
+        }
+    }
+
+    fn test_env(name: &str) -> Env {
+        let dir = std::env::temp_dir().join(format!("velo-store-items-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Env::new("1.6.7".into(), true, dir.join("res"), dir.join("nojava"))
+    }
+
+    #[test]
+    fn both_account_types_read_the_same_catalog() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let env = test_env("catalog");
+
+        services::set(Arc::new(Stub { offline: true, owned: Vec::new() }));
+        let offline: Vec<String> = super::all(&env).into_iter().map(|i| i.id).collect();
+        let offline_owned: Vec<bool> = offline.iter().map(|id| super::owns(id)).collect();
+
+        services::set(Arc::new(Stub { offline: false, owned: vec!["cape_black_pattern".into()] }));
+        let microsoft: Vec<String> = super::all(&env).into_iter().map(|i| i.id).collect();
+        let microsoft_owned: Vec<bool> = microsoft.iter().map(|id| super::owns(id)).collect();
+
+        // the item list is not the account's business; ownership is
+        assert_eq!(offline, microsoft, "the catalog must not depend on the account type");
+        assert!(!offline.is_empty(), "the bundled catalog is never empty");
+        // offline unlocks everything; a Microsoft account owns exactly what the server says
+        assert!(offline_owned.iter().all(|o| *o), "an offline account owns the whole catalog");
+        assert_eq!(microsoft_owned.iter().filter(|o| **o).count(), 1, "a Microsoft account owns only its own items");
+
+        // leave the process as it was for every other test
+        services::set(Arc::new(Stub { offline: false, owned: Vec::new() }));
+    }
+
+    /// The catalog is one source for both account types; only `owns` answers differently. Pinned so a future change
+    /// cannot silently empty one account type's Locker.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    struct Stub {
+        offline: bool,
+        owned: Vec<String>,
+    }
+
+    impl Services for Stub {
+        fn offline(&self) -> bool {
+            self.offline
+        }
+        fn owns(&self, item_id: &str) -> bool {
+            // the same rule NetServices applies: offline owns everything, otherwise the server's record decides
+            self.offline || self.owned.iter().any(|o| o == item_id)
         }
         fn owned(&self) -> Vec<String> {
             self.owned.clone()

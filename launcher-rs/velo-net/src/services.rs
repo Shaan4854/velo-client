@@ -24,7 +24,9 @@ impl velo_core::services::Services for NetServices {
     }
 
     fn owns(&self, item_id: &str) -> bool {
-        self.store.owns(item_id)
+        // Fork: an offline account owns the whole catalog. Kept here, the one place every caller goes through, because
+        // cape_library filters with this trait method directly (the Locker's cloak list), not with store_items::owns.
+        self.offline() || self.store.owns(item_id)
     }
 
     fn owned(&self) -> Vec<String> {
