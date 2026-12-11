@@ -82,11 +82,13 @@ jobs:
           base = a[j:]
           def build(home, username, game_dir):
               game_dir = os.path.abspath(game_dir)
-              out = [base[0]]; skip = False
+              # always insert our own root right after the java binary: gradle's command only carries one
+              # when VELO_RUN_JVM_ARGS set it, and without it both clients share ~/.velo-client
+              out = [base[0], "-Dvelo.home=" + home]; skip = False
               for x in base[1:]:
                   if skip: skip = False; continue
                   if x == "--username": skip = True; continue
-                  if x.startswith("-Dvelo.home="): out.append("-Dvelo.home=" + home); continue
+                  if x.startswith("-Dvelo.home="): continue
                   out.append(x)
               out += ["--gameDir", game_dir, "--username", username]
               return "cd " + shlex.quote(game_dir) + " && exec " + " ".join(shlex.quote(x) for x in out) + "\n"
