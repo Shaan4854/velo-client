@@ -55,8 +55,22 @@ jobs:
         run: |
           if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
 
+      - name: Build the 26.2 mod jar (Gradle)
+        shell: bash
+        run: |
+          ./gradlew :26.2:build -x test --max-workers=2 2>&1 | tail -30
+          mkdir -p gamejars
+          jar=$(ls -t versions/26.2/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          echo "built jar: $jar"
+          cp "$jar" gamejars/26.2.jar
+          python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/26.2.vulkan || echo "no vulkan mixins in this jar"
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          ls -l gamejars
+
       - name: Build the launcher (the compile gate)
         shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
         run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -40
 
       - name: Evidence 1 - first start creates the offline account
@@ -104,7 +118,7 @@ jobs:
           "screenshot: $((Get-Item second.png).Length) bytes"
           "== launcher.log tail"; Get-Content "$root\logs\launcher.log" -Tail 40
           "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
-          "== velo lines in the game log"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Select-String -Path $_.FullName -Pattern "velo|Velo|offline|session" | Select-Object -Last 25 | ForEach-Object { $_.Line } }
+          "== velo lines in the game log"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Select-String -Path $_.FullName -Pattern "Velo Network|offline claim|Offline account|Setting user|session|wings" | Select-Object -Last 30 | ForEach-Object { $_.Line } }
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 
       - name: Evidence 3 - the Locker with the offline account
