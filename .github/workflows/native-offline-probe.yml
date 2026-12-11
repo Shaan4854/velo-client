@@ -306,7 +306,7 @@ jobs:
           # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:3000;move:text:Clockwork Wings;wait:800;scroll:-40:100:16;wait:1500;click:text:Phoenix Wings;wait:3000;shot:a-wearing-wings;wait:150000 | 2000
+          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
@@ -348,6 +348,15 @@ jobs:
             if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force }
             "warmed up $($pair.name): config=$(Test-Path "$($pair.dir)\VeloClient\config")"
           }
+
+          # A wears Phoenix Wings through the launcher's own cosmetics file - the file the Locker writes when you
+          # pick a pair (velo-core/src/data/wings.rs equip -> config/accounts/<uuid>/cosmetics-wings.json). The tour
+          # can click but not open the Locker's right-click Wear menu, so this is how the equip is set.
+          $uuidA = OfflineUuid "WingPlayerA"
+          $cfgA = "$dirA\VeloClient\config\accounts\$uuidA"
+          New-Item -ItemType Directory -Force -Path $cfgA | Out-Null
+          '{"wingsId":"phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
+          "A wears phoenix: $(Get-Content "$cfgA\cosmetics-wings.json" -Raw)"
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
           $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
