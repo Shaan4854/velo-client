@@ -1,0 +1,66 @@
+name: Cosmetics art first-load cost (throwaway)
+
+# Dev/test only, throwaway branch. Measures what a fresh client pays to fetch the art set it really asks
+# for (probe/art-shas.txt = the 169 hashes a 1.21.11 client cached on its first run) from three places:
+# his Worker as-is, his Worker again with the edge warm, and upstream's api.velo-client.com. Plus the old
+# path for comparison: the one game jar a player downloads per version.
+on:
+  push:
+    branches: [ci/art-latency]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Where this runner is
+        shell: bash
+        run: |
+          curl -s https://ipinfo.io/json | jq -c '{ip, city, region, country, org}' || true
+          curl -s https://speed.cloudflare.com/meta | jq -c '{colo, city, country}' || true
+
+      - name: Art first load (concurrency 4, like the client's IO pool)
+        shell: bash
+        run: CONC=4 node probe/measure.mjs probe/art-shas.txt | tee -a result.txt
+
+      - name: Art first load (concurrency 8)
+        shell: bash
+        run: CONC=8 ONLY=worker node probe/measure.mjs probe/art-shas.txt | tee -a result.txt
+
+      - name: Old path - the one game jar per version
+        shell: bash
+        run: |
+          URL="https://github.com/velo345/velo-client/releases/download/v1.6.3/velo-client-1.6.3%2B26.3.jar"
+          curl -sL -o /dev/null -w 'jar 26.3: %{time_total}s %{speed_download} B/s size=%{size_download}\n' "$URL" | tee -a result.txt
+
+      - name: One big file, three times (edge warm)
+        shell: bash
+        run: |
+          SHA=7bf71def6a244ebdcee1080d5f51e991e917552fbe35a1d9a728bcc1b9817fa5
+          for i in 1 2 3; do curl -s -o /dev/null -w "bigfile run$i: %{time_total}s %{speed_download} B/s http=%{http_code}\n" "https://velo-fork.shaaanansari786.workers.dev/v1/assets/file/$SHA" | tee -a result.txt; done
+
+      - name: Collect
+        if: always()
+        shell: bash
+        run: cat result.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: art-latency-${{ matrix.os }}
+          path: result.txt
+          retention-days: 7
