@@ -6,11 +6,13 @@ export interface Env {
   REGISTRY: DurableObjectNamespace;
   /** Public read-only content (store catalog, art, news) is fetched from here. Empty disables the proxy. */
   UPSTREAM_BASE?: string;
+  /** Worker secret: owner key for reading bug reports (GET/DELETE /v1/reports). Unset = reports are write-only. */
+  REPORTS_KEY?: string;
 }
 
 // Routes the Durable Object handles. Everything else is not ours: public GETs are proxied (cached),
 // anything else answers 404 so the client treats the feature as unavailable.
-const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/)/;
+const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|reports$)/;
 
 const CORS = {
   "access-control-allow-origin": "*",

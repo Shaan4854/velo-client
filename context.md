@@ -55,12 +55,25 @@ Fork users, offline and Microsoft, should see each other's cosmetics, friends an
 | Cape limits: PNG only, at most 1.9 MB, width a multiple of 64 and at most 2048, height at most 1024, 2:1 or 1:1, one per player | Keeps storage and egress small on the free tier and matches what the renderer accepts. Capes are content-addressed and served with `immutable` cache headers so each download is cached. |
 | Full cosmetics sharing, no ownership checks | The owner's call. He asserts he has prior permission from the upstream author (Velo2k). That claim is the owner's; it is not verified by us and the only written mention is a code comment in `OfflineCosmetics.java`. Logged here so it is visible. |
 | Proxy anonymous public GETs (store catalog, art, news) to upstream, cached 10 min | Decided by the owner via the Leader: the client loads the store catalog from its configured server and offline cosmetics already did this against upstream, so fork clients send the same read-only requests today. Turning it off would break the Locker visuals (server-only art, catalog). Only unauthenticated GETs are forwarded, never admin/staff/tester paths, never POSTs. Set `UPSTREAM_BASE` empty to disable. |
-| Stubbed endpoints for features outside scope | Client-called routes that the fork does not implement (bans, reports, store, panel) return safe empty responses so the client does not error. (M3.) |
+| Stubbed endpoints for features outside scope | Client-called routes that the fork does not implement (bans, store, panel) return safe empty responses so the client does not error. (M3.) Reports were on this list until 2026-12-01 - see "Bug reports" below. |
 | Emote timing: server keeps an emote 30 s with a server timestamp (`emoteAtMillis`); client fast-polls only when others are around | Emotes ride the heartbeat as `id;seq`. Upstream's 12 s TTL is shorter than a throttled poll, so one-shot emotes would be missed. Not instant: expect roughly 2 to 8 s delay for others. True instant needs WebSockets, rejected above. |
 | Same player, same session kind: new sign-in replaces the old session | Prevents ghost duplicates in the online list. |
 
 ### Wire compatibility
 The Worker keeps upstream's JSON shapes (see `server/src/main/java/net/veloclient/server/`): errors `{"error": msg}`; verify returns `sessionToken`, `heartbeatIntervalSeconds`, `sessionTtlSeconds`; online users have `uuid, username, capeId, wingsId, auraId, plus, nameStyle, emote, wear, pet, og, petAct`. New fields are additive: `emoteAtMillis` and the `/v1/session/offline-claim` route.
+
+### Bug reports (added 2026-12-01)
+Owner request: reports from the in-game "Report a bug" must reach HIM, not disappear (before this, the client POSTed to `/v1/reports`, the Worker did not own the route and answered 404, so every report was silently dropped). No client change was needed: `BugReporter` and the launcher's `NewsApi.sendReport` already POST there, so every install since v1.6.1 works with this server-side fix.
+
+| Decision | Reasoning |
+|---|---|
+| Store in the same `RegistryDO` SQLite (`reports` table), not KV or D1 | The DO already exists and is paid for by the free plan either way; a new product adds cost surface and config for zero gain at this scale. The chat discussion said "KV or D1" - the DO table is the same free storage class with less moving parts. |
+| Sign-in optional on POST, like upstream | `BugReporter` sends its session when it has one; crash reports from a logged-out launcher must still land. Signed-in name wins over the body's `username` claim. Rate limit per player/IP mirrors upstream (4 per 10 min, 20 per day). |
+| Oversized reports trimmed from the FRONT of the log | Client comment says it already expects this; the newest log lines matter most. Row cap ~1.8 MB (DO row limit ~2 MB). |
+| Keep newest 300 reports | Bound storage; reports are read soon after they arrive (WhatsApp notify), so old ones have little value. |
+| Owner reads gated by `REPORTS_KEY` worker secret | Reports contain logs, usernames and IPs - not public. Key goes in the `x-reports-key` header or a `key` query param (owner can open the URL in a browser). Key lives in the vault (login item `Velo reports key`), set on the Worker with `wrangler secret put REPORTS_KEY`. Without the secret the route 404s, so the feature cannot be half-on. |
+
+Routes: `POST /v1/reports` (anyone), `GET /v1/reports?after=<ms>` summaries, `GET /v1/reports?id=<id>` full, `DELETE /v1/reports?id=<id>` (owner key for reads/deletes). Instinct polls `after=` and tells the owner on WhatsApp when a new report lands. Upstream's reply/questions flow (`/v1/reports/mine`, `/questions`, `/reply`, `/read`) is NOT implemented - the client handles its 404 as "unavailable"; add it if the owner wants two-way conversations about reports. Tests: `test/reports.mjs` (20 checks).
 
 ### Diagrams
 
@@ -144,9 +157,11 @@ flowchart TD
 ```
 cd workers-backend
 npm install
+printf 'REPORTS_KEY=local-test-key\n' > .dev.vars   # needed for the reports tests only
 npx wrangler dev --port 8799 --local
 BASE=http://localhost:8799 node test/smoke.mjs
 BASE=http://localhost:8799 node test/social.mjs
+BASE=http://localhost:8799 node test/reports.mjs
 ```
 Sandbox notes: 1 CPU, 2 GB RAM. Mod/launcher builds need JDK 25 with `--no-daemon --no-configuration-cache --configure-on-demand --no-parallel -Dorg.gradle.jvmargs=-Xmx1400m`.
 
