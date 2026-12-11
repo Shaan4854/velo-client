@@ -116,7 +116,7 @@ jobs:
           $dir = "$PWD\tour"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
           @'
           # offline account: every cosmetic in the Locker should be yours to wear
-          capes | nav:locker;wait:5000;shot:locker-capes | 2500
+          capes | nav:locker;wait:12000;shot:locker-capes | 2500
           wings | click:text:Wings;wait:4000;shot:locker-wings | 2500
           auras | click:text:Auras;wait:4000;shot:locker-auras | 2500
           pets | click:text:Pets;wait:4000;shot:locker-pets | 2500

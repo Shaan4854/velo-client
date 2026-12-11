@@ -1003,6 +1003,12 @@ impl App {
     pub fn on_signed_in(self: &Rc<Self>, ui: &mut Ui, session: MinecraftSession) {
         let had = self.session().is_some();
         self.net.accounts.save(&session);
+        // Fork: an offline account owns the local catalog, and the Locker lists cloaks from the library - import
+        // them once, off the UI thread, so they are there the first time the Locker opens.
+        if session.is_offline() {
+            let env = self.env.clone();
+            std::thread::spawn(move || velo_core::data::store_items::restore_missing(&env));
+        }
         self.set_session(Some(session));
         // a friend's code entered during setup: redeemed once the Velo server session is up
         let store = self.net.store.clone();
