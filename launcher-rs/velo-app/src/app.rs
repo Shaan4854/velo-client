@@ -1004,12 +1004,14 @@ impl App {
         let had = self.session().is_some();
         self.net.accounts.save(&session);
         // Fork: an offline account owns the local catalog, and the Locker lists cloaks from the library - import
-        // them once, off the UI thread, so they are there the first time the Locker opens.
-        if session.is_offline() {
+        // them once, off the UI thread, so they are there the first time the Locker opens. AFTER set_session: that
+        // is what marks the account offline, and the import asks before it reads the catalog.
+        let offline = session.is_offline();
+        self.set_session(Some(session));
+        if offline {
             let env = self.env.clone();
             std::thread::spawn(move || velo_core::data::store_items::restore_missing(&env));
         }
-        self.set_session(Some(session));
         // a friend's code entered during setup: redeemed once the Velo server session is up
         let store = self.net.store.clone();
         widgets::background(
