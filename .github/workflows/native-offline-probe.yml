@@ -306,7 +306,7 @@ jobs:
           # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:3000;scroll:-40:60:16;wait:1200;click:text:Phoenix Wings;wait:3000;shot:a-wearing-wings;wait:150000 | 2000
+          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:3000;move:text:Clockwork Wings;wait:800;scroll:-40:100:16;wait:1500;click:text:Phoenix Wings;wait:3000;shot:a-wearing-wings;wait:150000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
@@ -390,4 +390,6 @@ jobs:
           path: |
             appA/**/*.png
             appB/**/*.png
+            appA/perf.log
+            appB/perf.log
           retention-days: 7
