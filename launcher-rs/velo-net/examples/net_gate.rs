@@ -130,6 +130,7 @@ fn session(uuid: &str, name: &str, expires: i64) -> MinecraftSession {
         microsoft_refresh_token: Some(format!("fake-refresh={name}")),
         uuid: uuid.into(),
         username: name.into(),
+        r#type: None,
     }
 }
 
@@ -298,6 +299,7 @@ fn accounts(net: &Net) {
         microsoft_refresh_token: None,
         uuid: "3333".into(),
         username: "Cara\u{2028}".into(),
+        r#type: None,
     });
     out("cached", show(a.load_cached().as_ref()));
     out("switch", show(a.switch_to(ME).as_ref()));
@@ -437,6 +439,7 @@ fn social_errors(net: &Net, ui: &Ui) {
             microsoft_refresh_token: Some("r".into()),
             uuid: expired.uuid.clone(),
             username: expired.username.clone(),
+            r#type: None,
         })
     });
     s.set_session(Some(session(ME, "Alice", 1)));

@@ -35,6 +35,10 @@ jobs:
         run: |
           if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
 
+      - name: Compile the whole workspace (all targets)
+        shell: bash
+        run: cd launcher-rs && cargo check --workspace --all-targets 2>&1 | tail -30
+
       - name: Offline account unit tests
         shell: bash
         run: cd launcher-rs && cargo test -p velo-net --lib offline 2>&1 | tail -25

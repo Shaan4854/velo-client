@@ -111,9 +111,10 @@ impl std::error::Error for AuthError {
 /// Minecraft's offline uuid: `md5("OfflinePlayer:<name>")` with the version-3 and RFC 4122 variant bits set,
 /// as hex without dashes - what the game and the Java launcher use for an offline account.
 pub fn offline_uuid(username: &str) -> String {
+    use md5::Digest as _;
     let mut hasher = md5::Md5::new();
-    md5::Digest::update(&mut hasher, format!("OfflinePlayer:{username}").as_bytes());
-    let mut bytes = md5::Digest::finalize(hasher);
+    hasher.update(format!("OfflinePlayer:{username}").as_bytes());
+    let mut bytes = hasher.finalize();
     bytes[6] = (bytes[6] & 0x0f) | 0x30;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let mut out = String::with_capacity(32);
