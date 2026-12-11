@@ -258,6 +258,14 @@ jobs:
             signin/*.png
           retention-days: 7
 
+      # the built launcher, so the two-player job does not build it again
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-dist
+          path: launcher-rs/target/native-dist
+          retention-days: 3
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -267,4 +275,104 @@ jobs:
             !out/VeloClient/gamedata
             !out/VeloClient/assets
             !out/VeloClient/libraries
+          retention-days: 7
+
+  # Milestone 6: two offline accounts on the native launcher, one wearing Phoenix Wings, proved from the other side.
+  # The two accounts are made friends and put in a party through the Worker's own API (the launcher UI has no typing
+  # in the tour), A wears the wings from its Locker, and B's party lobby is the picture.
+  two-player:
+    needs: offline
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-dist
+          path: dist
+
+      - name: Two offline accounts, one in Phoenix Wings
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse dist -Filter velo-launcher.exe | Select-Object -First 1
+          if (-not $exe) { "NO EXE from the build job"; exit 0 }
+          "exe: $($exe.FullName)"
+          $base = "https://velo-fork.shaaanansari786.workers.dev"
+          $dirA = "$PWD\appA"; $dirB = "$PWD\appB"
+          New-Item -ItemType Directory -Force -Path $dirA, $dirB, "$PWD\shots" | Out-Null
+
+          # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
+          @'
+          equip | nav:locker;wait:8000;click:text:Wings;wait:4000;click:text:Phoenix Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
+          '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
+          # B: stay on Home, where the party lobby is, and take the picture
+          @'
+          lobby | wait:45000;nav:home;wait:15000;shot:b-party-lobby;wait:90000 | 2000
+          '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
+
+          function OfflineUuid([string]$name) {
+            $md5 = [System.Security.Cryptography.MD5]::Create()
+            $b = $md5.ComputeHash([Text.Encoding]::UTF8.GetBytes("OfflinePlayer:$name"))
+            $b[6] = ($b[6] -band 0x0f) -bor 0x30
+            $b[8] = ($b[8] -band 0x3f) -bor 0x80
+            return (($b | ForEach-Object { $_.ToString("x2") }) -join "")
+          }
+          function Claim([string]$name) {
+            $uuid = OfflineUuid $name
+            $secret = -join ((48..57) + (97..102) | Get-Random -Count 48 | ForEach-Object { [char]$_ })
+            $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
+            $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
+            return @{ uuid = $uuid; token = $r.sessionToken }
+          }
+          function Call([string]$path, $body, [string]$token) {
+            $json = if ($body) { $body | ConvertTo-Json -Compress } else { "{}" }
+            try {
+              return Invoke-RestMethod -Method Post -Uri "$base$path" -ContentType "application/json" -Headers @{ Authorization = "Bearer $token" } -Body $json
+            } catch {
+              "  $path failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
+              return $null
+            }
+          }
+
+          # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
+          $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
+          $a = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourA.txt" -PassThru
+          Start-Sleep -Seconds 6
+          $env:APPDATA = $dirB; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerB"; $env:VELO_PERF = "$dirB\perf.log"
+          $b = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourB.txt" -PassThru
+          "launchers started: A=$($a.Id) B=$($b.Id)"
+          Start-Sleep -Seconds 30
+
+          $A = Claim "WingPlayerA"; $B = Claim "WingPlayerB"
+          "A uuid $($A.uuid) token $($A.token.Substring(0,8))..."
+          "B uuid $($B.uuid) token $($B.token.Substring(0,8))..."
+          "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $A.token
+          "== B accepts";            Call "/v1/social/respond" @{ uuid = $A.uuid; accept = $true } $B.token
+          "== party created by A";   $party = Call "/v1/party/create" $null $A.token; $party | ConvertTo-Json -Compress
+          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $A.token; $inv | ConvertTo-Json -Compress
+          $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
+          "party id: $partyId"
+          "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $B.token | ConvertTo-Json -Compress
+          "== party state for B";    try { Invoke-RestMethod -Method Get -Uri "$base/v1/party/sync" -Headers @{ Authorization = "Bearer $($B.token)" } | ConvertTo-Json -Depth 6 -Compress } catch { "  sync failed: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
+
+          foreach ($t in 30,60,90,120,150,180) {
+            Start-Sleep -Seconds 30
+            $a.Refresh(); $b.Refresh()
+            "after ${t}s: A alive=$(-not $a.HasExited) B alive=$(-not $b.HasExited) shots=$((Get-ChildItem $PWD\shots -Filter *.png -ErrorAction SilentlyContinue | Measure-Object).Count)"
+            if ($b.HasExited) { break }
+          }
+          if (-not $a.HasExited) { Stop-Process -Id $a.Id -Force }
+          if (-not $b.HasExited) { Stop-Process -Id $b.Id -Force }
+          "== pictures"; Get-ChildItem $dirA, $dirB -Recurse -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
+          "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
+          "== B log"; Get-Content "$dirB\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-player-shots
+          path: |
+            appA/**/*.png
+            appB/**/*.png
           retention-days: 7
