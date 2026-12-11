@@ -87,7 +87,8 @@ jobs:
           $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $inst) { "NO INSTANCE - evidence 1 did not get that far"; exit 0 }
           $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
-          $target = $j.name; if (-not $target) { $target = $inst.Directory.Name }
+          # the id, not the name: Start-Process joins ArgumentList with spaces and a name like "Velo Client" splits
+          $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
           "autoLaunch target: $target"
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
@@ -116,9 +117,9 @@ jobs:
           @'
           # offline account: every cosmetic in the Locker should be yours to wear
           capes | nav:locker;wait:5000;shot:locker-capes | 2500
-          wings | click:text:WINGS;wait:4000;shot:locker-wings | 2500
-          auras | click:text:AURAS;wait:4000;shot:locker-auras | 2500
-          pets | click:text:PETS;wait:4000;shot:locker-pets | 2500
+          wings | click:text:Wings;wait:4000;shot:locker-wings | 2500
+          auras | click:text:Auras;wait:4000;shot:locker-auras | 2500
+          pets | click:text:Pets;wait:4000;shot:locker-pets | 2500
           '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $env:VELO_PERF = "$dir\perf.log"

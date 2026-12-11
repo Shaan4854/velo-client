@@ -214,7 +214,7 @@ fn rand_bit() -> u32 {
 
 fn account(token: &str) -> Account {
     Account {
-        session: velo_core::launch::Session { access_token: token.into(), uuid: "u-1".into(), username: "Tester".into() },
+        session: velo_core::launch::Session { access_token: token.into(), uuid: "u-1".into(), username: "Tester".into(), offline: false },
         too_short_for_game: false,
     }
 }

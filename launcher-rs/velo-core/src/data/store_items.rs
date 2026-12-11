@@ -111,6 +111,11 @@ pub fn open_gif(env: &Env, item: &StoreItem) -> Result<Vec<u8>> {
     }
 }
 
+/// Fork: true while an offline account is signed in, so the Locker falls back to the local catalog.
+pub fn offline() -> bool {
+    services::get().offline()
+}
+
 /// `StoreOwnership.owns`: the Velo server's record. FORK: an offline account owns the whole catalog - there is no
 /// server to buy from, and the Locker is the only way to try a cosmetic before wearing it.
 pub fn owns(item_id: &str) -> bool {
@@ -174,7 +179,14 @@ pub fn restore_missing(env: &Env) {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bundles = cape_library::list_all_bundles(env);
-    for item_id in services::get().owned() {
+    let services = services::get();
+    // Fork: an offline account owns everything, and the local catalog is the whole of it - there is no wallet to read.
+    let owned: Vec<String> = if services.offline() {
+        all(env).into_iter().map(|item| item.id).collect()
+    } else {
+        services.owned()
+    };
+    for item_id in owned {
         let Some(item) = by_id(env, &item_id) else {
             continue;
         };

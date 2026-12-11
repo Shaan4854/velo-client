@@ -34,6 +34,10 @@ impl SkinFetcher {
         if let (Some(skin), true) = (&self.core.props.tour_skin, self.core.props.launcher_tour) {
             return std::fs::read(skin).ok().map(|png_bytes| SkinData { png_bytes, slim: self.core.props.tour_skin_slim });
         }
+        // Fork: an offline account has no Mojang profile to ask about - the Locker and Home show the default skin.
+        if session.is_offline() {
+            return None;
+        }
         let skins = self.core.env.root.join("cache").join("skins");
         let cache_file = skins.join(format!("{}.png", session.uuid));
         let variant_file = skins.join(format!("{}.variant", session.uuid));

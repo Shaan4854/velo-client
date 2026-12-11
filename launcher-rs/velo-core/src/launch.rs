@@ -36,6 +36,9 @@ pub struct Session {
     pub access_token: String,
     pub uuid: String,
     pub username: String,
+    /// Fork: an offline account (no Microsoft token). The game is told `--userType legacy`, as every launcher does
+    /// for offline play, so authlib never tries the Microsoft services it has no token for.
+    pub offline: bool,
 }
 
 /// An AI-driven start: open the local API and maybe hide the window.
@@ -248,7 +251,7 @@ fn build_command(env: &Env, instance: &Instance, id: &str, session: &Session, se
         ("auth_access_token", session.access_token.clone()),
         ("auth_xuid", String::new()),
         ("clientid", String::new()),
-        ("user_type", "msa".into()),
+        ("user_type", (if session.offline { "legacy" } else { "msa" }).into()),
         ("version_type", vanilla["type"].as_str().unwrap_or("release").into()),
         ("natives_directory", natives.clone()),
         ("launcher_name", LAUNCHER_NAME.into()),
