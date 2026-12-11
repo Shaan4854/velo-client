@@ -120,6 +120,7 @@ jobs:
           wings | click:text:Wings;wait:4000;shot:locker-wings | 2500
           auras | click:text:Auras;wait:4000;shot:locker-auras | 2500
           pets | click:text:Pets;wait:4000;shot:locker-pets | 2500
+          emotes | click:text:Emotes;wait:4000;shot:locker-emotes | 2500
           '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $env:VELO_PERF = "$dir\perf.log"
