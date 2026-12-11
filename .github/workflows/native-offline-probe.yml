@@ -233,9 +233,26 @@ jobs:
           Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt
           Get-Content out/listing.txt | Select-Object -First 40
 
+      # The pictures on their own: small enough to fetch and look at, which the full artifact is not once the game's
+      # libraries and assets are in it.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-offline-shots
+          path: |
+            first.png
+            second.png
+            tour/*.png
+            signin/*.png
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-offline-probe
-          path: out
+          path: |
+            out
+            !out/VeloClient/gamedata
+            !out/VeloClient/assets
+            !out/VeloClient/libraries
           retention-days: 7
