@@ -47,9 +47,11 @@ export default {
   },
 };
 
-// The client adds its session token to catalog/item/file reads. These are public, and we never forward the header
-// upstream (the upstream request below is anonymous), so the token is simply ignored for them.
-const PUBLIC_WITH_AUTH = /^\/v1\/cosmetics\/(catalog|item|file\/)/;
+// The client adds its session token to catalog/item/file reads, and to art it has not cached yet. These are public,
+// and we never forward the header upstream (the upstream request below is anonymous), so the token is simply ignored
+// for them. assets/file/ matters because a signed-in client sends its session even for art we do not host: without it
+// here those hashes answer 404 instead of falling through to upstream, which still has the 70 files the seed lacks.
+const PUBLIC_WITH_AUTH = /^\/v1\/(cosmetics\/(catalog|item|file\/)|assets\/file\/)/;
 
 async function passthrough(request: Request, url: URL, env: Env): Promise<Response> {
   const notHere = () => new Response(JSON.stringify({ error: "Not available on this server" }), { status: 404, headers: { "content-type": "application/json", ...CORS } });
