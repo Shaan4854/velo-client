@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "build:assets": "node scripts/build-assets.mjs",
     "deploy": "wrangler deploy",
     "test": "node --experimental-strip-types test/smoke.mjs",
     "test:reports": "node --experimental-strip-types test/reports.mjs"
