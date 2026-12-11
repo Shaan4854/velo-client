@@ -5,6 +5,8 @@ name: Native launcher Windows probe (throwaway)
 # windows-latest runner and records what happens: process alive, window title, signature state,
 # a screenshot attempt (a black capture is reported as such), and the launcher's own logs.
 on:
+  push:
+    branches: [ci/native-launcher-probe]
   workflow_dispatch:
     inputs:
       build_run_id:
