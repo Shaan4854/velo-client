@@ -1,0 +1,104 @@
+name: Native launcher offline account (throwaway)
+
+# Dev/test only, throwaway branch - never main. Builds the Rust launcher from this branch on a Windows
+# runner, runs the offline-account unit tests, then starts the launcher twice: once to create the offline
+# account and let it sign in, once with -Dvelo.autoLaunch to make it start the game with that account.
+# Everything it proves is in the logs and the screenshots it uploads.
+on:
+  push:
+    branches: [ci/native-offline]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: CMake (libopus for voice chat)
+        shell: bash
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
+
+      - name: Offline account unit tests
+        shell: bash
+        run: cd launcher-rs && cargo test -p velo-net --lib offline 2>&1 | tail -25
+
+      - name: Build the launcher
+        shell: bash
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -25
+
+      - name: First start - create the offline account
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          "exe: $($exe.FullName)"
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          foreach ($t in 10,20,30,40) { Start-Sleep -Seconds 10; $p.Refresh(); if ($p.HasExited) { "after ${t}s EXITED $($p.ExitCode)"; break } ; "after ${t}s alive, title '$($p.MainWindowTitle)'" }
+          Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\first.png")
+          "screenshot: $((Get-Item first.png).Length) bytes"
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          $root = "$env:APPDATA\VeloClient"
+          "== account.json"; Get-Content "$root\config\account.json" -ErrorAction SilentlyContinue
+          "== instance.json"; Get-ChildItem "$root\instances" -Recurse -Filter instance.json | ForEach-Object { Get-Content $_.FullName }
+          "== launcher.log (offline lines)"; Select-String -Path "$root\logs\launcher.log" -Pattern "Offline|offline|Signed in|signed in" | Select-Object -Last 10 | ForEach-Object { $_.Line }
+
+      - name: Second start - autoLaunch with the offline account
+        shell: pwsh
+        run: |
+          $root = "$env:APPDATA\VeloClient"
+          $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json | Select-Object -First 1
+          $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
+          $target = $j.name; if (-not $target) { $target = $inst.Directory.Name }
+          "autoLaunch target: $target"
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target" -PassThru
+          foreach ($t in 15,30,45,60,90,120) {
+            Start-Sleep -Seconds 15
+            $p.Refresh()
+            $java = Get-Process java -ErrorAction SilentlyContinue
+            "after ${t}s: launcher alive=$(-not $p.HasExited), java processes=$(($java | Measure-Object).Count)"
+            if ($java) { ($java | Select-Object -First 3 | ForEach-Object { $_.Id.ToString() + ' ' + $_.ProcessName }) -join ', ' }
+          }
+          Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\second.png")
+          "screenshot: $((Get-Item second.png).Length) bytes"
+          "== launcher.log tail"; Get-Content "$root\logs\launcher.log" -Tail 40
+          "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 25 }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item first.png,second.png out/ -ErrorAction SilentlyContinue
+          if (Test-Path "$env:APPDATA\VeloClient") { Copy-Item "$env:APPDATA\VeloClient" out\VeloClient -Recurse -Force -ErrorAction SilentlyContinue }
+          Copy-Item launcher-rs/Cargo.lock out/Cargo.lock -ErrorAction SilentlyContinue
+          Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt
+          Get-Content out/listing.txt | Select-Object -First 30
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-offline-probe
+          path: out
+          retention-days: 7

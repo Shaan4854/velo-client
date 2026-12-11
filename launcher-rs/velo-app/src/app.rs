@@ -1049,6 +1049,16 @@ impl App {
     }
 
     fn attempt_silent_sign_in(self: &Rc<Self>, ui: &mut Ui) {
+        // Fork: -Dvelo.offlineAccount=<name> (or VELO_OFFLINE_ACCOUNT) signs in as an offline account. It is created
+        // once, saved into account.json exactly like the Java launcher's, and never talks to Microsoft.
+        if let Some(name) = velo_system::flags::get("velo.offlineAccount").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            let session = MinecraftSession::offline(&name);
+            self.net.accounts.save(&session);
+            velo_core::data::velo_paths::set_account(Some(&session.uuid));
+            velo_core::log::info(format!("Offline account ready: {} ({})", session.username, session.uuid));
+            self.on_signed_in(ui, session);
+            return;
+        }
         let Some(cached) = self.net.accounts.load_cached() else { return };
         velo_core::data::velo_paths::set_account(Some(&cached.uuid));
         let accounts = self.net.accounts.clone();

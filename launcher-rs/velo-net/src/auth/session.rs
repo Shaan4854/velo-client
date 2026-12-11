@@ -14,6 +14,10 @@ pub struct MinecraftSession {
     pub microsoft_refresh_token: Option<String>,
     pub uuid: String,
     pub username: String,
+    /// `"OFFLINE"` for an offline account - the same field and spelling the Java launcher writes into account.json,
+    /// so both launchers read each other's accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r#type: Option<String>,
 }
 
 impl fmt::Debug for MinecraftSession {
@@ -27,6 +31,23 @@ pub fn now_millis() -> i64 {
 }
 
 impl MinecraftSession {
+    /// True for an offline account: no Microsoft account behind it, nothing to refresh, no Mojang skin.
+    pub fn is_offline(&self) -> bool {
+        self.r#type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("offline"))
+    }
+
+    /// An offline account for `username`: the uuid Minecraft itself derives from the name, no tokens, never expires.
+    pub fn offline(username: &str) -> MinecraftSession {
+        MinecraftSession {
+            minecraft_access_token: Some("0".into()),
+            access_token_expires_at_epoch_millis: i64::MAX / 2,
+            microsoft_refresh_token: None,
+            uuid: offline_uuid(username),
+            username: username.to_string(),
+            r#type: Some("OFFLINE".into()),
+        }
+    }
+
     pub fn access_token(&self) -> &str {
         self.minecraft_access_token.as_deref().unwrap_or("")
     }
@@ -84,5 +105,42 @@ impl fmt::Display for AuthError {
 impl std::error::Error for AuthError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.cause.as_ref().map(|c| c as &(dyn std::error::Error + 'static))
+    }
+}
+
+/// Minecraft's offline uuid: `md5("OfflinePlayer:<name>")` with the version-3 and RFC 4122 variant bits set,
+/// as hex without dashes - what the game and the Java launcher use for an offline account.
+pub fn offline_uuid(username: &str) -> String {
+    let mut hasher = md5::Md5::new();
+    md5::Digest::update(&mut hasher, format!("OfflinePlayer:{username}").as_bytes());
+    let mut bytes = md5::Digest::finalize(hasher);
+    bytes[6] = (bytes[6] & 0x0f) | 0x30;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let mut out = String::with_capacity(32);
+    for b in bytes.iter() {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_uuid_is_the_one_minecraft_derives() {
+        // "Notch" as the game derives it (the same uuid the demo friends list in ScreenshotTour uses)
+        assert_eq!(offline_uuid("Notch"), "069a79f444e94726a5befca90e38aaf5");
+        assert_eq!(offline_uuid("WingPlayerA").len(), 32);
+    }
+
+    #[test]
+    fn offline_session_round_trips_account_json() {
+        let s = MinecraftSession::offline("OfflineProbe");
+        assert!(s.is_offline());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains("\"type\":\"OFFLINE\""), "{json}");
+        let back: MinecraftSession = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, s);
     }
 }
