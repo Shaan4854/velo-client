@@ -1,0 +1,105 @@
+name: Native launcher Windows probe (throwaway)
+
+# Dev/test only, throwaway branch - never main. Downloads the windows-x64 artifact that
+# package-launcher-native.yml produced in another run, unzips it, starts the launcher on a
+# windows-latest runner and records what happens: process alive, window title, signature state,
+# a screenshot attempt (a black capture is reported as such), and the launcher's own logs.
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: "Run id of the Package Native Launcher run to take the artifact from"
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  run:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: velo-client-native-final-windows-x64
+          run-id: ${{ inputs.build_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: pkg
+
+      - name: What the artifact holds
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse pkg | Select-Object @{n='path';e={$_.FullName.Replace("$PWD\",'')}}, Length | Format-Table -AutoSize | Out-String -Width 200
+
+      - name: Unpack and read the signature
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem pkg -Recurse -Filter *.zip | Select-Object -First 1
+          "zip: $($zip.FullName) ($($zip.Length) bytes)"
+          Expand-Archive -Path $zip.FullName -DestinationPath app -Force
+          Get-ChildItem -Recurse app -Filter *.exe | ForEach-Object {
+            $s = Get-AuthenticodeSignature $_.FullName
+            "{0} | {1} | {2} bytes" -f $_.Name, $s.Status, $_.Length
+          }
+
+      - name: Start the launcher
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse app -Filter *.exe | Where-Object { $_.Name -like '*Launcher*' } | Select-Object -First 1
+          if (-not $exe) { $exe = Get-ChildItem -Recurse app -Filter *.exe | Select-Object -First 1 }
+          "starting: $($exe.FullName)"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          $marks = @()
+          foreach ($t in 10,20,30,45,60) {
+            Start-Sleep -Seconds ($t - ($marks | Measure-Object -Sum | Select-Object -ExpandProperty Sum -ErrorAction SilentlyContinue) )
+            $p.Refresh()
+            $marks += $t
+            if ($p.HasExited) { "after ${t}s: EXITED with code $($p.ExitCode)"; break }
+            "after ${t}s: alive, window title '$($p.MainWindowTitle)', responding=$($p.Responding)"
+          }
+          $alive = -not $p.HasExited
+          "ALIVE_AFTER_60S=$alive"
+          try {
+            Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+            $b = New-Object Drawing.Bitmap 1280,800
+            $g = [Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen(0,0,0,0,$b.Size)
+            $b.Save("$PWD\screen.png")
+            "screenshot bytes: $((Get-Item screen.png).Length)"
+          } catch { "screenshot failed: $_" }
+          if ($alive) { Stop-Process -Id $p.Id -Force; "stopped the launcher" }
+
+      - name: The launcher's own logs
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($root in "$env:APPDATA\VeloClient", "$env:USERPROFILE\.velo-client", "$env:LOCALAPPDATA\VeloClient") {
+            if (Test-Path $root) {
+              "== $root"
+              Get-ChildItem -Recurse $root -Include *.log -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object {
+                "--- $($_.FullName) ($($_.Length) bytes)"
+                Get-Content $_.FullName -Tail 40
+              }
+            } else { "== $root (absent)" }
+          }
+
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item screen.png out/ -ErrorAction SilentlyContinue
+          foreach ($root in "$env:APPDATA\VeloClient", "$env:USERPROFILE\.velo-client") {
+            if (Test-Path $root) { Copy-Item $root out\ -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          Get-ChildItem -Recurse app -Filter *.exe | Select-Object Name, Length | Out-File out\exes.txt
+          Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out\listing.txt
+          Get-Content out\listing.txt | Select-Object -First 40
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-launcher-windows-probe
+          path: out
+          retention-days: 7
