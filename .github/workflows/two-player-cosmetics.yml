@@ -76,11 +76,12 @@ jobs:
           pkill -f GradleDaemon || true
           sleep 10
           python3 - <<'PY'
-          import shlex
+          import os, shlex
           a = [x for x in open("cmdA.txt").read().split("\n") if x]
           j = next(i for i, x in enumerate(a) if x.endswith("/java"))
           base = a[j:]
           def build(home, username, game_dir):
+              game_dir = os.path.abspath(game_dir)
               out = [base[0]]; skip = False
               for x in base[1:]:
                   if skip: skip = False; continue
