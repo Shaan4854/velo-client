@@ -22,12 +22,20 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: velo-client-native-final-windows-latest
-          run-id: ${{ inputs.build_run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: pkg
+      # The artifact lives in another run; download it by id through the API (actions/download-artifact
+      # cannot find it cross-run without a run id, and a push-triggered run has no inputs).
+      - name: Fetch the windows build
+        shell: pwsh
+        env:
+          TOKEN: ${{ github.token }}
+          ARTIFACT_ID: 16507260911
+        run: |
+          $u = "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:ARTIFACT_ID/zip"
+          Invoke-WebRequest -Uri $u -Headers @{ Authorization = "Bearer $env:TOKEN" } -OutFile pkg.zip
+          "downloaded: $((Get-Item pkg.zip).Length) bytes"
+          New-Item -ItemType Directory -Force -Path pkg | Out-Null
+          Expand-Archive -Path pkg.zip -DestinationPath pkg -Force
+          Get-ChildItem -Recurse pkg | Select-Object -First 25 FullName, Length | Format-Table -AutoSize | Out-String -Width 200
 
       - name: What the artifact holds
         shell: pwsh
@@ -38,8 +46,8 @@ jobs:
         shell: pwsh
         run: |
           $zip = Get-ChildItem pkg -Recurse -Filter *.zip | Select-Object -First 1
-          "zip: $($zip.FullName) ($($zip.Length) bytes)"
-          Expand-Archive -Path $zip.FullName -DestinationPath app -Force
+          if ($zip) { "zip: $($zip.FullName) ($($zip.Length) bytes)"; Expand-Archive -Path $zip.FullName -DestinationPath app -Force }
+          else { "no zip inside the artifact"; New-Item -ItemType Directory -Force -Path app | Out-Null; Copy-Item pkg\* app -Recurse -Force }
           Get-ChildItem -Recurse app -Filter *.exe | ForEach-Object {
             $s = Get-AuthenticodeSignature $_.FullName
             "{0} | {1} | {2} bytes" -f $_.Name, $s.Status, $_.Length
