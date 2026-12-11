@@ -4,6 +4,8 @@ name: Cosmetics art render (software GL)
 # OpenGL against the LIVE fork Worker, opens the cosmetics locker and the capes store, and screenshots
 # what renders. This is the proof that the new /v1/assets/file/<sha256> route actually feeds the game.
 on:
+  push:
+    branches: [ci/cosmetics-art-shot]
   workflow_dispatch:
     inputs:
       minecraft_project:
