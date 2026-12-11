@@ -232,6 +232,15 @@ pub fn refresh_owned(ui: &mut Ui) {
                 return false;
             }
             store_items::restore_missing(&env);
+            // Fork, temporary diagnostic: which of the cloak list's inputs is empty, so the empty panel is not a guess.
+            velo_core::log::info(format!(
+                "[fork] locker cloaks: offline={} services_wallet_loaded={} store_wallet_loaded={} listed={} files={}",
+                store_items::offline(),
+                velo_core::services::get().wallet_loaded(),
+                store.wallet_loaded(),
+                velo_core::data::cape_library::list_all(&env).len(),
+                std::fs::read_dir(velo_core::data::velo_paths::capes(&env)).map(|d| d.count()).unwrap_or(0),
+            ));
             if !loaded_before || store.owned() != before {
                 // the catalog lists owned testing items too
                 wings::refresh(&env);
