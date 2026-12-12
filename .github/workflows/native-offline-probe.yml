@@ -333,7 +333,11 @@ jobs:
             if (-not $inst) { return $null }
             $keyDir = Join-Path $inst.FullName "config\velo-client"
             New-Item -ItemType Directory -Force -Path $keyDir | Out-Null
-            $secret = -join ((48..57) + (97..102) | Get-Random -Count 64 | ForEach-Object { [char]$_ })
+            # 64 hex characters. The old one-liner asked Get-Random for 64 items out of a 16-item set, so PowerShell
+            # handed back all 16, the length check below rejected it and the claim was skipped while the file it had
+            # just written stayed behind. Two GUIDs in N format are exactly 64 hex characters.
+            $secret = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
+            if ($secret.Length -ne 64) { throw "generated secret is $($secret.Length) characters, not 64" }
             Set-Content -Path (Join-Path $keyDir "offline-identity.key") -Value $secret -Encoding ASCII -NoNewline
             Write-Host "  wrote a fresh offline-identity.key under $($inst.Name) for $dir"
             return $secret
