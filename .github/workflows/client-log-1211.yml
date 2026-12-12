@@ -49,7 +49,7 @@ jobs:
 
           # point the profile at 1.21.11 and give it the jar we just built
           $inst = Get-ChildItem "$root\VeloClient\instances" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $inst) { "NO INSTANCE DIRECTORY - dumping tree"; Get-ChildItem $root -Recurse -Depth 3 | Select-Object -First 60 | ForEach-Object { "  $($_.FullName)" }; exit 0 }
+          if (-not $inst) { Write-Host "NO INSTANCE DIRECTORY - dumping tree"; Get-ChildItem $root -Recurse -Depth 3 | Select-Object -First 60 | ForEach-Object { Write-Host "  $($_.FullName)" }; exit 1 }
           "instance: $($inst.FullName)"
           $meta = Join-Path $inst.FullName "instance.json"
           if (Test-Path $meta) { "was: $(Get-Content $meta -Raw)" }
@@ -90,13 +90,21 @@ jobs:
         shell: pwsh
         run: |
           $logs = Get-ChildItem $PWD -Recurse -Filter latest.log -ErrorAction SilentlyContinue
-          if (-not $logs) { "NO latest.log FOUND"; exit 0 }
+          if (-not $logs) { Write-Host "NO latest.log FOUND - the game never launched, so this job proved nothing"; exit 1 }
+          $launched = $false; $loaded = $false
           foreach ($l in $logs) {
-            "== $($l.FullName) $($l.Length) bytes"
+            Write-Host "== $($l.FullName) $($l.Length) bytes"
             Select-String -Path $l.FullName -Pattern "Loading Minecraft|Velo Client ready|refmap|No refmap|was not found|Critical injection failure|Mixin" |
-              Select-Object -First 60 | ForEach-Object { "  $($_.Line)" }
+              Select-Object -First 60 | ForEach-Object { Write-Host "  $($_.Line)" }
+            if (Select-String -Path $l.FullName -Pattern "Loading Minecraft" -Quiet) { $launched = $true }
+            if (Select-String -Path $l.FullName -Pattern "Velo Client ready|velo_client|velo-client" -Quiet) { $loaded = $true }
             Copy-Item $l.FullName "$PWD\game-latest.log" -Force
           }
+          # The point of this job is a real 1.21.11 game reading this jar's refmap. A log without the game in it, or
+          # without the mod in it, is not that, so it goes red instead of green.
+          if (-not $launched) { Write-Host "FAIL: latest.log exists but the game never reached Minecraft startup"; exit 1 }
+          if (-not $loaded) { Write-Host "FAIL: the game started but Velo Client never appeared in its log"; exit 1 }
+          Write-Host "the game launched on 1.21.11 with Velo Client loaded"
 
       - uses: actions/upload-artifact@v4
         if: always()
