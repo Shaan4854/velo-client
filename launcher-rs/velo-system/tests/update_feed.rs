@@ -121,3 +121,34 @@ fn an_empty_list_is_an_error_not_a_silent_no_op() {
     let u = updater(&env);
     assert!(u.release_from("[]").is_err(), "no releases published yet is an error the caller reports");
 }
+
+/// The arrival check against the release that shipped today: v1.6.7-2 carried the 1.6.7 launcher, so its installer
+/// installed the version that was already there, exited 0, and the next start reported "Update didn't arrive"
+/// (five automatic reports, 2026-12-12). With the launcher packaged as 1.6.7.2 the same comparison accepts it, which is
+/// what closes the loop - and the release tag and the packaged launcher version have to move together for that to hold.
+#[test]
+fn a_release_tag_and_the_packaged_launcher_version_move_together() {
+    use std::cmp::Ordering::Less;
+    use velo_core::mods::compare_versions as compare;
+
+    // what broke: an install can never catch up with the tag it was told about
+    assert_eq!(compare("1.6.7", "1.6.7-2"), Less, "a 1.6.7 launcher can never arrive at a v1.6.7-2 release");
+    // the fix: the launcher installed from that release reports 1.6.7.2, which the arrival check counts as arrived
+    assert!(compare("1.6.7.2", "1.6.7-2").is_ge(), "the packaged 1.6.7.2 launcher counts as arrived");
+
+    // end to end through the updater: the same release offers a 1.6.7.2 launcher nothing to install
+    let root = temp("same-version");
+    let env = env(&root, "1.6.7.2");
+    let u = updater(&env);
+    let list = json!([{
+        "tag_name": "v1.6.7-2",
+        "draft": false,
+        "body": "",
+        "html_url": "https://github.com/Shaan4854/velo-client/releases/tag/v1.6.7-2",
+        "assets": [ asset("Velo.Client.Launcher-1.6.7.exe", &format!("{DOWNLOADS}/v1.6.7-2/Velo.Client.Launcher-1.6.7.exe"), 1) ],
+    }])
+    .to_string();
+    let release = u.release_from(&list).expect("the release list parses");
+    assert!(!release.launcher_newer, "1.6.7.2 is not behind v1.6.7-2");
+    assert!(!release.anything(), "so there is nothing to install, and no update loop");
+}
