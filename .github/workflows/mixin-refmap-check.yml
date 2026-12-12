@@ -1,0 +1,73 @@
+name: Mixin refmap check (throwaway)
+
+# Proves the refmap fix on a real 1.21.11 build: the jar must contain the refmap,
+# every mixin config in it must point at that refmap, and the refmap must carry the
+# mapping for the injection that crashed a player (report rmx7d2y6keaca04,
+# "No refmap loaded ... Scanned 0 target(s)" in MenuInputFieldMixin).
+on:
+  push:
+    branches: [fix/mixin-refmap]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refmap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build the 1.21.11 jar
+        run: ./gradlew :1.21.11:build -x test --console=plain --stacktrace
+
+      - name: Evidence - refmap is in the jar and the configs point at it
+        run: |
+          set -euo pipefail
+          jar=$(find . -name '*1.21.11.jar' -path '*/libs/*' | head -1)
+          echo "jar: $jar"
+          echo "--- files in the jar that look like a refmap:"
+          unzip -l "$jar" | grep -i refmap || { echo "NO REFMAP IN JAR"; exit 1; }
+          echo "--- every mixin config's refmap key:"
+          for f in $(unzip -Z1 "$jar" | grep 'mixins\.json$'); do
+            printf '%s: ' "$f"
+            unzip -p "$jar" "$f" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("refmap","<none>"))'
+          done
+          echo "--- refmap entries for the mixin that crashed:"
+          unzip -p "$jar" velo-client-refmap.json | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["mappings"]
+          hits={k:v for k,v in d.items() if "MenuInputFieldMixin" in k}
+          print(json.dumps(hits, indent=1) if hits else "NO MenuInputFieldMixin ENTRY")
+          assert hits, "refmap has no entry for MenuInputFieldMixin"
+          '
+          echo "--- named -> intermediary target for the field sprite call:"
+          unzip -p "$jar" velo-client-refmap.json | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["mappings"]
+          for k,v in d.items():
+              for nk,nv in v.items():
+                  if "drawGuiTexture" in nk:
+                      print(k, "|", nk, "->", nv)
+          '
+
+      - name: Evidence - the mixin class carries remapped targets
+        run: |
+          set -euo pipefail
+          jar=$(find . -name '*1.21.11.jar' -path '*/libs/*' | head -1)
+          mkdir -p /tmp/x && cd /tmp/x && unzip -o -q "$OLDPWD/$jar" 'net/veloclient/velo/client/mixin/MenuInputFieldMixin.class'
+          javap -v -p net/veloclient/velo/client/mixin/MenuInputFieldMixin.class > /tmp/menu.txt
+          grep -n 'class_332\|method_1' /tmp/menu.txt | head -20 || echo "targets still in dev names"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refmap-check
+          path: |
+            /tmp/menu.txt
+          if-no-files-found: ignore

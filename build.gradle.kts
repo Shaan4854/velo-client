@@ -43,6 +43,19 @@ repositories {
 loom {
 	splitEnvironmentSourceSets()
 
+	// Refmaps. Without one, every string target in an injection annotation
+	// (method = "renderWidget", at = @At(target = "Lnet/minecraft/...;drawGuiTexture(...)"))
+	// stays in dev names and never matches the intermediary names the game actually runs,
+	// so the injector scans 0 targets and a required one kills the client at bootstrap:
+	// "Critical injection failure ... Scanned 0 target(s). No refmap loaded."
+	// (player crash report rmx7d2y6keaca04, Velo 1.6.6 on 1.21.11, 2026-12-03).
+	// The @Mixin class values are class literals and were always remapped; only the
+	// strings need this.
+	mixin {
+		useLegacyMixinAp.set(true)
+		defaultRefmapName.set("velo-client-refmap.json")
+	}
+
 	mods {
 		create("velo-client") {
 			sourceSet(sourceSets["main"])
