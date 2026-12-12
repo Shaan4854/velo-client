@@ -1,0 +1,277 @@
+name: In-game two-player cosmetics (throwaway)
+
+# Does another player's body draw the wings inside the running game? Two offline accounts on one 1.21.11 client
+# build, a local vanilla server, both clients launched straight into it by the launcher (velo.autoLaunch +
+# velo.gameArgs -> quickPlayMultiplayer), the server teleports B behind A, and B's screen is photographed.
+# Headless: each client gets its own Xvfb display with Mesa's llvmpipe. Nothing here touches the release pipeline.
+on:
+  push:
+    branches: [ci/ingame-two-player]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ingame:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build the 1.21.11 mod jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -20
+          mkdir -p gamejars
+          jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          echo "built jar: $jar"
+          cp "$jar" gamejars/1.21.11.jar
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          ls -l gamejars
+
+      - name: Build the launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-ingame-probe --java-home "$JAVA_HOME" 2>&1 | tail -30
+
+      - name: Xvfb, Mesa llvmpipe, ImageMagick, PIL
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl-mesa0 imagemagick x11-apps python3-pil
+
+      - name: Two clients, one world
+        shell: bash
+        run: |
+          set -uo pipefail
+          base="https://velo-fork.shaaanansari786.workers.dev"
+          exe=$(find launcher-rs/target/native-dist -type f -name velo-launcher | head -1)
+          if [ -z "$exe" ]; then echo "STAGE 0 FAIL - no launcher binary from the build"; exit 1; fi
+          echo "launcher: $exe"
+          work=$PWD/ingame
+          mkdir -p "$work"
+
+          fail() { echo "STAGE $1 FAIL - $2 - $3"; exit 1; }
+
+          offline_uuid() {
+            python3 - "$1" <<'PY'
+import hashlib, sys
+h = bytearray(hashlib.md5(("OfflinePlayer:" + sys.argv[1]).encode()).digest())
+h[6] = (h[6] & 0x0f) | 0x30
+h[8] = (h[8] & 0x3f) | 0x80
+print(h.hex())
+PY
+          }
+
+          # One app folder per account: on Linux the launcher keeps everything under $HOME/.velo-client.
+          prepare() { # name home -> writes <home>/offline-identity.key
+            local name=$1 home=$2
+            mkdir -p "$home"
+            echo "== first start of $name (creates the profile and its config)"
+            HOME="$home" VELO_OFFLINE_ACCOUNT="$name" timeout 25s "$exe" >"$work/$name.first.out" 2>&1 || true
+            local inst
+            inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+            if [ -z "$inst" ]; then fail 0 "profile created for $name" "no instance under $home/.velo-client/instances"; fi
+            python3 - "$inst" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1]) / "instance.json"
+d = json.loads(p.read_text())
+d["mcVersion"] = "1.21.11"
+p.write_text(json.dumps(d, indent=2))
+print("instance", d.get("id"), "-> mcVersion", d["mcVersion"])
+PY
+            local keydir="$inst/config/velo-client"
+            mkdir -p "$keydir"
+            local secret
+            secret=$(python3 -c 'import uuid; print(uuid.uuid4().hex + uuid.uuid4().hex)')
+            if [ ${#secret} -ne 64 ]; then fail 0 "offline-identity.key for $name" "generated ${#secret} chars, not 64"; fi
+            printf '%s' "$secret" > "$keydir/offline-identity.key"
+            printf '%s' "$secret" > "$home/offline-identity.key"
+            echo "wrote a 64-char offline-identity.key for $name"
+          }
+
+          claim() { # name uuid secret
+            local name=$1 uuid=$2 secret=$3
+            local body
+            body=$(python3 - "$uuid" "$name" "$secret" <<'PY'
+import json, sys
+print(json.dumps({"uuid": sys.argv[1], "username": sys.argv[2], "secret": sys.argv[3], "kind": "game"}))
+PY
+)
+            curl -s -X POST "$base/v1/session/offline-claim" -H 'content-type: application/json' -d "$body"
+          }
+
+          prepare IngameA "$work/appA"
+          prepare IngameB "$work/appB"
+          secretA=$(cat "$work/appA/offline-identity.key"); secretB=$(cat "$work/appB/offline-identity.key")
+          uuidA=$(offline_uuid IngameA); uuidB=$(offline_uuid IngameB)
+          claimA=$(claim IngameA "$uuidA" "$secretA"); claimB=$(claim IngameB "$uuidB" "$secretB")
+          echo "claim A: $claimA"
+          echo "claim B: $claimB"
+          tokenA=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("sessionToken",""))' "$claimA" 2>/dev/null)
+          if [ -z "$tokenA" ]; then fail 0 "both offline names claimed" "the claim returned no sessionToken"; fi
+          echo "STAGE 0 PASS - profiles, 64-char keys, both names claimed - A uuid=$uuidA B uuid=$uuidB"
+
+          # A wears Phoenix Wings: the file the Locker writes on equip, plus the show marker the rest of the launcher
+          # reads (equip() -> locker_files::request_show). A's launcher publishes that look to the fork Worker.
+          cfgA="$work/appA/.velo-client/config/accounts/$uuidA"
+          mkdir -p "$cfgA"
+          printf '%s' '{"wingsId":"phoenix"}' > "$cfgA/cosmetics-wings.json"
+          printf '%s' "{\"wings\":$(date +%s%3N)}" > "$cfgA/locker-show.json"
+          echo "A wears: $(cat "$cfgA/cosmetics-wings.json")"
+
+          # A local vanilla 1.21.11 server, flat, no auth: two offline clients can join it.
+          echo "== server"
+          mkdir -p "$work/server" && cd "$work/server"
+          serverurl=$(curl -s https://piston-meta.mojang.com/mc/game/version_manifest_v2.json | python3 -c '
+import json, sys, urllib.request
+m = json.load(sys.stdin)
+url = next(v["url"] for v in m["versions"] if v["id"] == "1.21.11")
+v = json.load(urllib.request.urlopen(url))
+print(v["downloads"]["server"]["url"])
+')
+          echo "server jar: $serverurl"
+          curl -sL -o server.jar "$serverurl"
+          echo "eula=true" > eula.txt
+          cat > server.properties <<'EOF'
+online-mode=false
+level-type=minecraft\:flat
+level-seed=1
+spawn-protection=0
+view-distance=6
+simulation-distance=4
+max-players=4
+motd=ingame-probe
+EOF
+          mkfifo cmd
+          ( tail -f cmd | java -Xmx1600M -jar server.jar nogui > server.log 2>&1 ) &
+          for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
+          if ! grep -q 'Done (' server.log 2>/dev/null; then echo "== server.log"; tail -30 server.log; fail 1 "server started" "no 'Done (' line in 120 s"; fi
+          echo "STAGE 1 PASS - vanilla 1.21.11 server up on localhost:25565 - $(grep -m1 'Done (' server.log)"
+          echo "gamerule doDaylightCycle false" > cmd
+          echo "time set noon" > cmd
+          echo "gamerule doMobSpawning false" > cmd
+          echo "weather clear" > cmd
+          cd "$work"
+
+          # Two displays, so each client can be photographed on its own.
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 2
+          echo "== GL on the runner"
+          DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B 2>&1 | grep -iE 'OpenGL version|OpenGL renderer|core profile version' || echo "glxinfo could not open a context"
+
+          instA=$(ls -d "$work"/appA/.velo-client/instances/*/ | head -1)
+          instB=$(ls -d "$work"/appB/.velo-client/instances/*/ | head -1)
+          launch() { # name home display instance
+            local name=$1 home=$2 disp=$3 inst=$4
+            local id
+            id=$(basename "$inst")
+            HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_OFFLINE_ACCOUNT="$name" \
+              VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
+              nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+            echo $!
+          }
+
+          # A first, alone, so its look is published before B ever sees the world: a player who joins after the
+          # publish asks the Worker once and gets wings, which is the case a player actually hits.
+          pidA=$(launch IngameA "$work/appA" :99 "$instA")
+          echo "A launcher pid $pidA"
+          for i in $(seq 1 90); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; done
+          if ! grep -q 'IngameA joined the game' server.log 2>/dev/null; then
+            echo "== A game log"; tail -40 "$instA"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
+            echo "== A launcher log"; tail -30 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null
+            echo "== A launcher out"; tail -20 "$work/IngameA.launcher.out" 2>/dev/null
+            fail 2 "A's client reached the world" "no 'IngameA joined the game' in 450 s"
+          fi
+          echo "STAGE 2 PASS - A is in the world - $(grep -m1 'IngameA joined the game' server.log)"
+
+          # The Worker has to say A wears phoenix before B joins: that is the same publish B's client will read.
+          sawwings=0
+          for i in $(seq 1 24); do
+            look=$(curl -s -X POST "$base/v1/cosmetics/of" -H 'content-type: application/json' \
+              -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}")
+            echo "try $i: $look"
+            case "$look" in *phoenix*) sawwings=1; break;; esac
+            sleep 10
+          done
+          if [ "$sawwings" -ne 1 ]; then fail 3 "the Worker reports A's wings" "no phoenix in any /v1/cosmetics/of answer"; fi
+          echo "STAGE 3 PASS - the Worker reports A's wings - $look"
+
+          pidB=$(launch IngameB "$work/appB" :98 "$instB")
+          echo "B launcher pid $pidB"
+          for i in $(seq 1 90); do grep -q 'IngameB joined the game' server.log 2>/dev/null && break; sleep 5; done
+          if ! grep -q 'IngameB joined the game' server.log 2>/dev/null; then
+            echo "== B game log"; tail -40 "$instB"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
+            echo "== B launcher log"; tail -30 "$work/appB/.velo-client/logs/launcher.log" 2>/dev/null
+            fail 4 "B's client reached the world" "no 'IngameB joined the game' in 450 s"
+          fi
+          echo "STAGE 4 PASS - B is in the world too - $(grep -m1 'IngameB joined the game' server.log)"
+
+          # B three blocks behind A, both looking south: B sees A's back, which is where wings are.
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd
+          echo "tp IngameB 0.5 4 -3.5 0 0" > cmd
+          sleep 5
+          echo "gamemode survival IngameA" > cmd
+          echo "gamemode survival IngameB" > cmd
+          sleep 25
+
+          DISPLAY=:98 import -window root "$work/b-sees-a.png" 2>"$work/import-b.err" || true
+          DISPLAY=:99 import -window root "$work/a-sees-world.png" 2>"$work/import-a.err" || true
+          if [ ! -s "$work/b-sees-a.png" ]; then
+            echo "import failed, trying xwd"
+            DISPLAY=:98 xwd -root -silent > "$work/b.xwd" 2>/dev/null && convert "$work/b.xwd" "$work/b-sees-a.png" 2>/dev/null || true
+          fi
+          ls -l "$work"/*.png 2>/dev/null || true
+
+          if [ ! -s "$work/b-sees-a.png" ]; then
+            echo "== import errors"; cat "$work/import-b.err" 2>/dev/null
+            echo "== B game log"; tail -30 "$instB"/logs/latest.log 2>/dev/null
+            fail 5 "B's screen photographed" "no b-sees-a.png"
+          fi
+          python3 - "$work/b-sees-a.png" <<'PY' || fail 5 "B's screen photographed" "the frame is black"
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert("RGB")
+px = list(im.getdata())
+mean = sum(sum(p) for p in px) / (3 * len(px))
+print(f"frame {im.size} mean={mean:.1f} distinct={len({p for p in px[::37]})}")
+sys.exit(1 if mean < 8 else 0)
+PY
+          echo "STAGE 5 PASS - B's screen has a picture"
+
+          echo "== cosmetics lines in B's game log"
+          grep -iE 'cosmetic|wings|phoenix' "$instB"/logs/latest.log 2>/dev/null | tail -20 || echo "(none)"
+          echo "== cosmetics lines in A's game log"
+          grep -iE 'cosmetic|wings|phoenix' "$instA"/logs/latest.log 2>/dev/null | tail -20 || echo "(none)"
+
+          mkdir -p "$work/logs"
+          cp "$instA"/logs/latest.log "$work/logs/a-latest.log" 2>/dev/null || true
+          cp "$instB"/logs/latest.log "$work/logs/b-latest.log" 2>/dev/null || true
+          cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
+          cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
+          cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
+          echo "STAGE 6 - frames and logs collected"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ingame-shots
+          path: |
+            ingame/*.png
+            ingame/logs/*
+          if-no-files-found: warn
