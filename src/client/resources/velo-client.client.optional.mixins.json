@@ -95,6 +95,7 @@
 		"HitColorOverlayMixin",
 		"OpponentArmorTintMixin",
 		"OpponentArmorWearerMixin",
+		"OpponentArmorElytraWearerMixin",
 		"HologramAccessor",
 		"HopperSpeedMixin",
 		"HudFontScopeMixin",

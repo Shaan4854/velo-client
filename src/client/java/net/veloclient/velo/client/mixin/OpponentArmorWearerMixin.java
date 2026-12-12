@@ -8,6 +8,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 /**
  * Opponent Armor: marks whose armor / elytra is being drawn, so {@code OpponentArmorTintMixin} tints only the pieces of
  * players that get the durability tint. Cleared right after, so nothing else picks it up.
+ * Armor half only: the elytra half lives in {@code OpponentArmorElytraWearerMixin}, because the two target classes
+ * map the same method to different intermediary names and Mixin needs one target class per mixin.
  */
 //? if <1.21.5 {
 /*// 1.21.1: OpponentArmorTintMixin knows the entity itself (renderArmor gets it) - nothing to mark here.
@@ -15,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class OpponentArmorWearerMixin {
 }
 *///?} else if <26.1 {
-@Mixin({net.minecraft.client.render.entity.feature.ArmorFeatureRenderer.class, net.minecraft.client.render.entity.feature.ElytraFeatureRenderer.class})
+@Mixin(net.minecraft.client.render.entity.feature.ArmorFeatureRenderer.class)
 public abstract class OpponentArmorWearerMixin {
 
 	@Inject(method = "render(Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/command/OrderedRenderCommandQueue;ILnet/minecraft/client/render/entity/state/BipedEntityRenderState;FF)V",
@@ -34,7 +36,7 @@ public abstract class OpponentArmorWearerMixin {
 	}
 }
 //?} else {
-/*@Mixin({net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer.class, net.minecraft.client.renderer.entity.layers.WingsLayer.class})
+/*@Mixin(net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer.class)
 public abstract class OpponentArmorWearerMixin {
 
 	@Inject(method = "submit(Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;ILnet/minecraft/client/renderer/entity/state/HumanoidRenderState;FF)V",
