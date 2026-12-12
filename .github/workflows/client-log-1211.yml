@@ -102,7 +102,17 @@ jobs:
           }
           $game.Refresh()
           Write-Host "launcher alive: $(-not $game.HasExited)"
-          Start-Sleep -Seconds 60
+          # A log that stops at the backend library never reached a screen, and the mixin that crashed for the player
+          # (MenuInputFieldMixin on TextFieldWidget) only applies when a screen with a text field loads. Wait for the
+          # title screen, recognised by the sound engine line, so the log covers the part that crashed.
+          if ($log) {
+            foreach ($t in 1..30) {
+              $hit = Select-String -Path $log.FullName -Pattern "OpenAL initialized|Sound engine started|Created: 1024x512" -Quiet
+              if ($hit) { Write-Host "reached the title screen after $($t*10)s"; break }
+              Start-Sleep -Seconds 10
+            }
+          }
+          Start-Sleep -Seconds 20
           if (-not $game.HasExited) { Stop-Process -Id $game.Id -Force }
           Write-Host "== perf log"; Get-Content "$PWD\perf.log" -Tail 20 -ErrorAction SilentlyContinue
           Write-Host "== launcher log"; Get-Content "$root\VeloClient\logs\launcher.log" -Tail 40 -ErrorAction SilentlyContinue
@@ -127,6 +137,14 @@ jobs:
           # without the mod in it, is not that, so it goes red instead of green.
           if (-not $launched) { Write-Host "FAIL: no \"Loading Minecraft 1.21.11\" line - the game did not start on 1.21.11 (check the mcVersion line above; the last run launched 26.2)"; exit 1 }
           if (-not $loaded) { Write-Host "FAIL: the game started but Velo Client never appeared in its log"; exit 1 }
+          $screen = $false
+          foreach ($l in $logs) {
+            if (Select-String -Path $l.FullName -Pattern "OpenAL initialized|Sound engine started|Created: 1024x512" -Quiet) { $screen = $true }
+            if (Select-String -Path $l.FullName -Pattern "Critical injection failure" -Quiet) {
+              Write-Host "FAIL: a critical injection failure is in the log:"; Select-String -Path $l.FullName -Pattern "Critical injection failure" | ForEach-Object { Write-Host "  $($_.Line)" }; exit 1
+            }
+          }
+          if (-not $screen) { Write-Host "FAIL: the log never reached a screen (no sound engine or atlas line), so the mixin that crashed for the player was never exercised"; exit 1 }
           Write-Host "the game launched on 1.21.11 with Velo Client loaded"
 
       - uses: actions/upload-artifact@v4
