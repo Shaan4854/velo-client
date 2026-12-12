@@ -52,6 +52,8 @@ Do not continue until 1.4 passed on Windows and macOS: in mode `native` they bec
 A player who clicks Install & Restart needs two starts; one who does not needs three (update is prepared in the background -> next start runs the Java `<v>` and stages the native launcher -> the start after that is the new launcher). The window of a hopped launcher is the Rust one; the jpackage Java install stays on disk as the
 way back (and as the game's Java).
 
+**In the release notes:** the party lobby now draws an offline friend's uploaded skin, and with it their wings. Mojang has no profile for an offline uuid, so the launcher asks the fork's backend for the skin after Mojang comes back empty (`/v1/skin/of/<uuid>`, then `/v1/skin/img/<hash>`). Signed-in accounts are unchanged, and a member with nothing uploaded still shows the plain head card.
+
 ## 3. Forced / nudged update (write only, run at 2.7)
 
 * **Nudge** (default, nothing to run): every old launcher shows "Update available" at its start and installs it in the background (setting is on by default).

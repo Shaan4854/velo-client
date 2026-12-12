@@ -251,16 +251,19 @@ fn fill_model(ui: &mut Ui, model: NodeId, member: &Member) {
     let member = member.clone();
     let uuid = member.uuid.clone();
     let cosmetics = app().net.cosmetics.clone();
+    let backend = app().net.core.base_url();
     widgets::background(
         ui,
         move || {
             let look = std::thread::scope(|scope| {
                 let look = scope.spawn(|| cosmetics.of(&uuid));
                 // Mojang's skin server turns quick repeats away for a moment: one more try
+                // Mojang first (a signed-in friend), then the fork's backend (an offline one): without the second
+                // half an offline member never got a body, so their wings had nowhere to draw.
                 let skin = SKINS.fetch(&uuid).or_else(|| {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     SKINS.fetch(&uuid)
-                });
+                }).or_else(|| backend.as_deref().and_then(|base| SKINS.fetch_with_backend(base, &uuid)));
                 (skin, look.join().ok().flatten())
             });
             look
