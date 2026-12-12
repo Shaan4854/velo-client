@@ -11,22 +11,22 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * there, never your coordinates. While one of them is being drawn, {@link CoordScrambler#exemptDepth} is up, and every
  * line it hands to the GUI is remembered as exempt ({@link AntiCoordsExemptLineMixin}) - the text itself is only
  * prepared later, when the frame's GUI is drawn.
+ * Scoreboard sidebar only: the tab list half is {@code AntiCoordsExemptListMixin}, split off because the two HUD
+ * classes map their draw methods to different intermediary names and Mixin needs one target class per mixin.
  */
 //? if <26.1 {
-@Mixin({net.minecraft.client.gui.hud.InGameHud.class, net.minecraft.client.gui.hud.PlayerListHud.class})
+@Mixin(net.minecraft.client.gui.hud.InGameHud.class)
 public abstract class AntiCoordsExemptMixin {
 
 	@Inject(method = {"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/render/RenderTickCounter;)V",
-			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
-			"render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
+			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
 			at = @At("HEAD"), require = 0)
 	private void velo$exemptStart(CallbackInfo ci) {
 		CoordScrambler.exemptDepth++;
 	}
 
 	@Inject(method = {"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/render/RenderTickCounter;)V",
-			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
-			"render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
+			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
 			at = @At("RETURN"), require = 0)
 	private void velo$exemptEnd(CallbackInfo ci) {
 		CoordScrambler.exemptDepth = Math.max(0, CoordScrambler.exemptDepth - 1);

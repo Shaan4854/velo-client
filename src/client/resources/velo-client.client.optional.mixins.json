@@ -11,6 +11,7 @@
 		"AdvancementsScreenAccessor",
 		"AntiCoordsExemptLineMixin",
 		"AntiCoordsExemptMixin",
+		"AntiCoordsExemptListMixin",
 		"AntiCoordsFontMixin",
 		"AntiCoordsWaterMixin",
 		"AntiDeepslateModelMixin",
