@@ -320,9 +320,20 @@ jobs:
             $b[8] = ($b[8] -band 0x3f) -bor 0x80
             return (($b | ForEach-Object { $_.ToString("x2") }) -join "")
           }
-          function Claim([string]$name) {
+          # The offline claim is trust-on-first-use: the FIRST secret to claim a name keeps it, and any other secret
+          # for that name gets 403 ("already used by another Velo install"). The game writes its own per-install secret
+          # to config/velo-client/offline-identity.key on its first run, so the test has to claim with THAT, not a
+          # random one - a random secret is what locked the game out of its own name in the last run.
+          function SecretFor([string]$dir) {
+            $f = Get-ChildItem $dir -Recurse -Filter offline-identity.key -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($f) { return (Get-Content $f.FullName -Raw).Trim() }
+            return $null
+          }
+          function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
-            $secret = -join ((48..57) + (97..102) | Get-Random -Count 48 | ForEach-Object { [char]$_ })
+            $secret = SecretFor $dir
+            if (-not $secret -or $secret.Length -lt 32) { "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
             return @{ uuid = $uuid; token = $r.sessionToken }
@@ -373,7 +384,8 @@ jobs:
 
           # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
           # $a.Refresh() threw. Distinct names from here on.
-          $claimA = Claim "WingPlayerA"; $claimB = Claim "WingPlayerB"
+          $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
+          if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 0 }
           "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
           "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
@@ -420,7 +432,7 @@ jobs:
           Get-ChildItem $dirA, $dirB -Recurse -Filter latest.log -ErrorAction SilentlyContinue | ForEach-Object {
             $tag = if ($_.FullName -like "*appA*") { "a" } else { "b" }
             Copy-Item $_.FullName "$PWD\shots\game-$tag-latest.log" -Force
-            "game log $tag: $($_.FullName) $($_.Length) bytes"
+            "game log ${tag}: $($_.FullName) $($_.Length) bytes"
             Select-String -Path $_.FullName -Pattern "Velo Network|refmap|No refmap|was not found|Setting user" | Select-Object -First 12 | ForEach-Object { "  $($_.Line)" }
           }
           "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue

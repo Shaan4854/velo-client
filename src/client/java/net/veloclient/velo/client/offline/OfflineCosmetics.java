@@ -5,8 +5,12 @@ import net.veloclient.velo.client.network.VeloServerClient;
 /**
  * Local-only cosmetics unlock for offline accounts started from the Velo launcher with "Unlock cosmetics for offline
  * accounts" switched on. While active, every Store cosmetic counts as owned <b>in this client only</b>: nothing is
- * claimed on, bought from or sent to the Velo server (an offline game never gets a Velo session token, so it never
- * sends a heartbeat), and other players never see it.
+ * bought, claimed or granted on the Velo server.
+ *
+ * <p>The <b>equipped look is published</b>, though (owner's decision, 2026-12-12): an offline game does get a Velo
+ * session through {@code /v1/session/offline-claim}, and its heartbeat carries what the player wears, so party members
+ * and other Velo players see the wings, aura, cloak and emote. What stays local is ownership - the server never learns
+ * that an offline account "owns" a Store item, so nothing is unlocked for anyone else and no purchase is implied.
  *
  * <p>Fails closed - all three must hold, any exception means off:
  * <ol>
