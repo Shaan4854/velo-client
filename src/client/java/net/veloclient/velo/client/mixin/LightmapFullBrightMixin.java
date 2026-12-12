@@ -68,8 +68,10 @@ public abstract class LightmapFullBrightMixin {
 	}
 }
 *///?} else {
-@org.spongepowered.asm.mixin.Pseudo
-@Mixin(targets = "net.veloclient.velo.client.mixin.NoLightmapExtractorBefore26")
+// The empty stub keeps the class present before 26.1. It used to name a class that does not exist
+// (NoLightmapExtractorBefore26) under @Pseudo, which made Mixin log "Error loading class" on every 1.21.x start.
+// Naming the real client class (Yarn: MinecraftClient) keeps it a no-op that applies cleanly.
+@Mixin(net.minecraft.client.MinecraftClient.class)
 public abstract class LightmapFullBrightMixin {
 }
 //?}

@@ -1,0 +1,32 @@
+name: Mixin placeholder check (throwaway)
+
+# The four empty placeholder mixins (InputKeyRangeMixin, DebugComboKeyMixin, TurboStagedPoolMixin,
+# LightmapFullBrightMixin) name the client class as a literal now, so the refmap can resolve it instead of
+# logging "@Mixin target ... was not found". Yarn calls that class MinecraftClient below 26.1 and Mojang
+# calls it Minecraft from 26.1 on, so both sides of the stonecutter conditional need a real compile.
+# Compile only - no jar, no launcher, no runtime.
+on:
+  push:
+    branches: [fix/1211-placeholder-mixins]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1.21.1", "1.21.11", "26.1", "26.2", "26.3"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Compile the client sources on ${{ matrix.version }}
+        run: ./gradlew :${{ matrix.version }}:compileClientJava --console=plain --stacktrace

@@ -20,7 +20,14 @@ public abstract class InputKeyRangeMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.Minecraft")
+// The empty stub keeps the class present before 26.3. It names the client class as a literal so the refmap can
+// resolve it - a string target is not remapped, which logged "@Mixin target net.minecraft.client.Minecraft was not
+// found" on every 1.21.x start. Yarn calls it MinecraftClient; from 26.1 (Mojang mappings) it is Minecraft.
+//? if >=26.1 {
+/*@Mixin(net.minecraft.client.Minecraft.class)
+*///?} else {
+@Mixin(net.minecraft.client.MinecraftClient.class)
+//?}
 public abstract class InputKeyRangeMixin {
 	// 26.3 only (SDL key codes).
 }

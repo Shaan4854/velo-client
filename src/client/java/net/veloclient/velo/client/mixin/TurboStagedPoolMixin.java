@@ -163,7 +163,13 @@ public abstract class TurboStagedPoolMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.Minecraft")
+// The empty stub keeps the class present before 26.3. It names the client class as a literal so the refmap can
+// resolve it (a string target is not remapped). Yarn calls it MinecraftClient; from 26.1 it is Minecraft.
+//? if >=26.1 {
+/*@Mixin(net.minecraft.client.Minecraft.class)
+*///?} else {
+@Mixin(net.minecraft.client.MinecraftClient.class)
+//?}
 public abstract class TurboStagedPoolMixin {
 	// 26.2 only for now (VeloMixinPlugin skips it elsewhere).
 }
