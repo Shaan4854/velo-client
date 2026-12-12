@@ -32,7 +32,7 @@ public abstract class VulkanPipelineCacheMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "com.mojang.blaze3d.vulkan.VulkanRenderPipeline")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanPipelineCacheMixin {
 	// No Vulkan renderer before 26.2 - never applied (VeloMixinPlugin skips it).
 }

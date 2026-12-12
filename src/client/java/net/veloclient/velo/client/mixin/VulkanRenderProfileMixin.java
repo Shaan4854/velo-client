@@ -59,7 +59,7 @@ public abstract class VulkanRenderProfileMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.renderer.chunk.ChunkSectionsToRender")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanRenderProfileMixin {
 }
 //?}
