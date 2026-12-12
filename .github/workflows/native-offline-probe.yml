@@ -327,7 +327,16 @@ jobs:
           function SecretFor([string]$dir) {
             $f = Get-ChildItem $dir -Recurse -Filter offline-identity.key -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($f) { return (Get-Content $f.FullName -Raw).Trim() }
-            return $null
+            # The game writes this on its first run, and the claim happens before the game has run, so the test writes
+            # the same file first: the game then reads ours and both sides claim with one secret (trust on first use).
+            $inst = Get-ChildItem "$dir\VeloClient\instances" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $inst) { return $null }
+            $keyDir = Join-Path $inst.FullName "config\velo-client"
+            New-Item -ItemType Directory -Force -Path $keyDir | Out-Null
+            $secret = -join ((48..57) + (97..102) | Get-Random -Count 64 | ForEach-Object { [char]$_ })
+            Set-Content -Path (Join-Path $keyDir "offline-identity.key") -Value $secret -Encoding ASCII -NoNewline
+            Write-Host "  wrote a fresh offline-identity.key under $($inst.Name) for $dir"
+            return $secret
           }
           function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
