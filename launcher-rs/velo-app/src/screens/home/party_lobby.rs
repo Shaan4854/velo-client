@@ -290,7 +290,12 @@ fn build_other(
     on_ready: impl FnOnce(&mut Ui, Option<NodeId>) + 'static,
 ) {
     let env = app().env.clone();
-    let wing = wing.filter(|w| wings::by_id(&env, w).is_some());
+    // The Worker answers with the id and its settings run together ("phoenix;100;0;0;6;100;100;0"), while by_id
+    // wants the bare id ("phoenix"). Without this the wings were dropped here and the member stood there without
+    // them, which is exactly what the two-player frame showed.
+    let wing = wing
+        .map(|w| w.split(';').next().unwrap_or(w.as_str()).to_string())
+        .filter(|w| wings::by_id(&env, w).is_some());
     let aura = aura.filter(|a| auras::by_id(&env, a).is_some());
     let item = cape.and_then(|id| store_items::by_id(&env, &id));
     let create = move |ui: &mut Ui, frames: Option<cosmetic_ui::Frames>| {
