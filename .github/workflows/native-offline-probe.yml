@@ -78,7 +78,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
-          if (-not $exe) { "NO EXE - the build step failed"; exit 0 }
+          if (-not $exe) { Write-Host "NO EXE - the build step failed"; exit 1 }
           "exe: $($exe.FullName) $((Get-Item $exe.FullName).Length) bytes"
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -PassThru
@@ -99,7 +99,7 @@ jobs:
         run: |
           $root = "$env:APPDATA\VeloClient"
           $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $inst) { "NO INSTANCE - evidence 1 did not get that far"; exit 0 }
+          if (-not $inst) { Write-Host "NO INSTANCE - evidence 1 did not get that far"; exit 1 }
           $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
           # the id, not the name: Start-Process joins ArgumentList with spaces and a name like "Velo Client" splits
           $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
@@ -134,7 +134,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { "NO EXE"; exit 0 }
+          if (-not $exe) { Write-Host "NO EXE"; exit 1 }
           $dir = "$PWD\tour"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
           @'
           # offline account: every cosmetic in the Locker should be yours to wear
@@ -174,7 +174,7 @@ jobs:
         run: |
           $root = "$env:APPDATA\VeloClient"
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { "NO EXE"; exit 0 }
+          if (-not $exe) { Write-Host "NO EXE"; exit 1 }
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.reportProbe=1" -PassThru
           foreach ($t in 15,30,45,60) {
@@ -191,7 +191,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $exe) { "NO EXE"; exit 0 }
+          if (-not $exe) { Write-Host "NO EXE"; exit 1 }
           $dir = "$PWD\signin"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
           @'
           # a fresh install with no account: onboarding, then the sign-in step, then the offline dialog
@@ -296,7 +296,7 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Recurse dist -Filter velo-launcher.exe | Select-Object -First 1
-          if (-not $exe) { "NO EXE from the build job"; exit 0 }
+          if (-not $exe) { Write-Host "NO EXE from the build job"; exit 1 }
           "exe: $($exe.FullName)"
           $base = "https://velo-fork.shaaanansari786.workers.dev"
           $dirA = "$PWD\appA"; $dirB = "$PWD\appB"
@@ -341,7 +341,7 @@ jobs:
           function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
             $secret = SecretFor $dir
-            if (-not $secret -or $secret.Length -lt 32) { Write-Host "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            if (-not $secret -or $secret.Length -lt 32) { Write-Host "  no offline-identity.key under $dir - cannot claim $name"; return $null }
             Write-Host "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
@@ -394,7 +394,7 @@ jobs:
           # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
           # $a.Refresh() threw. Distinct names from here on.
           $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
-          if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 0 }
+          if (-not $claimA -or -not $claimB) { Write-Host "NO CLAIM - the offline claim precondition failed, so the party steps cannot run"; exit 1 }
           "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
           "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
@@ -421,9 +421,12 @@ jobs:
           Start-Sleep -Seconds 25
           # One early sample was all we had last time and it answered {"users":[]} - the game had not reached its menu
           # yet, so the question "does the game publish the look?" was never actually asked. Retry across the window.
+          $sawWings = $false; $lastLook = ""
           foreach ($try in 1..8) {
             "== what A is wearing (from the Worker), try $try"
-            Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token | ConvertTo-Json -Depth 4 -Compress
+            $look = Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token
+            if ($look) { $lastLook = ($look | ConvertTo-Json -Depth 4 -Compress); $lastLook }
+            if ($lastLook -match "phoenix") { $sawWings = $true }
             Start-Sleep -Seconds 20
           }
 
@@ -446,6 +449,18 @@ jobs:
           }
           "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
           "== B log"; Get-Content "$dirB\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
+
+          # A run that produced no picture, or a picture of nothing, tested nothing. It has to go red: a green job
+          # that skipped the thing it was named after is worse than no job at all.
+          "== evidence check"
+          $fail = @()
+          foreach ($f in @("$dirA\a-wearing-wings.png", "$dirB\b-party-lobby.png")) {
+            if (-not (Test-Path $f)) { $fail += "missing picture: $f" }
+            elseif ((Get-Item $f).Length -lt 50000) { $fail += "picture is $((Get-Item $f).Length) bytes, too small to be a real frame (black?): $f" }
+          }
+          if (-not $sawWings) { $fail += "the Worker never reported a wingsId for A; last answer was: $lastLook" }
+          if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
+          "evidence complete: both frames exist, and the Worker reported A wearing phoenix wings"
 
       - uses: actions/upload-artifact@v4
         if: always()
