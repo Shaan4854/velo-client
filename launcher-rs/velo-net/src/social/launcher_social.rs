@@ -457,8 +457,15 @@ impl LauncherSocial {
         }
         let result = self.get_json(&format!("/v1/social/poll?since={since}"), 40)?;
         self.check_alive(generation)?;
+        // The Worker answers /v1/social/poll at once and says in pollAfterMs how long to wait before asking
+        // again (30 s, 8 s inside a party). Without this wait the loop asked again immediately, so one open
+        // launcher made five or six requests a second - enough to spend the Durable Objects free daily
+        // allowance in about five hours (2026-12-12, "Exceeded allowed volume of requests in Durable
+        // Objects free tier").
+        let after = json::long_of(&result, "pollAfterMs").unwrap_or(30_000).clamp(1_000, 120_000) as u64;
         if json::bool_of(&result, "reset") {
             *since = 0;
+            self.sleep(generation, after);
             return Ok(());
         }
         *since = json::long_of(&result, "seq").ok_or_else(|| bad("seq"))?;
@@ -470,6 +477,7 @@ impl LauncherSocial {
             self.reload_state(generation)?;
             self.publish(Event::of("state"));
         }
+        self.sleep(generation, after);
         Ok(())
     }
 
