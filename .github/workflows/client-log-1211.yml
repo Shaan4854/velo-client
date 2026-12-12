@@ -1,0 +1,103 @@
+name: 1.21.11 client log (throwaway)
+
+# The other half of the refmap proof: the jar-level half shows the target mapping is in the jar
+# (mixin-refmap-check.yml). This launches a real 1.21.11 game with that jar installed and reads its
+# log, which is the only place "No refmap loaded" / "target ... was not found" can show up.
+on:
+  push:
+    branches: [ci/1211-client-log]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  launch:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build the 1.21.11 jar
+        run: ./gradlew :1.21.11:build -x test --console=plain
+
+      - name: Launcher + a 1.21.11 profile carrying that jar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $root = "$PWD\app"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $zip = "$PWD\launcher.zip"
+          Invoke-WebRequest -Uri "https://github.com/velo345/velo-client/releases/download/v1.6.3/velo-client-launcher-1.6.3-native-windows-x64.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath "$PWD\launcher" -Force
+          $exe = Get-ChildItem "$PWD\launcher" -Recurse -Filter velo-launcher.exe | Select-Object -First 1
+          "launcher: $($exe.FullName)"
+          $env:APPDATA = $root
+          $env:VELO_OFFLINE_ACCOUNT = "LogProbe"
+
+          # first start creates the profile (and its config folders)
+          $first = Start-Process -FilePath $exe.FullName -PassThru
+          Start-Sleep -Seconds 20
+          if (-not $first.HasExited) { Stop-Process -Id $first.Id -Force }
+          "root: $root"
+          Get-ChildItem "$root\VeloClient" -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { "  $($_.Name)" }
+
+          # point the profile at 1.21.11 and give it the jar we just built
+          $inst = Get-ChildItem "$root\VeloClient\instances" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $inst) { "NO INSTANCE DIRECTORY - dumping tree"; Get-ChildItem $root -Recurse -Depth 3 | Select-Object -First 60 | ForEach-Object { "  $($_.FullName)" }; exit 0 }
+          "instance: $($inst.FullName)"
+          $meta = Join-Path $inst.FullName "instance.json"
+          if (Test-Path $meta) { "was: $(Get-Content $meta -Raw)" }
+          $obj = if (Test-Path $meta) { Get-Content $meta -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+          $obj | Add-Member -NotePropertyName mc_version -NotePropertyValue "1.21.11" -Force
+          $obj | Add-Member -NotePropertyName name -NotePropertyValue "LogProbe" -Force
+          if (-not $obj.id) { $obj | Add-Member -NotePropertyName id -NotePropertyValue $inst.Name -Force }
+          $obj | ConvertTo-Json -Depth 6 | Set-Content -Encoding ASCII $meta
+          "now: $(Get-Content $meta -Raw)"
+
+          $mods = Join-Path $inst.FullName "mods"
+          New-Item -ItemType Directory -Force -Path $mods | Out-Null
+          Get-ChildItem $mods -Filter "velo-client*.jar" -ErrorAction SilentlyContinue | Remove-Item -Force
+          $jar = Get-ChildItem "$PWD\versions\1.21.11\build\libs" -Filter "*1.21.11.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $jar) { $jar = Get-ChildItem $PWD -Recurse -Filter "*1.21.11.jar" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*libs*" } | Select-Object -First 1 }
+          "jar: $($jar.FullName) $($jar.Length) bytes"
+          Copy-Item $jar.FullName $mods -Force
+
+          # launch, let it reach the menu, then read the log
+          @'
+          log | click:text:Start playing;wait:1200;click:text:Continue;wait:120000 | 2000
+          '@ | Set-Content -Encoding ASCII "$PWD\tour.txt"
+          $env:VELO_PERF = "$PWD\perf.log"
+          $game = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tour.txt" -PassThru
+          Start-Sleep -Seconds 180
+          $game.Refresh()
+          "game alive: $(-not $game.HasExited)"
+          if (-not $game.HasExited) { Stop-Process -Id $game.Id -Force }
+          "== perf log"; Get-Content "$PWD\perf.log" -Tail 30 -ErrorAction SilentlyContinue
+
+      - name: Read the game log
+        if: always()
+        shell: pwsh
+        run: |
+          $logs = Get-ChildItem $PWD -Recurse -Filter latest.log -ErrorAction SilentlyContinue
+          if (-not $logs) { "NO latest.log FOUND"; exit 0 }
+          foreach ($l in $logs) {
+            "== $($l.FullName) $($l.Length) bytes"
+            Select-String -Path $l.FullName -Pattern "Loading Minecraft|Velo Client ready|refmap|No refmap|was not found|Critical injection failure|Mixin" |
+              Select-Object -First 60 | ForEach-Object { "  $($_.Line)" }
+            Copy-Item $l.FullName "$PWD\game-latest.log" -Force
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: client-log-1211
+          path: |
+            game-latest.log
+            perf.log
+          if-no-files-found: ignore
