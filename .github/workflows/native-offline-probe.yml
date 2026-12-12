@@ -306,11 +306,11 @@ jobs:
           # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;shot:a-wearing-wings;wait:300000 | 2000
+          equip | click:text:Maybe later;wait:900;click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;click:text:Maybe later;wait:600;shot:a-wearing-wings;wait:300000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
-          lobby | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;shot:b-party-lobby;wait:90000 | 2000
+          lobby | click:text:Maybe later;wait:900;click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;click:text:Maybe later;wait:800;shot:b-party-lobby;wait:90000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
 
           function OfflineUuid([string]$name) {
