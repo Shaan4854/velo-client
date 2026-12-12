@@ -71,8 +71,10 @@ jobs:
           $meta = Join-Path $inst.FullName "instance.json"
           if (Test-Path $meta) { Write-Host "was: $(Get-Content $meta -Raw)" }
           $obj = if (Test-Path $meta) { Get-Content $meta -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
-          $obj | Add-Member -NotePropertyName mc_version -NotePropertyValue "1.21.11" -Force
-          $obj | Add-Member -NotePropertyName name -NotePropertyValue "LogProbe" -Force
+          # The launcher's own key is mcVersion (the dump below shows it). The first version of this step wrote
+          # mc_version, which the launcher ignored, so it launched the profile's default 26.2 and the job still
+          # passed because the check only looked for "Loading Minecraft".
+          $obj | Add-Member -NotePropertyName mcVersion -NotePropertyValue "1.21.11" -Force
           if (-not $obj.id) { $obj | Add-Member -NotePropertyName id -NotePropertyValue $inst.Name -Force }
           $obj | ConvertTo-Json -Depth 6 | Set-Content -Encoding ASCII $meta
           Write-Host "now: $(Get-Content $meta -Raw)"
@@ -117,13 +119,13 @@ jobs:
             Write-Host "== $($l.FullName) $($l.Length) bytes"
             Select-String -Path $l.FullName -Pattern "Loading Minecraft|Velo Client ready|refmap|No refmap|was not found|Critical injection failure|Mixin" |
               Select-Object -First 60 | ForEach-Object { Write-Host "  $($_.Line)" }
-            if (Select-String -Path $l.FullName -Pattern "Loading Minecraft" -Quiet) { $launched = $true }
+            if (Select-String -Path $l.FullName -Pattern "Loading Minecraft 1\.21\.11\b" -Quiet) { $launched = $true }
             if (Select-String -Path $l.FullName -Pattern "Velo Client ready|velo_client|velo-client" -Quiet) { $loaded = $true }
             Copy-Item $l.FullName "$PWD\game-latest.log" -Force
           }
           # The point of this job is a real 1.21.11 game reading this jar's refmap. A log without the game in it, or
           # without the mod in it, is not that, so it goes red instead of green.
-          if (-not $launched) { Write-Host "FAIL: latest.log exists but the game never reached Minecraft startup"; exit 1 }
+          if (-not $launched) { Write-Host "FAIL: no \"Loading Minecraft 1.21.11\" line - the game did not start on 1.21.11 (check the mcVersion line above; the last run launched 26.2)"; exit 1 }
           if (-not $loaded) { Write-Host "FAIL: the game started but Velo Client never appeared in its log"; exit 1 }
           Write-Host "the game launched on 1.21.11 with Velo Client loaded"
 
