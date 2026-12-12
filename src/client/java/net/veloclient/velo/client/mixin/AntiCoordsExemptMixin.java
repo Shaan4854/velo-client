@@ -16,13 +16,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin({net.minecraft.client.gui.hud.InGameHud.class, net.minecraft.client.gui.hud.PlayerListHud.class})
 public abstract class AntiCoordsExemptMixin {
 
-	@Inject(method = {"renderScoreboardSidebar", "render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
+	@Inject(method = {"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/render/RenderTickCounter;)V",
+			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
+			"render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
 			at = @At("HEAD"), require = 0)
 	private void velo$exemptStart(CallbackInfo ci) {
 		CoordScrambler.exemptDepth++;
 	}
 
-	@Inject(method = {"renderScoreboardSidebar", "render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
+	@Inject(method = {"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/render/RenderTickCounter;)V",
+			"renderScoreboardSidebar(Lnet/minecraft/client/gui/DrawContext;Lnet/minecraft/scoreboard/ScoreboardObjective;)V",
+			"render(Lnet/minecraft/client/gui/DrawContext;ILnet/minecraft/scoreboard/Scoreboard;Lnet/minecraft/scoreboard/ScoreboardObjective;)V"},
 			at = @At("RETURN"), require = 0)
 	private void velo$exemptEnd(CallbackInfo ci) {
 		CoordScrambler.exemptDepth = Math.max(0, CoordScrambler.exemptDepth - 1);
