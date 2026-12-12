@@ -31,7 +31,7 @@ public abstract class DebugComboKeyMixin {
 	}
 }
 *///?} else {
-@Mixin(net.minecraft.client.Minecraft.class)
+@Mixin(targets = "net.minecraft.client.Minecraft")
 public abstract class DebugComboKeyMixin {
 	// 26.1+ (debug key mappings); 1.21.11 keeps vanilla's behaviour.
 }

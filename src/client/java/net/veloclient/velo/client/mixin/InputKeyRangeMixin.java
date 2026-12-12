@@ -20,7 +20,7 @@ public abstract class InputKeyRangeMixin {
 	}
 }
 *///?} else {
-@Mixin(net.minecraft.client.Minecraft.class)
+@Mixin(targets = "net.minecraft.client.Minecraft")
 public abstract class InputKeyRangeMixin {
 	// 26.3 only (SDL key codes).
 }

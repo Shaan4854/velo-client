@@ -68,11 +68,8 @@ public abstract class LightmapFullBrightMixin {
 	}
 }
 *///?} else {
-// An empty placeholder so the class exists before 26.3, where the real mixin above applies. It used to name a
-// class that does not exist (NoLightmapExtractorBefore26) with @Pseudo, which makes Mixin log "Error loading class"
-// on every 1.21.x start - a line that reads like a broken refmap in the logs players send us. Pointing the empty
-// mixin at a class that does exist on every version keeps it a no-op and keeps the log clean.
-@Mixin(net.minecraft.client.Minecraft.class)
+@org.spongepowered.asm.mixin.Pseudo
+@Mixin(targets = "net.veloclient.velo.client.mixin.NoLightmapExtractorBefore26")
 public abstract class LightmapFullBrightMixin {
 }
 //?}
