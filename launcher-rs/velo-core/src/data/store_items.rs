@@ -111,9 +111,80 @@ pub fn open_gif(env: &Env, item: &StoreItem) -> Result<Vec<u8>> {
     }
 }
 
-/// `StoreOwnership.owns`: the Velo server's record.
+/// Fork: true while an offline account is signed in. It is a predicate on ownership and nothing else: every Locker
+/// and Store list is built from `all(env)` (or the kind's own `all(env)`) for both account types, and this only
+/// changes the answer to `owns`. There is no separate offline catalog that could drift from the Microsoft one.
+pub fn offline() -> bool {
+    services::get().offline()
+}
+
+/// `StoreOwnership.owns`: the Velo server's record. FORK: an offline account owns the whole catalog - there is no
+/// server to buy from, and the Locker is the only way to try a cosmetic before wearing it.
 pub fn owns(item_id: &str) -> bool {
     services::get().owns(item_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::env::Env;
+    use crate::services::{self, Services};
+    use std::sync::{Arc, Mutex};
+
+    /// The catalog is one source for both account types; only `owns` answers differently. Pinned so a future change
+    /// cannot silently empty one account type's Locker.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    struct Stub {
+        offline: bool,
+        owned: Vec<String>,
+    }
+
+    impl Services for Stub {
+        fn offline(&self) -> bool {
+            self.offline
+        }
+        fn owns(&self, item_id: &str) -> bool {
+            // the same rule NetServices applies: offline owns everything, otherwise the server's record decides
+            self.offline || self.owned.iter().any(|o| o == item_id)
+        }
+        fn owned(&self) -> Vec<String> {
+            self.owned.clone()
+        }
+        fn wallet_loaded(&self) -> bool {
+            true
+        }
+    }
+
+    fn test_env(name: &str) -> Env {
+        let dir = std::env::temp_dir().join(format!("velo-store-items-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Env::new("1.6.7".into(), true, dir.join("res"), dir.join("nojava"))
+    }
+
+    #[test]
+    fn both_account_types_read_the_same_catalog() {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let env = test_env("catalog");
+
+        services::set(Arc::new(Stub { offline: true, owned: Vec::new() }));
+        let offline: Vec<String> = super::all(&env).into_iter().map(|i| i.id).collect();
+        let offline_owned: Vec<bool> = offline.iter().map(|id| super::owns(id)).collect();
+
+        services::set(Arc::new(Stub { offline: false, owned: vec!["cape_black_pattern".into()] }));
+        let microsoft: Vec<String> = super::all(&env).into_iter().map(|i| i.id).collect();
+        let microsoft_owned: Vec<bool> = microsoft.iter().map(|id| super::owns(id)).collect();
+
+        // the item list is not the account's business; ownership is
+        assert_eq!(offline, microsoft, "the catalog must not depend on the account type");
+        assert!(!offline.is_empty(), "the bundled catalog is never empty");
+        // offline unlocks everything; a Microsoft account owns exactly what the server says
+        assert!(offline_owned.iter().all(|o| *o), "an offline account owns the whole catalog");
+        assert_eq!(microsoft_owned.iter().filter(|o| **o).count(), 1, "a Microsoft account owns only its own items");
+
+        // leave the process as it was for every other test
+        services::set(Arc::new(Stub { offline: false, owned: Vec::new() }));
+    }
 }
 
 /// `CurrencyStore.balance`: -1 = not loaded yet.
@@ -149,7 +220,14 @@ pub fn restore_missing(env: &Env) {
     static LOCK: Mutex<()> = Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bundles = cape_library::list_all_bundles(env);
-    for item_id in services::get().owned() {
+    let services = services::get();
+    // Fork: an offline account owns everything, and the local catalog is the whole of it - there is no wallet to read.
+    let owned: Vec<String> = if services.offline() {
+        all(env).into_iter().map(|item| item.id).collect()
+    } else {
+        services.owned()
+    };
+    for item_id in owned {
         let Some(item) = by_id(env, &item_id) else {
             continue;
         };

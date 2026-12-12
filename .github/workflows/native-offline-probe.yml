@@ -1,0 +1,451 @@
+name: Native launcher offline account (throwaway)
+
+# Dev/test only, throwaway branch - never main. Order matters: the build comes first (it is the compile gate), then
+# every piece of runtime evidence with `if: always()` so one failure cannot hide the rest, and the unit tests last.
+on:
+  push:
+    branches: [ci/native-offline]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Step 5, the part that needs nothing but Python: the release file names for a version.
+  release-names:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Release file names and expected assets (no publish)
+        shell: bash
+        run: |
+          set -x
+          python3 tools/release/release_assets.py names --version 1.6.7 | tee names.json
+          python3 tools/release/release_assets.py expected --version 1.6.7 --mode java | sort | tee expected-java.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-names
+          path: |
+            names.json
+            expected-java.txt
+          retention-days: 7
+
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: CMake (libopus for voice chat)
+        shell: bash
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
+
+      - name: Build the 26.2 mod jar (Gradle)
+        shell: bash
+        run: |
+          ./gradlew :26.2:build -x test --max-workers=2 2>&1 | tail -30
+          mkdir -p gamejars
+          jar=$(ls -t versions/26.2/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          echo "built jar: $jar"
+          cp "$jar" gamejars/26.2.jar
+          python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/26.2.vulkan || echo "no vulkan mixins in this jar"
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          ls -l gamejars
+
+      - name: Build the launcher (the compile gate)
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -40
+
+      - name: Evidence 1 - first start creates the offline account
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          if (-not $exe) { "NO EXE - the build step failed"; exit 0 }
+          "exe: $($exe.FullName) $((Get-Item $exe.FullName).Length) bytes"
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -PassThru
+          foreach ($t in 10,20,30,40,50,60) { Start-Sleep -Seconds 10; $p.Refresh(); if ($p.HasExited) { "after ${t}s EXITED $($p.ExitCode)"; break } ; "after ${t}s alive, title '$($p.MainWindowTitle)'" }
+          Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\first.png")
+          "screenshot: $((Get-Item first.png).Length) bytes"
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          $root = "$env:APPDATA\VeloClient"
+          "== account.json"; Get-Content "$root\config\account.json" -ErrorAction SilentlyContinue
+          "== offline-secret exists: $(Test-Path "$root\config\offline-secret")"
+          "== instance.json"; Get-ChildItem "$root\instances" -Recurse -Filter instance.json | ForEach-Object { Get-Content $_.FullName }
+          "== launcher.log (offline, session, server lines)"; Select-String -Path "$root\logs\launcher.log" -Pattern "Offline|offline|session|Signed in|signed in|Worker|velo-fork" | Select-Object -Last 20 | ForEach-Object { $_.Line }
+
+      - name: Evidence 2 - the game launches with that account
+        if: always()
+        shell: pwsh
+        run: |
+          $root = "$env:APPDATA\VeloClient"
+          $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $inst) { "NO INSTANCE - evidence 1 did not get that far"; exit 0 }
+          $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
+          # the id, not the name: Start-Process joins ArgumentList with spaces and a name like "Velo Client" splits
+          $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
+          "autoLaunch target: $target"
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target" -PassThru
+          foreach ($t in 15,30,45,60,90,120,150,180,210,240) {
+            Start-Sleep -Seconds 15
+            $p.Refresh()
+            $java = Get-Process java -ErrorAction SilentlyContinue
+            "after ${t}s: launcher alive=$(-not $p.HasExited), java processes=$(($java | Measure-Object).Count)"
+          }
+          # bring the game to the front first: last time the runner's console window was in front and the picture
+          # showed the console instead of the game
+          $java = Get-Process java,javaw -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($java) {
+            $ws = New-Object -ComObject WScript.Shell
+            "activated: $($ws.AppActivate($java.Id))"
+            Start-Sleep -Seconds 3
+          }
+          Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\second.png")
+          "screenshot: $((Get-Item second.png).Length) bytes"
+          "== launcher.log tail"; Get-Content "$root\logs\launcher.log" -Tail 40
+          "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
+          "== velo lines in the game log"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Select-String -Path $_.FullName -Pattern "Velo Network|offline claim|Offline account|Setting user|session|wings" | Select-Object -Last 30 | ForEach-Object { $_.Line } }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+      - name: Evidence 3 - the Locker with the offline account
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
+          $dir = "$PWD\tour"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @'
+          # offline account: every cosmetic in the Locker should be yours to wear
+          capes | nav:locker;wait:12000;shot:locker-capes | 2500
+          wings | click:text:Wings;wait:4000;shot:locker-wings | 2500
+          auras | click:text:Auras;wait:4000;shot:locker-auras | 2500
+          pets | click:text:Pets;wait:4000;shot:locker-pets | 2500
+          emotes | click:text:Emotes;wait:4000;shot:locker-emotes | 2500
+          '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $env:VELO_PERF = "$dir\perf.log"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$dir\tour.txt" -PassThru
+          foreach ($t in 30,60,90,120,150,180) {
+            Start-Sleep -Seconds 30
+            $p.Refresh()
+            $shots = (Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | Measure-Object).Count
+            "after ${t}s: alive=$(-not $p.HasExited) shots=$shots"
+            if ($p.HasExited) { break }
+          }
+          if (-not $p.HasExited) {
+            Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+            $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$dir\third.png")
+            Stop-Process -Id $p.Id -Force
+          }
+          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|lag_action|exit" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          "== pictures"; Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
+
+      # This step writes ONE real row into the fork Worker's reports store, because that is what proves the path.
+      # Whoever reads the artifact must delete that row by id (DELETE /v1/reports?id=..., owner key) as part of the
+      # run's closeout, so the store only ever holds real player reports.
+      # Proven end to end twice (ids rmxivsmoz032f8b and rmxix8rmneefbe6, both read back with the owner key and both
+      # deleted afterwards). Kept here, switched off, so it can be turned back on with workflow_dispatch when needed:
+      # every run of it writes a real row into his reports store.
+      - name: Evidence 4 - one bug report through the launcher (manual only)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        shell: pwsh
+        run: |
+          $root = "$env:APPDATA\VeloClient"
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.reportProbe=1" -PassThru
+          foreach ($t in 15,30,45,60) {
+            Start-Sleep -Seconds 15
+            $p.Refresh()
+            $line = Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe (sent|failed)" -ErrorAction SilentlyContinue | Select-Object -Last 1
+            if ($line) { "PROBE after ${t}s: $($line.Line)"; break }
+          }
+          "== report probe lines"; Select-String -Path "$root\logs\launcher.log" -Pattern "Report probe" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+
+      - name: Evidence 5 - the sign-in screen offers Microsoft and offline
+        if: always()
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { "NO EXE"; exit 0 }
+          $dir = "$PWD\signin"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          @'
+          # a fresh install with no account: onboarding, then the sign-in step, then the offline dialog
+          welcome | wait:3000;shot:onboarding-welcome | 1500
+          signin-options | click:text:Get started;wait:2500;shot:signin-options | 2500
+          offline-dialog | click:text:Play offline instead;wait:2500;shot:offline-dialog | 2500
+          '@ | Set-Content -Encoding ASCII "$dir\tour.txt"
+          # a clean profile, so the launcher has no account and shows onboarding
+          $env:APPDATA = "$PWD\fresh-appdata"
+          New-Item -ItemType Directory -Force -Path $env:APPDATA | Out-Null
+          $env:VELO_PERF = "$dir\perf.log"
+          Remove-Item Env:\VELO_OFFLINE_ACCOUNT -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$dir\tour.txt" -PassThru
+          foreach ($t in 30,60,90) {
+            Start-Sleep -Seconds 30
+            $p.Refresh()
+            "after ${t}s: alive=$(-not $p.HasExited)"
+            if ($p.HasExited) { break }
+          }
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          "== tour steps"; Select-String -Path "$dir\perf.log" -Pattern "lag_step|lag_missing|exit" -ErrorAction SilentlyContinue | ForEach-Object { $_.Line }
+          "== pictures"; Get-ChildItem $dir -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length) bytes" }
+          "== account.json in the clean profile (should not exist)"; Get-Content "$env:APPDATA\VeloClient\config\account.json" -ErrorAction SilentlyContinue
+
+      - name: Unit tests (last, so their failure cannot hide evidence)
+        if: always()
+        shell: bash
+        run: |
+          cd launcher-rs
+          # http::tests::network_failures_are_recognised is pre-existing and needs a host that fails to resolve
+          # (velo-net/src/http.rs:333): it fails on a runner whose DNS answers for nowhere.invalid. Not ours, not
+          # touched here, skipped by name so the rest of the suite still runs.
+          cargo test -p velo-net --lib -- --skip network_failures_are_recognised 2>&1 | tail -30
+          # sandbox::tests::the_command_line_comes_apart is pre-existing too (velo-core/src/sandbox.rs:170): it
+          # assumes a POSIX command line and fails on Windows. Skipped by name, the rest of the suite runs.
+          cargo test -p velo-core --lib -- --skip the_command_line_comes_apart 2>&1 | tail -30
+          cargo test -p velo-system --test update_feed 2>&1 | tail -30
+
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Copy-Item first.png,second.png out/ -ErrorAction SilentlyContinue
+          if (Test-Path tour) { Copy-Item tour out\tour -Recurse -Force -ErrorAction SilentlyContinue }
+          if (Test-Path signin) { Copy-Item signin out\signin -Recurse -Force -ErrorAction SilentlyContinue }
+          if (Test-Path "$env:APPDATA\VeloClient") { Copy-Item "$env:APPDATA\VeloClient" out\VeloClient -Recurse -Force -ErrorAction SilentlyContinue }
+          # the game's own log, whole, so the Velo Network lines can be read after the run
+          Get-ChildItem "$env:APPDATA\VeloClient" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 2 | ForEach-Object { Copy-Item $_.FullName "out\game-$($_.Directory.Parent.Name).log" -Force -ErrorAction SilentlyContinue }
+          Copy-Item launcher-rs/Cargo.lock out/Cargo.lock -ErrorAction SilentlyContinue
+          Get-ChildItem out -Recurse | Select-Object FullName, Length | Out-File out/listing.txt
+          Get-Content out/listing.txt | Select-Object -First 40
+
+      # The pictures on their own: small enough to fetch and look at, which the full artifact is not once the game's
+      # libraries and assets are in it.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-offline-shots
+          path: |
+            first.png
+            second.png
+            tour/*.png
+            signin/*.png
+          retention-days: 7
+
+      # the built launcher, so the two-player job does not build it again
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-dist
+          path: launcher-rs/target/native-dist
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-offline-probe
+          path: |
+            out
+            !out/VeloClient/gamedata
+            !out/VeloClient/assets
+            !out/VeloClient/libraries
+          retention-days: 7
+
+  # Milestone 6: two offline accounts on the native launcher, one wearing Phoenix Wings, proved from the other side.
+  # The two accounts are made friends and put in a party through the Worker's own API (the launcher UI has no typing
+  # in the tour), A wears the wings from its Locker, and B's party lobby is the picture.
+  two-player:
+    needs: offline
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-dist
+          path: dist
+
+      - name: Two offline accounts, one in Phoenix Wings
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse dist -Filter velo-launcher.exe | Select-Object -First 1
+          if (-not $exe) { "NO EXE from the build job"; exit 0 }
+          "exe: $($exe.FullName)"
+          $base = "https://velo-fork.shaaanansari786.workers.dev"
+          $dirA = "$PWD\appA"; $dirB = "$PWD\appB"
+          New-Item -ItemType Directory -Force -Path $dirA, $dirB, "$PWD\shots" | Out-Null
+
+          # A fresh profile opens the setup card over everything, so the first click closes it: without that the
+          # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
+          # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
+          @'
+          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;shot:a-wearing-wings;wait:300000 | 2000
+          '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
+          # B: stay on Home, where the party lobby is, and take the picture
+          @'
+          lobby | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;shot:b-party-lobby;wait:90000 | 2000
+          '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
+
+          function OfflineUuid([string]$name) {
+            $md5 = [System.Security.Cryptography.MD5]::Create()
+            $b = $md5.ComputeHash([Text.Encoding]::UTF8.GetBytes("OfflinePlayer:$name"))
+            $b[6] = ($b[6] -band 0x0f) -bor 0x30
+            $b[8] = ($b[8] -band 0x3f) -bor 0x80
+            return (($b | ForEach-Object { $_.ToString("x2") }) -join "")
+          }
+          # The offline claim is trust-on-first-use: the FIRST secret to claim a name keeps it, and any other secret
+          # for that name gets 403 ("already used by another Velo install"). The game writes its own per-install secret
+          # to config/velo-client/offline-identity.key on its first run, so the test has to claim with THAT, not a
+          # random one - a random secret is what locked the game out of its own name in the last run.
+          function SecretFor([string]$dir) {
+            $f = Get-ChildItem $dir -Recurse -Filter offline-identity.key -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($f) { return (Get-Content $f.FullName -Raw).Trim() }
+            return $null
+          }
+          function Claim([string]$name, [string]$dir) {
+            $uuid = OfflineUuid $name
+            $secret = SecretFor $dir
+            if (-not $secret -or $secret.Length -lt 32) { "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
+            $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
+            $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
+            return @{ uuid = $uuid; token = $r.sessionToken }
+          }
+          function Call([string]$path, $body, [string]$token) {
+            $json = if ($body) { $body | ConvertTo-Json -Compress } else { "{}" }
+            try {
+              return Invoke-RestMethod -Method Post -Uri "$base$path" -ContentType "application/json" -Headers @{ Authorization = "Bearer $token" } -Body $json
+            } catch {
+              "  $path failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
+              return $null
+            }
+          }
+
+          # Warm-up start for each profile, with no tour: the first start of a profile opens the setup card and the
+          # "Getting started" popover, and both sit over the Locker and swallow the clicks (that is what the last two
+          # runs showed). One short start each creates the profile and its markers; the tour run then has neither.
+          foreach ($pair in @(@{ dir = $dirA; name = "WingPlayerA" }, @{ dir = $dirB; name = "WingPlayerB" })) {
+            $env:APPDATA = $pair.dir; $env:VELO_OFFLINE_ACCOUNT = $pair.name
+            Remove-Item Env:\VELO_PERF -ErrorAction SilentlyContinue
+            $warm = Start-Process -FilePath $exe.FullName -PassThru
+            Start-Sleep -Seconds 18
+            if (-not $warm.HasExited) { Stop-Process -Id $warm.Id -Force }
+            "warmed up $($pair.name): config=$(Test-Path "$($pair.dir)\VeloClient\config")"
+          }
+
+          # A wears Phoenix Wings through the launcher's own cosmetics file - the file the Locker writes when you
+          # pick a pair (velo-core/src/data/wings.rs equip -> config/accounts/<uuid>/cosmetics-wings.json). The tour
+          # can click but not open the Locker's right-click Wear menu, so this is how the equip is set.
+          $uuidA = OfflineUuid "WingPlayerA"
+          $cfgA = "$dirA\VeloClient\config\accounts\$uuidA"
+          New-Item -ItemType Directory -Force -Path $cfgA | Out-Null
+          '{"wingsId":"phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
+          # equip() also records a "show" timestamp for the slot (locker_files::request_show) - without it the rest of
+          # the launcher sees no equip change at all (the tour log said equip_changed=false for 150 s last run).
+          "{""wings"":$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}" | Set-Content -Encoding ASCII "$cfgA\locker-show.json"
+          "A wears phoenix: $(Get-Content "$cfgA\cosmetics-wings.json" -Raw)"
+          "A show marker: $(Get-Content "$cfgA\locker-show.json" -Raw)"
+
+          # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
+          $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
+          $procA = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourA.txt" -PassThru
+          Start-Sleep -Seconds 6
+          $env:APPDATA = $dirB; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerB"; $env:VELO_PERF = "$dirB\perf.log"
+          $procB = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourB.txt" -PassThru
+          "launchers started: A=$($procA.Id) B=$($procB.Id)"
+          Start-Sleep -Seconds 30
+
+          # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
+          # $a.Refresh() threw. Distinct names from here on.
+          $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
+          if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 0 }
+          "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
+          "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
+          "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
+          "== B accepts";            Call "/v1/social/respond" @{ uuid = $claimA.uuid; accept = $true } $claimB.token
+          # A skin for each account: the party lobby only builds a dressed player (wings and all) when it has one,
+          # and an offline account has no Mojang skin. A flat test skin is enough - it is not a real skin.
+          Add-Type -AssemblyName System.Drawing
+          $bmp = New-Object Drawing.Bitmap 64, 64
+          $g = [Drawing.Graphics]::FromImage($bmp)
+          $g.Clear([Drawing.Color]::FromArgb(255, 70, 130, 200))
+          $bmp.Save("$PWD\skin.png", [Drawing.Imaging.ImageFormat]::Png)
+          foreach ($who in @(@{ name = "WingPlayerA"; token = $claimA.token }, @{ name = "WingPlayerB"; token = $claimB.token })) {
+            try {
+              $r = Invoke-RestMethod -Method Post -Uri "$base/v1/skin/upload" -Headers @{ Authorization = "Bearer $($who.token)" } -ContentType "image/png" -InFile "$PWD\skin.png"
+              "skin for $($who.name): $($r | ConvertTo-Json -Compress)"
+            } catch { "  skin upload for $($who.name) failed: $($_.Exception.Message) $($_.ErrorDetails.Message)" }
+          }
+
+          "== party created by A";   $party = Call "/v1/party/create" $null $claimA.token; $party | ConvertTo-Json -Compress
+          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $claimA.token; $inv | ConvertTo-Json -Compress
+          $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
+          "party id: $partyId"
+          "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
+          Start-Sleep -Seconds 25
+          # One early sample was all we had last time and it answered {"users":[]} - the game had not reached its menu
+          # yet, so the question "does the game publish the look?" was never actually asked. Retry across the window.
+          foreach ($try in 1..8) {
+            "== what A is wearing (from the Worker), try $try"
+            Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token | ConvertTo-Json -Depth 4 -Compress
+            Start-Sleep -Seconds 20
+          }
+
+          foreach ($t in 30,60,90,120,150,180) {
+            Start-Sleep -Seconds 30
+            $procA.Refresh(); $procB.Refresh()
+            "after ${t}s: A alive=$(-not $procA.HasExited) B alive=$(-not $procB.HasExited)"
+            if ($procB.HasExited) { break }
+          }
+          if (-not $procA.HasExited) { Stop-Process -Id $procA.Id -Force }
+          if (-not $procB.HasExited) { Stop-Process -Id $procB.Id -Force }
+          "== pictures"; Get-ChildItem $dirA, $dirB -Recurse -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
+          "== game logs"
+          New-Item -ItemType Directory -Force -Path "$PWD\shots" | Out-Null
+          Get-ChildItem $dirA, $dirB -Recurse -Filter latest.log -ErrorAction SilentlyContinue | ForEach-Object {
+            $tag = if ($_.FullName -like "*appA*") { "a" } else { "b" }
+            Copy-Item $_.FullName "$PWD\shots\game-$tag-latest.log" -Force
+            "game log ${tag}: $($_.FullName) $($_.Length) bytes"
+            Select-String -Path $_.FullName -Pattern "Velo Network|refmap|No refmap|was not found|Setting user" | Select-Object -First 12 | ForEach-Object { "  $($_.Line)" }
+          }
+          "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
+          "== B log"; Get-Content "$dirB\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: two-player-shots
+          path: |
+            appA/**/*.png
+            appB/**/*.png
+            appA/perf.log
+            appB/perf.log
+            shots/*.log
+          retention-days: 7

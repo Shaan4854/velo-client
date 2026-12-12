@@ -227,7 +227,8 @@ pub fn refresh_owned(ui: &mut Ui) {
     widgets::background(
         ui,
         move || {
-            if store.wallet().is_err() {
+            // Fork: an offline account has no wallet to fetch - its cosmetics come from the local catalog.
+            if !store_items::offline() && store.wallet().is_err() {
                 return false;
             }
             store_items::restore_missing(&env);

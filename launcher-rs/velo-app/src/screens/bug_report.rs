@@ -249,7 +249,7 @@ fn first_line(text: &str) -> String {
 }
 
 /// System info, the launcher logs and the game side of the profile that ran last.
-fn attach_logs(env: &velo_core::env::Env, report: &mut Map<String, Value>) {
+pub(crate) fn attach_logs(env: &velo_core::env::Env, report: &mut Map<String, Value>) {
     let mut sys = Map::new();
     sys.insert("Velo Launcher".into(), json!(format!("{}{}", env.app_version, if env.dev { " (dev)" } else { "" })));
     sys.insert("OS".into(), json!(os_line()));

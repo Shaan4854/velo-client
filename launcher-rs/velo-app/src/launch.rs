@@ -20,6 +20,7 @@ pub fn account(session: &MinecraftSession) -> Account {
             access_token: session.access_token().to_string(),
             uuid: session.uuid.clone(),
             username: session.username.clone(),
+            offline: session.is_offline(),
         },
         too_short_for_game: session.too_short_for_game(),
     }

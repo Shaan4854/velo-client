@@ -23,6 +23,10 @@ pub enum Restored {
 /// `attemptSilentSignIn`. Blocking; call `Core::set_account(load_cached().uuid)` first, as the Java does.
 pub fn restore(accounts: &AuthSession) -> Restored {
     let Some(cached) = accounts.load_cached() else { return Restored::None };
+    // An offline account has no tokens to refresh: it is always ready as it is.
+    if cached.is_offline() {
+        return Restored::SignedIn(cached);
+    }
     let mut restored = cached.clone();
     if restored.is_access_token_expired() {
         match refresh(&restored) {
@@ -63,6 +67,9 @@ pub enum ForGame {
 }
 
 pub fn refresh_for_game(session: &MinecraftSession, accounts: &AuthSession) -> ForGame {
+    if session.is_offline() {
+        return ForGame::Refreshed(session.clone());
+    }
     match refresh(session) {
         Ok(fresh) => {
             connectivity::report_success();

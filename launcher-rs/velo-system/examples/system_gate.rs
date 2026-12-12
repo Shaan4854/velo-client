@@ -623,7 +623,7 @@ fn instant_play_steps(gate: &Gate, out: &mut Map<String, Value>) -> anyhow::Resu
     let instant = instant_play::InstantPlay::new(env.clone(), Box::new(|_, _| anyhow::bail!("gate: no real launch")));
     let layout = velo_core::paths::Layout::new(&env.root);
     let account = |name: &str| instant_play::Account {
-        session: velo_core::launch::Session { access_token: format!("token-{name}"), uuid: format!("uuid-{name}"), username: format!("Player{name}") },
+        session: velo_core::launch::Session { access_token: format!("token-{name}"), uuid: format!("uuid-{name}"), username: format!("Player{name}"), offline: false },
         too_short_for_game: false,
     };
     let instance = |id: &str| velo_core::store::load_instances(&layout).into_iter().find(|i| i.id.as_deref() == Some(id)).unwrap();

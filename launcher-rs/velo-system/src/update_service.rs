@@ -22,11 +22,14 @@ use std::time::{Duration, Instant};
 use velo_core::env::EnvRef;
 use velo_core::version;
 
-const RELEASES: &str = "https://api.github.com/repos/velo345/velo-client/releases?per_page=15";
+// FORK: updates come from the fork's own releases, not upstream's.
+const RELEASES: &str = "https://api.github.com/repos/Shaan4854/velo-client/releases?per_page=15";
 /// Velo's own copy of the releases (tools/release/mirror_release.sh), used when GitHub doesn't answer.
-pub const MIRROR: &str = "https://velo-client.com/dl/";
-const GITHUB_DOWNLOADS: &str = "https://github.com/velo345/velo-client/releases/download/";
-const RELEASE_BY_TAG: &str = "https://api.github.com/repos/velo345/velo-client/releases/tags/v";
+// The fork has no website mirror: releases/latest/download/ is a stable URL GitHub always answers with the
+// newest release's assets, so releases.json and the per-version game jars can simply be attached to a release.
+pub const MIRROR: &str = "https://github.com/Shaan4854/velo-client/releases/latest/download/";
+const GITHUB_DOWNLOADS: &str = "https://github.com/Shaan4854/velo-client/releases/download/";
+const RELEASE_BY_TAG: &str = "https://api.github.com/repos/Shaan4854/velo-client/releases/tags/v";
 const TEST_TAG: &str = "updatetest-";
 const ATTEMPTS: u32 = 5;
 
@@ -40,7 +43,29 @@ pub struct Urls {
 
 impl Default for Urls {
     fn default() -> Self {
-        Self { releases: RELEASES.into(), mirror: MIRROR.into(), github_downloads: GITHUB_DOWNLOADS.into(), release_by_tag: RELEASE_BY_TAG.into() }
+        let mut urls = Self { releases: RELEASES.into(), mirror: MIRROR.into(), github_downloads: GITHUB_DOWNLOADS.into(), release_by_tag: RELEASE_BY_TAG.into() };
+        // Dev/test only: point the updater somewhere else (a local server, a scratch release) so the release
+        // pipeline can be proven end to end without publishing anything.
+        for (key, slot) in [
+            ("VELO_RELEASES_URL", 0usize),
+            ("VELO_MIRROR_URL", 1),
+            ("VELO_GITHUB_DOWNLOADS", 2),
+            ("VELO_RELEASE_BY_TAG", 3),
+        ] {
+            if let Ok(value) = std::env::var(key) {
+                let value = value.trim().to_string();
+                if value.is_empty() {
+                    continue;
+                }
+                match slot {
+                    0 => urls.releases = value,
+                    1 => urls.mirror = value,
+                    2 => urls.github_downloads = value,
+                    _ => urls.release_by_tag = value,
+                }
+            }
+        }
+        urls
     }
 }
 

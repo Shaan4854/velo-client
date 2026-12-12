@@ -992,6 +992,8 @@ impl App {
 
     fn set_session(&self, session: Option<MinecraftSession>) {
         velo_core::data::velo_paths::set_account(session.as_ref().map(|s| s.uuid.as_str()));
+        // Fork: the data layer asks this before the social thread below has run, so it is set here and not there.
+        self.net.core.set_offline_account(session.as_ref().is_some_and(|s| s.is_offline()));
         self.state.borrow_mut().session = session.clone();
         let social = self.net.social.clone();
         // the first contact with the server may block
@@ -1001,7 +1003,15 @@ impl App {
     pub fn on_signed_in(self: &Rc<Self>, ui: &mut Ui, session: MinecraftSession) {
         let had = self.session().is_some();
         self.net.accounts.save(&session);
+        // Fork: an offline account owns the local catalog, and the Locker lists cloaks from the library - import
+        // them once, off the UI thread, so they are there the first time the Locker opens. AFTER set_session: that
+        // is what marks the account offline, and the import asks before it reads the catalog.
+        let offline = session.is_offline();
         self.set_session(Some(session));
+        if offline {
+            let env = self.env.clone();
+            std::thread::spawn(move || velo_core::data::store_items::restore_missing(&env));
+        }
         // a friend's code entered during setup: redeemed once the Velo server session is up
         let store = self.net.store.clone();
         widgets::background(
@@ -1049,6 +1059,16 @@ impl App {
     }
 
     fn attempt_silent_sign_in(self: &Rc<Self>, ui: &mut Ui) {
+        // Fork: -Dvelo.offlineAccount=<name> (or VELO_OFFLINE_ACCOUNT) signs in as an offline account. It is created
+        // once, saved into account.json exactly like the Java launcher's, and never talks to Microsoft.
+        if let Some(name) = velo_system::flags::get("velo.offlineAccount").map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+            let session = MinecraftSession::offline(&name);
+            self.net.accounts.save(&session);
+            velo_core::data::velo_paths::set_account(Some(&session.uuid));
+            velo_core::log::info(format!("Offline account ready: {} ({})", session.username, session.uuid));
+            self.on_signed_in(ui, session);
+            return;
+        }
         let Some(cached) = self.net.accounts.load_cached() else { return };
         velo_core::data::velo_paths::set_account(Some(&cached.uuid));
         let accounts = self.net.accounts.clone();
@@ -1492,6 +1512,27 @@ pub fn start(ui: &mut Ui, boot: Boot) {
     }
     crate::perf::start(ui);
     crate::perf::start_lag_tour(ui);
+    // Fork, dev only (-Dvelo.reportProbe=1): sends one real bug report through the same builder and the same
+    // NewsApi.sendReport the "Report a bug" dialog uses, and logs the id the Worker gave back.
+    if velo_system::flags::get("velo.reportProbe").is_some() {
+        let (env, news) = (app.env.clone(), app.net.news.clone());
+        std::thread::spawn(move || {
+            let mut report = serde_json::Map::new();
+            report.insert("kind".into(), serde_json::json!("bug"));
+            report.insert("source".into(), serde_json::json!("launcher"));
+            report.insert("title".into(), serde_json::json!("Instinct probe: launcher report path"));
+            report.insert(
+                "message".into(),
+                serde_json::json!("Automated check that a report sent by the launcher lands in the fork Worker's reports store. No action needed."),
+            );
+            report.insert("area".into(), serde_json::json!("launcher"));
+            crate::screens::bug_report::attach_logs(&env, &mut report);
+            match news.send_report(&serde_json::Value::Object(report)) {
+                Ok(id) => velo_core::log::info(format!("Report probe sent: id={id}")),
+                Err(e) => velo_core::log::info(format!("Report probe failed: {}", e.message)),
+            }
+        });
+    }
     // Dev-only (-Dvelo.tourPopover=<seconds>): opens the profile switcher that long after start, for a screenshot of the dropdown
     if let Some(seconds) = velo_system::flags::get("velo.tourPopover").and_then(|s| s.trim().parse::<f64>().ok()) {
         widgets::later(ui, seconds * 1000.0, |ui| {

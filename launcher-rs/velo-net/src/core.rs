@@ -2,6 +2,7 @@
 //! account's files (`data/VeloPaths`) and the Velo server address and session.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use velo_core::env::EnvRef;
 use velo_core::services;
@@ -67,6 +68,9 @@ pub struct Core {
     pub hooks: Arc<dyn Hooks>,
     /// `LauncherSocial`'s server session; every Velo API sends it.
     token: RwLock<Option<String>>,
+    /// Fork: the account signed in is an offline one (`-Dvelo.offlineAccount`), so there is no Microsoft account and
+    /// no Velo account behind it - the Locker's cosmetics are local.
+    offline_account: AtomicBool,
 }
 
 impl Core {
@@ -75,7 +79,7 @@ impl Core {
         if let Some(version) = java_version(&env.java_home) {
             crate::http::set_java_version(&version);
         }
-        Arc::new(Core { env, props, hooks, token: RwLock::new(None) })
+        Arc::new(Core { env, props, hooks, token: RwLock::new(None), offline_account: AtomicBool::new(false) })
     }
 
     pub fn run_later(&self, job: impl FnOnce() + Send + 'static) {
@@ -84,6 +88,16 @@ impl Core {
 
     pub fn session_token(&self) -> Option<String> {
         self.token.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Fork: called by `LauncherSocial.setSession` with every account change.
+    pub fn set_offline_account(&self, offline: bool) {
+        self.offline_account.store(offline, Ordering::SeqCst);
+    }
+
+    /// Fork: true while an offline account is signed in.
+    pub fn offline_account(&self) -> bool {
+        self.offline_account.load(Ordering::SeqCst)
     }
 
     pub(crate) fn set_session_token(&self, token: Option<String>) {

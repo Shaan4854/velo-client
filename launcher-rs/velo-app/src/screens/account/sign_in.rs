@@ -227,7 +227,16 @@ fn build_browser(app_: &Rc<App>, ui: &mut Ui, why: &str) -> BrowserView {
     ui.set_graphic(sign_in, Some(glyph));
     ui.set_default_button(sign_in, true);
     ui.set_max_width(sign_in, MAX);
-    let ready = ui.vbox(0.0, &[sign_in]);
+    // Fork: the offline account sits next to Microsoft sign-in, clearly labelled as the offline one.
+    let offline = widgets::button(ui, "Play offline instead", &["primary-button", "button-lg"]);
+    let offline_glyph = icons::icon(ui, "user", 15.0, Rgba::WHITE);
+    ui.set_graphic(offline, Some(offline_glyph));
+    ui.set_max_width(offline, MAX);
+    let offline_row = ui.hbox(0.0, &[offline]);
+    ui.set_alignment(offline_row, Pos::Center);
+    let offline_note = widgets::label(ui, "Offline account: no Microsoft account. Velo Network works, Minecraft's online servers do not.", &["signin-status"]);
+    ui.set_wrap_text(offline_note, true);
+    let ready = ui.vbox(10.0, &[sign_in, offline_row, offline_note]);
     ui.set_alignment(ready, Pos::Center);
 
     let spinner = ui.progress_indicator(-1.0);
@@ -258,6 +267,10 @@ fn build_browser(app_: &Rc<App>, ui: &mut Ui, why: &str) -> BrowserView {
     ui.set_shown(waiting, false);
     ui.set_shown(again, false);
     let win = dialog_window(app_, ui, boxed);
+    let app_for_offline = app_.clone();
+    ui.on_action(offline, move |ui, _| {
+        show_offline(&app_for_offline, ui, app_for_offline.shell().win);
+    });
     let view = BrowserView {
         app: app_.clone(),
         win,
@@ -492,6 +505,47 @@ fn build(app_: &Rc<App>, ui: &mut Ui) -> View {
 }
 
 /// The dialog's own undecorated window, centred on the launcher, as high as its card (a Stage sizes to its scene).
+/// Fork: the offline account, next to Microsoft sign-in and never instead of it. A name, no password, no Microsoft
+/// account: the fork's Worker signs it in with a trust-on-first-use claim, Minecraft's own online servers do not
+/// accept it, and the dialog says so. The Java launcher offers the same thing in its account switcher.
+pub fn show_offline(app_: &Rc<App>, ui: &mut Ui, owner: WindowId) -> WindowId {
+    let heading = widgets::label(ui, "Play offline", &["signin-heading"]);
+    ui.set_wrap_text(heading, true);
+    let sub = widgets::label(
+        ui,
+        "No Microsoft account, no password. Your name is not verified: Velo Network signs you in with it, Minecraft's own online servers will not. Singleplayer and LAN work as usual.",
+        &["signin-sub"],
+    );
+    ui.set_wrap_text(sub, true);
+    let name = ui.text_field("Player");
+    ui.set_prompt_text(name, "The name you play under");
+    ui.set_max_width(name, MAX);
+    let status = widgets::label(ui, "", &["signin-status"]);
+    ui.set_wrap_text(status, true);
+    let play = widgets::button(ui, "Play offline", &["primary-button", "button-lg"]);
+    ui.set_max_width(play, MAX);
+    let cancel = widgets::button(ui, "Cancel", &["ghost-button"]);
+    let boxed = ui.vbox(14.0, &[heading, sub, name, status, play, cancel]);
+    let win = dialog_window(app_, ui, boxed);
+    let _ = owner;
+    ui.on_action(cancel, move |ui, _| ui.close_window(win));
+    let app2 = app_.clone();
+    ui.on_action(play, move |ui, _| {
+        let typed = ui.get_text(name).trim().to_string();
+        let valid = !typed.is_empty() && typed.len() <= 16 && typed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            ui.set_text(status, "1 to 16 letters, numbers or underscores.");
+            return;
+        }
+        let session = velo_net::auth::session::MinecraftSession::offline(&typed);
+        app2.net.accounts.save(&session);
+        velo_core::log::info(format!("Offline account chosen at sign-in: {} ({})", session.username, session.uuid));
+        ui.close_window(win);
+        app2.on_signed_in(ui, session);
+    });
+    win
+}
+
 fn dialog_window(app_: &Rc<App>, ui: &mut Ui, boxed: NodeId) -> WindowId {
     ui.set_alignment(boxed, Pos::TopCenter);
     ui.set_padding(boxed, 28.0);

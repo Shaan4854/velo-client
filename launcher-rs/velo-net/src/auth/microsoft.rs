@@ -175,6 +175,7 @@ impl MicrosoftAuth {
             microsoft_refresh_token: ms_refresh_token,
             uuid,
             username,
+            r#type: None,
         })
     }
 
