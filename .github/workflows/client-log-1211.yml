@@ -14,7 +14,7 @@ permissions:
 jobs:
   launch:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
 
@@ -23,8 +23,23 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: CMake (libopus for voice chat)
+        shell: bash
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
+
       - name: Build the 1.21.11 jar
         run: ./gradlew :1.21.11:build -x test --console=plain
+
+      - name: Build the native launcher
+        shell: bash
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-client-log --java-home "$JAVA_HOME" 2>&1 | tail -40
 
       - name: Launcher + a 1.21.11 profile carrying that jar
         shell: pwsh
@@ -32,14 +47,12 @@ jobs:
           $ErrorActionPreference = "Continue"
           $root = "$PWD\app"
           New-Item -ItemType Directory -Force -Path $root | Out-Null
-          # Our own launcher, not the upstream 1.6.3 build. The 1.6.3 build has no -Dvelo.autoLaunch, and its home
-          # screen had no "Play" node for the tour to click: the last run logged "lag_missing click:text:Play" and
-          # the game never started. This is the launcher from our v1.6.7-2 release.
-          $zip = "$PWD\launcher.zip"
-          Invoke-WebRequest -Uri "https://github.com/Shaan4854/velo-client/releases/download/v1.6.7-2/velo-client-launcher-1.6.7.2-app-windows-x64.zip" -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath "$PWD\launcher" -Force
-          $exe = Get-ChildItem "$PWD\launcher" -Recurse -Filter velo-launcher.exe | Select-Object -First 1
-          if (-not $exe) { Write-Host "NO velo-launcher.exe in the release zip"; exit 1 }
+          # Our own launcher, built here. The upstream 1.6.3 build has no -Dvelo.autoLaunch, and its home screen had
+          # no "Play" node for the tour to click (the perf log said "lag_missing click:text:Play"). The release's
+          # -app- zip is the Java launcher (jars + velo-launcher-app.json, no .exe), so it cannot serve either; the
+          # native launcher is built the same way the probe job builds it.
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) { Write-Host "NO native launcher - package-native.sh did not produce one"; exit 1 }
           Write-Host "launcher: $($exe.FullName) $($exe.Length) bytes"
           $env:APPDATA = $root
           $env:VELO_OFFLINE_ACCOUNT = "LogProbe"
