@@ -198,6 +198,8 @@ thread_local! {
     static BUILT: RefCell<std::collections::HashMap<String, NodeId>> = RefCell::default();
     /// Members who already waved hello: coming back to Home doesn't make the whole party wave again.
     static GREETED: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    /// Members whose tile already waited for a late cosmetics answer: one extra wait per member, never a chain.
+    static RETRIED: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }
 
 static SKINS: std::sync::LazyLock<velo_net::sandbox::RemoteSkins> = std::sync::LazyLock::new(Default::default);
@@ -274,7 +276,36 @@ fn fill_model(ui: &mut Ui, model: NodeId, member: &Member) {
             }
             let Some(skin) = skin else { return show_viewer(ui, model, &member, None) };
             let worn = |key: &str| look.as_ref().and_then(|l| l.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+            let retry_member = member.clone();
             build_other(ui, skin, worn("capeId"), worn("wingsId"), worn("auraId"), move |ui, viewer| show_viewer(ui, model, &member, viewer));
+            // A member's launcher publishes their look a moment after they equip, so an empty answer here is not
+            // "wears nothing": a tile built on it stood wingless until the screen was rebuilt (the two-player frame
+            // of 2026-12-12: the first seven /v1/cosmetics/of polls came back with no user, the eighth had phoenix).
+            // Ask again for a while and rebuild the body once the answer arrives - the body is already drawn, so
+            // this only costs the tile a second build, and only when the first answer was empty.
+            if look.is_none() && RETRIED.with(|r| r.borrow_mut().insert(retry_member.uuid.clone())) {
+                let cosmetics = app().net.cosmetics.clone();
+                let uuid = retry_member.uuid.clone();
+                widgets::background(
+                    ui,
+                    move || {
+                        for _ in 0..10 {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            if cosmetics.of(&uuid).is_some() {
+                                return true;
+                            }
+                        }
+                        false
+                    },
+                    move |ui, arrived| {
+                        if !arrived || !ui.exists(model) {
+                            return;
+                        }
+                        BUILT.with(|b| b.borrow_mut().remove(&retry_member.uuid));
+                        fill_model(ui, model, &retry_member);
+                    },
+                );
+            }
         },
     );
 }
