@@ -32,11 +32,15 @@ jobs:
           $ErrorActionPreference = "Continue"
           $root = "$PWD\app"
           New-Item -ItemType Directory -Force -Path $root | Out-Null
+          # Our own launcher, not the upstream 1.6.3 build. The 1.6.3 build has no -Dvelo.autoLaunch, and its home
+          # screen had no "Play" node for the tour to click: the last run logged "lag_missing click:text:Play" and
+          # the game never started. This is the launcher from our v1.6.7-2 release.
           $zip = "$PWD\launcher.zip"
-          Invoke-WebRequest -Uri "https://github.com/velo345/velo-client/releases/download/v1.6.3/velo-client-launcher-1.6.3-native-windows-x64.zip" -OutFile $zip
+          Invoke-WebRequest -Uri "https://github.com/Shaan4854/velo-client/releases/download/v1.6.7-2/velo-client-launcher-1.6.7.2-app-windows-x64.zip" -OutFile $zip
           Expand-Archive -Path $zip -DestinationPath "$PWD\launcher" -Force
           $exe = Get-ChildItem "$PWD\launcher" -Recurse -Filter velo-launcher.exe | Select-Object -First 1
-          "launcher: $($exe.FullName)"
+          if (-not $exe) { Write-Host "NO velo-launcher.exe in the release zip"; exit 1 }
+          Write-Host "launcher: $($exe.FullName) $($exe.Length) bytes"
           $env:APPDATA = $root
           $env:VELO_OFFLINE_ACCOUNT = "LogProbe"
 
@@ -44,46 +48,50 @@ jobs:
           $first = Start-Process -FilePath $exe.FullName -PassThru
           Start-Sleep -Seconds 20
           if (-not $first.HasExited) { Stop-Process -Id $first.Id -Force }
-          "root: $root"
-          Get-ChildItem "$root\VeloClient" -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { "  $($_.Name)" }
+          Write-Host "root: $root"
+          Get-ChildItem "$root\VeloClient" -ErrorAction SilentlyContinue | Select-Object -First 12 | ForEach-Object { Write-Host "  $($_.Name)" }
 
           # point the profile at 1.21.11 and give it the jar we just built
           $inst = Get-ChildItem "$root\VeloClient\instances" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $inst) { Write-Host "NO INSTANCE DIRECTORY - dumping tree"; Get-ChildItem $root -Recurse -Depth 3 | Select-Object -First 60 | ForEach-Object { Write-Host "  $($_.FullName)" }; exit 1 }
-          "instance: $($inst.FullName)"
+          Write-Host "instance: $($inst.FullName)"
           $meta = Join-Path $inst.FullName "instance.json"
-          if (Test-Path $meta) { "was: $(Get-Content $meta -Raw)" }
+          if (Test-Path $meta) { Write-Host "was: $(Get-Content $meta -Raw)" }
           $obj = if (Test-Path $meta) { Get-Content $meta -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
           $obj | Add-Member -NotePropertyName mc_version -NotePropertyValue "1.21.11" -Force
           $obj | Add-Member -NotePropertyName name -NotePropertyValue "LogProbe" -Force
           if (-not $obj.id) { $obj | Add-Member -NotePropertyName id -NotePropertyValue $inst.Name -Force }
           $obj | ConvertTo-Json -Depth 6 | Set-Content -Encoding ASCII $meta
-          "now: $(Get-Content $meta -Raw)"
+          Write-Host "now: $(Get-Content $meta -Raw)"
 
           $mods = Join-Path $inst.FullName "mods"
           New-Item -ItemType Directory -Force -Path $mods | Out-Null
           Get-ChildItem $mods -Filter "velo-client*.jar" -ErrorAction SilentlyContinue | Remove-Item -Force
           $jar = Get-ChildItem "$PWD\versions\1.21.11\build\libs" -Filter "*1.21.11.jar" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $jar) { $jar = Get-ChildItem $PWD -Recurse -Filter "*1.21.11.jar" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like "*libs*" } | Select-Object -First 1 }
-          "jar: $($jar.FullName) $($jar.Length) bytes"
+          if (-not $jar) { Write-Host "NO 1.21.11 JAR - the build step did not produce one"; exit 1 }
+          Write-Host "jar: $($jar.FullName) $($jar.Length) bytes"
           Copy-Item $jar.FullName $mods -Force
 
-          # launch, let it reach the menu, then read the log
-          # "Start playing" is the setup card's button and only exists on a profile that still has the card; after the
-          # warm-up the home screen's button is "Play". Wait for the window to settle first, then try both shapes.
-          @'
-          log | wait:15000;click:text:Play;wait:3000;click:text:Continue;wait:3000;shot:client-log-shot;wait:150000 | 2000
-          '@ | Set-Content -Encoding ASCII "$PWD\tour.txt"
+          # -Dvelo.autoLaunch=<id> is the launcher's own launch path: it installs the version if it is missing and
+          # starts it. Clicking a button is the part that never worked, so it is gone.
           $env:VELO_PERF = "$PWD\perf.log"
-          $game = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tour.txt" -PassThru
-          Start-Sleep -Seconds 180
+          $game = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$($inst.Name)" -PassThru
+          $log = $null
+          foreach ($t in 1..40) {
+            Start-Sleep -Seconds 15
+            $log = Get-ChildItem "$root" -Recurse -Filter latest.log -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($log) { Write-Host "latest.log after $($t*15)s: $($log.FullName) $($log.Length) bytes"; break }
+            $game.Refresh()
+            if ($game.HasExited -and -not $log) { Write-Host "the launcher exited after $($t*15)s with no latest.log"; break }
+          }
           $game.Refresh()
-          "game alive: $(-not $game.HasExited)"
+          Write-Host "launcher alive: $(-not $game.HasExited)"
+          Start-Sleep -Seconds 60
           if (-not $game.HasExited) { Stop-Process -Id $game.Id -Force }
-          "== perf log"; Get-Content "$PWD\perf.log" -Tail 30 -ErrorAction SilentlyContinue
-          "== launcher log"; Get-Content "$root\VeloClient\logs\launcher.log" -Tail 40 -ErrorAction SilentlyContinue
-          "== instance tree"; Get-ChildItem $inst.FullName -ErrorAction SilentlyContinue | ForEach-Object { "  $($_.Name)" }
-          "== game dir"; Get-ChildItem (Join-Path $inst.FullName "gamedata") -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { "  $($_.Name)" }
+          Write-Host "== perf log"; Get-Content "$PWD\perf.log" -Tail 20 -ErrorAction SilentlyContinue
+          Write-Host "== launcher log"; Get-Content "$root\VeloClient\logs\launcher.log" -Tail 40 -ErrorAction SilentlyContinue
+          Write-Host "== game dir"; Get-ChildItem (Join-Path $inst.FullName "gamedata") -ErrorAction SilentlyContinue | Select-Object -First 10 | ForEach-Object { Write-Host "  $($_.Name)" }
 
       - name: Read the game log
         if: always()
