@@ -1,0 +1,146 @@
+name: 1.21.11 client log on Linux (throwaway)
+
+# The runtime half of the mixin fix, on a runner that can actually draw: Xvfb + Mesa llvmpipe, the launcher's own
+# 1.21.11 instance, launched with velo.autoLaunch. It proves four things from the game's own latest.log:
+#   - the game reaches a screen (atlas or sound engine line), so the mixins that apply to screens were exercised
+#   - "No refmap loaded" appears nowhere
+#   - no "@Mixin target ... was not found" for a Velo mixin (the placeholder stubs name the real client class)
+#   - no "Critical injection failure" anywhere (report rmx7d2y6keaca04, MenuInputFieldMixin)
+# A log that stops before a screen is a FAIL, never a pass.
+on:
+  push:
+    branches: [ci/1211-log-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build the 1.21.11 mod jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -20
+          mkdir -p gamejars
+          jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          echo "built jar: $jar"
+          cp "$jar" gamejars/1.21.11.jar
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          ls -l gamejars
+
+      - name: Linux build deps
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev libasound2-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libssl-dev pkg-config dpkg-dev cmake
+
+      - name: Build the launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-log-probe --java-home "$JAVA_HOME" 2>&1 | tail -30
+
+      - name: Xvfb, Mesa llvmpipe, ImageMagick
+        shell: bash
+        run: |
+          sudo apt-get install -y xvfb mesa-utils imagemagick x11-apps
+
+      - name: Launch the 1.21.11 client and read its log
+        shell: bash
+        run: |
+          set -uo pipefail
+          exe=$(find launcher-rs/target/native-dist -type f -name velo-launcher | head -1)
+          if [ -z "$exe" ]; then echo "STAGE 0 FAIL - no launcher binary"; exit 1; fi
+          echo "launcher: $exe"
+          work=$PWD/logprobe
+          mkdir -p "$work"
+          home="$work/home"
+          mkdir -p "$home"
+
+          Xvfb :91 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 3
+          echo "== GL on the runner"
+          DISPLAY=:91 LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B 2>&1 | grep -iE 'OpenGL version|OpenGL renderer|core profile' || echo "glxinfo could not open a context"
+
+          echo "== first start (creates the profile)"
+          HOME="$home" DISPLAY=:91 LIBGL_ALWAYS_SOFTWARE=1 VELO_OFFLINE_ACCOUNT=LogProbe timeout 30s "$exe" >"$work/first.out" 2>&1 || true
+          inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+          if [ -z "$inst" ]; then echo "STAGE 0 FAIL - no profile created"; tail -20 "$work/first.out"; exit 1; fi
+          python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1])/"instance.json";d=json.loads(p.read_text());d["mcVersion"]="1.21.11";p.write_text(json.dumps(d,indent=2));print("instance",d.get("id"),"-> mcVersion",d["mcVersion"])' "$inst"
+          id=$(basename "$inst")
+          echo "STAGE 0 PASS - profile $id switched to 1.21.11"
+
+          echo "== launch into the game"
+          HOME="$home" DISPLAY=:91 LIBGL_ALWAYS_SOFTWARE=1 VELO_OFFLINE_ACCOUNT=LogProbe VELO_AUTO_LAUNCH="$id" \
+            nohup "$exe" >"$work/launcher.out" 2>&1 &
+          lp=$!
+          echo "launcher pid $lp"
+
+          # The atlas line is the screen marker that does not depend on an audio device: the runner has none, so
+          # "OpenAL initialized" may never appear here. Either one counts.
+          screen=0
+          for i in $(seq 1 60); do
+            if [ -f "$inst/logs/latest.log" ] && grep -qE 'Created: [0-9]+x[0-9]+|OpenAL initialized|Sound engine started' "$inst/logs/latest.log" 2>/dev/null; then screen=1; break; fi
+            sleep 5
+          done
+          sleep 10
+          log="$inst/logs/latest.log"
+          if [ ! -f "$log" ]; then
+            echo "STAGE 1 FAIL - no latest.log at all"; tail -30 "$work/launcher.out"; tail -20 "$home/.velo-client/logs/launcher.log" 2>/dev/null; exit 1
+          fi
+          echo "log: $log $(( $(stat -c%s "$log") )) bytes"
+          echo "== the log's own version line and screen markers"
+          grep -nE 'Loading Minecraft|Backend library|Created: [0-9]+x[0-9]+|OpenAL|Sound engine started|Reloading ResourceManager' "$log" | head -20
+          if [ "$screen" -ne 1 ]; then
+            echo "STAGE 1 FAIL - the log never reached a screen"; tail -40 "$log"; mkdir -p "$work/logs"; cp "$log" "$work/logs/latest.log"; exit 1
+          fi
+          echo "STAGE 1 PASS - the game reached a screen"
+
+          echo "== refmap evidence"
+          echo "No refmap loaded: $(grep -c 'No refmap loaded' "$log" || true)"
+          echo "was not found:    $(grep -c 'was not found' "$log" || true)"
+          echo "Critical injection failure: $(grep -c 'Critical injection failure' "$log" || true)"
+          echo "-- every refmap/target line in the log:"
+          grep -nE 'refmap|was not found|Critical injection|InjectionError|InvalidInjection' "$log" | head -30 || echo "(none)"
+          echo "-- MenuInputFieldMixin lines:"
+          grep -n 'MenuInputFieldMixin' "$log" | head -10 || echo "(none)"
+
+          bad=0
+          grep -q 'No refmap loaded' "$log" && bad=1
+          grep -q 'was not found' "$log" && bad=1
+          grep -q 'Critical injection failure' "$log" && bad=1
+          mkdir -p "$work/logs"
+          cp "$log" "$work/logs/latest.log" 2>/dev/null || true
+          cp "$work/launcher.out" "$work/logs/launcher.out" 2>/dev/null || true
+          cp "$home/.velo-client/logs/launcher.log" "$work/logs/launcher.log" 2>/dev/null || true
+          DISPLAY=:91 import -window root "$work/screen.png" 2>/dev/null || true
+          if [ "$bad" -eq 1 ]; then echo "STAGE 2 FAIL - the log carries refmap or target warnings"; exit 1; fi
+          echo "STAGE 2 PASS - no refmap warning, no unresolved Velo target, no critical injection failure"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: client-log-1211-linux
+          path: |
+            logprobe/logs/*
+            logprobe/screen.png
+          if-no-files-found: warn
