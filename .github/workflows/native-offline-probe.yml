@@ -351,6 +351,12 @@ jobs:
             $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
             return @{ uuid = $uuid; token = $r.sessionToken }
           }
+          # One line per stage, pass or fail, with the evidence that decided it. A stage that cannot run is a FAIL,
+          # never a skip: three runs went green having tested nothing before this existed.
+          function Stage([int]$n, [string]$what, [bool]$ok, [string]$evidence) {
+            if ($ok) { Write-Host "STAGE $n PASS - $what - $evidence" }
+            else { Write-Host "STAGE $n FAIL - $what - $evidence"; exit 1 }
+          }
           function Call([string]$path, $body, [string]$token) {
             $json = if ($body) { $body | ConvertTo-Json -Compress } else { "{}" }
             try {
@@ -398,7 +404,11 @@ jobs:
           # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
           # $a.Refresh() threw. Distinct names from here on.
           $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
-          if (-not $claimA -or -not $claimB) { Write-Host "NO CLAIM - the offline claim precondition failed, so the party steps cannot run"; exit 1 }
+          $keyA = Get-ChildItem $dirA -Recurse -Filter offline-identity.key -ErrorAction SilentlyContinue | Select-Object -First 1
+          $keyB = Get-ChildItem $dirB -Recurse -Filter offline-identity.key -ErrorAction SilentlyContinue | Select-Object -First 1
+          $lenA = if ($keyA) { (Get-Content $keyA.FullName -Raw).Trim().Length } else { 0 }
+          $lenB = if ($keyB) { (Get-Content $keyB.FullName -Raw).Trim().Length } else { 0 }
+          Stage 0 "profile + offline-identity.key + claim" (($lenA -eq 64) -and ($lenB -eq 64) -and $claimA.uuid -and $claimB.uuid) "keyA=$lenA chars keyB=$lenB chars A uuid=$($claimA.uuid) B uuid=$($claimB.uuid)"
           "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
           "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
@@ -421,6 +431,7 @@ jobs:
           "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $claimA.token; $inv | ConvertTo-Json -Compress
           $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
           "party id: $partyId"
+          Stage 1 "friend, accept, party created" ([bool]$partyId) "party id $partyId"
           "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
           Start-Sleep -Seconds 25
           # One early sample was all we had last time and it answered {"users":[]} - the game had not reached its menu
@@ -433,6 +444,8 @@ jobs:
             if ($lastLook -match "phoenix") { $sawWings = $true }
             Start-Sleep -Seconds 20
           }
+
+          Stage 2 "the Worker reports A's wings" $sawWings "last /v1/cosmetics/of answer: $lastLook"
 
           foreach ($t in 30,60,90,120,150,180) {
             Start-Sleep -Seconds 30
@@ -463,8 +476,9 @@ jobs:
             elseif ((Get-Item $f).Length -lt 50000) { $fail += "picture is $((Get-Item $f).Length) bytes, too small to be a real frame (black?): $f" }
           }
           if (-not $sawWings) { $fail += "the Worker never reported a wingsId for A; last answer was: $lastLook" }
-          if ($fail.Count -gt 0) { $fail | ForEach-Object { Write-Host "FAIL: $_" }; exit 1 }
-          "evidence complete: both frames exist, and the Worker reported A wearing phoenix wings"
+          Stage 3 "both frames exist and are real frames" ($fail.Count -eq 0) $(if ($fail.Count -eq 0) { "a-wearing-wings.png and b-party-lobby.png, both over 50 KB" } else { $fail -join "; " })
+          # Stage 3b is the picture itself and needs a person to look at it. The job prints the path that decides it.
+          "STAGE 3b NEEDS EYES - read $dirB\b-party-lobby.png and say whether A's player is wearing wings"
 
       - uses: actions/upload-artifact@v4
         if: always()
