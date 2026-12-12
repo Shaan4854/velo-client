@@ -163,7 +163,7 @@ public abstract class TurboStagedPoolMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.Minecraft")
+@Mixin(net.minecraft.client.Minecraft.class)
 public abstract class TurboStagedPoolMixin {
 	// 26.2 only for now (VeloMixinPlugin skips it elsewhere).
 }
