@@ -38,8 +38,10 @@ jobs:
             printf '%s: ' "$f"
             unzip -p "$jar" "$f" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("refmap","<none>"))'
           done
+          refmap=$(unzip -Z1 "$jar" | grep -i refmap | head -1)
+          echo "refmap file in the jar: $refmap"
           echo "--- refmap entries for the mixin that crashed:"
-          unzip -p "$jar" velo-client-refmap.json | python3 -c '
+          unzip -p "$jar" "$refmap" | python3 -c '
           import json,sys
           d=json.load(sys.stdin)["mappings"]
           hits={k:v for k,v in d.items() if "MenuInputFieldMixin" in k}
@@ -47,7 +49,7 @@ jobs:
           assert hits, "refmap has no entry for MenuInputFieldMixin"
           '
           echo "--- named -> intermediary target for the field sprite call:"
-          unzip -p "$jar" velo-client-refmap.json | python3 -c '
+          unzip -p "$jar" "$refmap" | python3 -c '
           import json,sys
           d=json.load(sys.stdin)["mappings"]
           for k,v in d.items():
