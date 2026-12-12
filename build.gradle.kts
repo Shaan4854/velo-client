@@ -51,9 +51,15 @@ loom {
 	// (player crash report rmx7d2y6keaca04, Velo 1.6.6 on 1.21.11, 2026-12-03).
 	// The @Mixin class values are class literals and were always remapped; only the
 	// strings need this.
-	mixin {
-		useLegacyMixinAp.set(true)
-		defaultRefmapName.set("velo-client-refmap.json")
+	// Yarn-mapped nodes only: on 26.1+ (Mojang mappings) Loom's legacy mixin AP asks for a
+	// 'mappingsFinal' configuration that the Mojmap path does not create, and configuration of
+	// :26.1 fails with "Configuration with name 'mappingsFinal' not found". Those nodes also do
+	// not need it the same way, since there the dev names are the runtime names.
+	if (sc.current.parsed < "26.1") {
+		mixin {
+			useLegacyMixinAp.set(true)
+			defaultRefmapName.set("velo-client-refmap.json")
+		}
 	}
 
 	mods {
