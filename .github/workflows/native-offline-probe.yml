@@ -332,8 +332,8 @@ jobs:
           function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
             $secret = SecretFor $dir
-            if (-not $secret -or $secret.Length -lt 32) { "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
-            "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
+            if (-not $secret -or $secret.Length -lt 32) { Write-Host "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            Write-Host "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
             return @{ uuid = $uuid; token = $r.sessionToken }
