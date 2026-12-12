@@ -306,7 +306,7 @@ jobs:
           # Locker clicks land on the overlay and nothing gets worn (that is what the last run's picture showed).
           # A: open the Locker, wear Phoenix Wings, then stay up long enough for B to look
           @'
-          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;shot:a-wearing-wings;wait:150000 | 2000
+          equip | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;nav:locker;wait:6000;click:text:Wings;wait:4000;shot:a-wearing-wings;wait:300000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
@@ -356,7 +356,11 @@ jobs:
           $cfgA = "$dirA\VeloClient\config\accounts\$uuidA"
           New-Item -ItemType Directory -Force -Path $cfgA | Out-Null
           '{"wingsId":"phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
+          # equip() also records a "show" timestamp for the slot (locker_files::request_show) - without it the rest of
+          # the launcher sees no equip change at all (the tour log said equip_changed=false for 150 s last run).
+          "{""wings"":$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}" | Set-Content -Encoding ASCII "$cfgA\locker-show.json"
           "A wears phoenix: $(Get-Content "$cfgA\cosmetics-wings.json" -Raw)"
+          "A show marker: $(Get-Content "$cfgA\locker-show.json" -Raw)"
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
           $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
@@ -394,7 +398,13 @@ jobs:
           "party id: $partyId"
           "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
           Start-Sleep -Seconds 25
-          "== what A is wearing (from the Worker)"; Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token | ConvertTo-Json -Depth 4 -Compress
+          # One early sample was all we had last time and it answered {"users":[]} - the game had not reached its menu
+          # yet, so the question "does the game publish the look?" was never actually asked. Retry across the window.
+          foreach ($try in 1..8) {
+            "== what A is wearing (from the Worker), try $try"
+            Call "/v1/cosmetics/of" @{ uuids = @($claimA.uuid); includeOnline = $true } $claimA.token | ConvertTo-Json -Depth 4 -Compress
+            Start-Sleep -Seconds 20
+          }
 
           foreach ($t in 30,60,90,120,150,180) {
             Start-Sleep -Seconds 30
@@ -405,6 +415,14 @@ jobs:
           if (-not $procA.HasExited) { Stop-Process -Id $procA.Id -Force }
           if (-not $procB.HasExited) { Stop-Process -Id $procB.Id -Force }
           "== pictures"; Get-ChildItem $dirA, $dirB -Recurse -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName) $($_.Length) bytes" }
+          "== game logs"
+          New-Item -ItemType Directory -Force -Path "$PWD\shots" | Out-Null
+          Get-ChildItem $dirA, $dirB -Recurse -Filter latest.log -ErrorAction SilentlyContinue | ForEach-Object {
+            $tag = if ($_.FullName -like "*appA*") { "a" } else { "b" }
+            Copy-Item $_.FullName "$PWD\shots\game-$tag-latest.log" -Force
+            "game log $tag: $($_.FullName) $($_.Length) bytes"
+            Select-String -Path $_.FullName -Pattern "Velo Network|refmap|No refmap|was not found|Setting user" | Select-Object -First 12 | ForEach-Object { "  $($_.Line)" }
+          }
           "== A log"; Get-Content "$dirA\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
           "== B log"; Get-Content "$dirB\VeloClient\logs\launcher.log" -Tail 25 -ErrorAction SilentlyContinue
 
@@ -417,4 +435,5 @@ jobs:
             appB/**/*.png
             appA/perf.log
             appB/perf.log
+            shots/*.log
           retention-days: 7
