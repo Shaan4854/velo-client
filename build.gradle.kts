@@ -55,7 +55,11 @@ loom {
 	// 'mappingsFinal' configuration that the Mojmap path does not create, and configuration of
 	// :26.1 fails with "Configuration with name 'mappingsFinal' not found". Those nodes also do
 	// not need it the same way, since there the dev names are the runtime names.
-	if (sc.current.parsed < "26.1") {
+	// 1.21.11 only for now. The AP resolves every target at compile time, and the older Yarn nodes fail that check on
+	// mixins whose targets are optional dependencies or do not exist in that version (sodium's SimpleFrustum,
+	// RenderSectionManager and SodiumWorldRenderer on 1.21.1/1.21.4, GuiRenderState$Layer on 1.21.1). Those builds
+	// keep the behaviour they shipped with; 1.21.11 is the version with the reported crash and the one proven here.
+	if (sc.current.parsed >= "1.21.11" && sc.current.parsed < "26.1") {
 		mixin {
 			useLegacyMixinAp.set(true)
 			defaultRefmapName.set("velo-client-refmap.json")
