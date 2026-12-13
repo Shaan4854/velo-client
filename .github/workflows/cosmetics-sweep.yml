@@ -203,10 +203,16 @@ jobs:
           done
           [ -n "$capeid" ] || echo "no .velocape in the library after 30 s - the cape row will be recorded as unproven"
           echo "cape library id: ${capeid:-none}"
-          # B looks at A: yaw from the delta (Minecraft yaw 0 = +Z, clockwise), pitch 0 at eye level
-          ayaw=$(python3 -c 'import math;print(round(math.degrees(math.atan2(-(0.5-0.5),(0.5-(-3.5))))%360,1))')
-          echo "B yaw to face A: $ayaw degrees, distance 4.0 blocks (A at 0.5,4,0.5; B at 0.5,4,-3.5)"
-          echo "rotate IngameB $ayaw 0" > cmd; sleep 2
+          # B's facing is whatever the server gave it; put A four blocks along it so the frame cannot miss.
+          echo "data get entity IngameB Rotation" > cmd; sleep 2
+          brow=$(grep -a 'IngameB has the following entity data' server/server.log | tail -1)
+          echo "B rotation line: $brow"
+          ayaw=$(printf '%s' "$brow" | grep -o '\-\?[0-9]\+\.[0-9]\+f' | head -1 | tr -d 'f')
+          ayaw=${ayaw:-0}
+          set -- $(python3 -c "import math;y=float('$ayaw');print(round(0.5+4*(-math.sin(math.radians(y))),2), round(-3.5+4*math.cos(math.radians(y))),2))")
+          ax=$1; az=$2
+          echo "B yaw $ayaw -> A placed at ($ax, 4, $az), 4.0 blocks along B's facing"
+          echo "tp IngameA $ax 4 $az 0 0" > cmd; sleep 3
           shoot() { # window file
             DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true
             echo "  $2 from DISPLAY :99 window $1"
@@ -226,13 +232,10 @@ jobs:
             if [ "$t" = "killfx" ]; then
               # A kill effect only fires on the killer's own client when it kills something: put a chicken
               # at A's feet and attack it for a few seconds with the left button held.
-              echo "give IngameA minecraft:netherite_sword" > cmd; sleep 1
-              echo "summon minecraft:slime 0.5 4 0.6 {Size:1,Health:1f,NoAI:1b,Silent:1b}" > cmd; sleep 2
-              DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
-              DISPLAY=:99 xdotool mousedown 1 2>/dev/null || true
-              sleep 6
-              DISPLAY=:99 xdotool mouseup 1 2>/dev/null || true
-              echo "kill attempt done; server says:"; grep -a 'Chicken' server/server.log | tail -2
+              echo "summon minecraft:slime 0.5 4 0.6 {Size:1,Health:4f,NoAI:1b,Silent:1b}" > cmd; sleep 2
+              # credit the kill to A without needing a click: /damage ... by <attacker> counts as A's kill
+              echo "damage @e[type=minecraft:slime,limit=1,sort=nearest] 40 minecraft:player_attack by IngameA" > cmd; sleep 3
+              echo "kill attempt done; server says:"; grep -a -i 'slime' server/server.log | tail -3 || true
             fi
             echo "== $t:$id  (config written $(date -u +%H:%M:%SZ))"
             drew=""
@@ -252,6 +255,38 @@ jobs:
             fi
           done
           echo "== results"; cat "$results"
+          # ---- cape and pet are read when the client starts (library and module init), not on a file change:
+          # give them one restart pass each with the config already on disk.
+          for pair in cape pet; do
+            before=$(wc -l < "$logA" 2>/dev/null || echo 0)
+            if [ "$pair" = "cape" ]; then setitem cape "${capeid:-abyss}"; else setitem pet bee; fi
+            echo "== restart pass for $pair"
+            kill -TERM -- "-$pidA" 2>/dev/null || true; sleep 4; kill -KILL -- "-$pidA" 2>/dev/null || true; sleep 2
+            joined=$(grep -c 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || true)
+            pidA=$(launch IngameA "$work/appA" :99 "$instA")
+            for i in $(seq 1 40); do
+              now=$(grep -c 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || true)
+              [ "${now:-0}" -gt "${joined:-0}" ] && break
+              sleep 5
+            done
+            echo "tp IngameA $ax 4 $az 0 0" > cmd; sleep 1
+            echo "gamemode survival IngameA" > cmd; sleep 6
+            widA=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
+            DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
+            DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+            DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 3
+            drew=""
+            for i in $(seq 1 10); do
+              sleep 2
+              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $pair \|read: pet " | head -1)
+              [ -n "$drew" ] && break
+            done
+            shoot "$widA" "a-${pair}-restart"
+            shootB "$widB" "b-${pair}-restart"
+            if [ -n "$drew" ]; then echo "$pair restart DREW ${drew##*] }" >> "$results"
+            else echo "$pair restart SKIP no line" >> "$results"; fi
+          done
+
           echo "== B position at the end"
           echo "data get entity IngameB Pos" > cmd; sleep 1
           echo "data get entity IngameB Rotation" > cmd; sleep 1
