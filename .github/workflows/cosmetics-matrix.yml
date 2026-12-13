@@ -61,7 +61,12 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl1-mesa0 imagemagick x11-apps xdotool python3-pil
+          # libegl1-mesa0 disappeared from the runner image between runs (run 49069044997 failed on "Unable to
+          # locate package libegl1-mesa0"), so try the full list and fall back to what the capture actually needs.
+          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl1-mesa0 imagemagick x11-apps xdotool python3-pil \
+            || sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 imagemagick x11-apps xdotool python3-pil \
+            || sudo apt-get install -y -qq xvfb imagemagick x11-apps xdotool python3-pil
+          echo "installed: $(command -v xdotool) $(command -v import) $(command -v Xvfb)"
 
       - name: Cosmetics matrix
         shell: bash
