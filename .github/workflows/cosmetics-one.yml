@@ -101,10 +101,18 @@ jobs:
 
           cfgA="$home/.velo-client/config/accounts/$uuidA"
           mkdir -p "$cfgA"
-          # the client stores the id without the catalog's wings_ prefix
-          printf '%s' '{"wingsId":"phoenix"}' > "$cfgA/cosmetics-wings.json"
-          printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/locker-show.json"
-          echo "wrote phoenix: $(cat "$cfgA/cosmetics-wings.json")"
+          # The game reads the per-account file when it was told which account it is (-Dvelo.account, which the
+          # Java launcher passes) and the global one when it was not (the native launcher passes nothing), so
+          # write both and the equipped id is read whichever path this build resolves.
+          # The client stores the id without the catalog's wings_ prefix.
+          write_wings() { # id
+            printf '%s' "{\"wingsId\":\"$1\"}" > "$cfgA/cosmetics-wings.json"
+            printf '%s' "{\"wingsId\":\"$1\"}" > "$home/.velo-client/config/cosmetics-wings.json"
+            printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/locker-show.json"
+            printf '{"wings":%s}' "$(date +%s%3N)" > "$home/.velo-client/config/locker-show.json"
+          }
+          write_wings phoenix
+          echo "wrote phoenix (per-account and global): $(cat "$cfgA/cosmetics-wings.json") / $(cat "$home/.velo-client/config/cosmetics-wings.json")"
 
           mkdir -p "$work/server" && cd "$work/server"
           serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
@@ -162,8 +170,9 @@ jobs:
 
           echo "== swapping the config to amethyst atomically (the game watches this file)"
           printf '%s' '{"wingsId":"amethyst"}' > "$cfgA/.wings.tmp" && mv "$cfgA/.wings.tmp" "$cfgA/cosmetics-wings.json"
+          printf '%s' '{"wingsId":"amethyst"}' > "$home/.velo-client/config/.wings.tmp" && mv "$home/.velo-client/config/.wings.tmp" "$home/.velo-client/config/cosmetics-wings.json"
           printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/.locker.tmp" && mv "$cfgA/.locker.tmp" "$cfgA/locker-show.json"
-          echo "config now: $(cat "$cfgA/cosmetics-wings.json")"
+          echo "config now: $(cat "$cfgA/cosmetics-wings.json") / $(cat "$home/.velo-client/config/cosmetics-wings.json")"
           sleep 10
           shoot a-amethyst-hotswap
 
@@ -191,7 +200,7 @@ jobs:
 
           echo "== client logs found"
           find "$home" -name '*.log' 2>/dev/null | head -10
-          for f in $(find "$home" -name 'latest.log' 2>/dev/null | head -3); do
+          for f in $(find "$home" -name '*.log*' 2>/dev/null | head -12); do
             echo "---- $f"
             grep -a 'Velo store call:\|Velo cosmetics:\|Velo wings skip:' "$f" 2>/dev/null | tail -80
             cp "$f" "$work/logs/$(echo "$f" | tr '/' '_')" 2>/dev/null || true
