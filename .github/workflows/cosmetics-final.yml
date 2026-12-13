@@ -116,17 +116,10 @@ jobs:
           capeid=$(printf '%s' "$caperesp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("capeId",""))')
           echo "custom cape id: $capeid"
 
-          # ---- a cloak must exist as a .velocape in the local library for equipped() to resolve it, so write one
-          # the way the importer does (meta.json + frames.gif, custom=true) and equip it by that library id
-          for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
-            mkdir -p "$root/capes" "$root/config/accounts/$uuidA"
-            python3 ci/mkbundle.py "$root/capes/sweepcloak.velocape" sweepcloak
-            printf '{"equippedCapeId":"sweepcloak"}' > "$root/config/cosmetics-cape.json"
-            printf '{"equippedCapeId":"sweepcloak"}' > "$root/config/accounts/$uuidA/cosmetics-cape.json"
-          done
-          echo "library bundles: $(ls "$work/appA/.velo-client/capes/" | head -3)"
-          echo "cape config: $(cat "$work/appA/.velo-client/config/cosmetics-cape.json")"
-          echo "server-side custom cape (uploaded, not locally bundled): $capeid"
+          # ---- the cloak is imported and equipped from inside the game by the sweep hook, so the .velocape is
+          # written by the client's own importer and the Cosmetic Cloaks module is switched on by the client
+          # (writing cosmetics-cape.json alone leaves the module off, and renderCape() then draws nothing).
+          echo "server-side custom cape (uploaded; the in-game library cloak is a separate local import): $capeid"
 
           mkdir -p "$work/server" && cd "$work/server"
           serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
@@ -150,7 +143,7 @@ jobs:
           launch() {
             local id; id=$(basename "$4")
             HOME="$2" DISPLAY="$3" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$1" \
-              JAVA_TOOL_OPTIONS="-Dvelo.sweep=1 -Dvelo.sweep.emote=air_guitar" \
+              JAVA_TOOL_OPTIONS="-Dvelo.sweep=1 -Dvelo.sweep.cape=1 -Dvelo.sweep.emote=air_guitar" \
               VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
               setsid nohup "$exe" >"$work/$1.launcher.out" 2>&1 &
             echo $!
@@ -194,15 +187,18 @@ jobs:
 
           results="$work/results.txt"; : > "$results"
 
-          echo "== library cloak + custom skin, A's own view (back, then front)"
-          sleep 6
+          echo "== library cloak, A's own view: the client imports and equips it (dev harness), then back and front"
+          for i in $(seq 1 40); do grep -aq 'Velo sweep cape: imported' "$logA" && break; sleep 2; done
+          grep -a 'Velo sweep cape' "$logA" | tail -2 || true
+          sleep 2
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
           shoot "$widA" "a-cape-back"
           DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
           shoot "$widA" "a-cape-front"
-          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 1
           grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2 || true
-          grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2
-          bpass custom-cape
+          if grep -aq 'Velo cosmetic drew: cape' "$logA"; then echo "cape library DREW" >> "$results"; else echo "cape library NODRAW" >> "$results"; fi
+          bpass library-cape
 
           echo "== wait for the wallet, then the library cloak preview"
           for i in $(seq 1 20); do grep -aq 'store/wallet -> 200' "$logA" && break; sleep 3; done
