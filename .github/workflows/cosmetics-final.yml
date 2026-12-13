@@ -174,20 +174,21 @@ jobs:
           # A player client keeps its own rotation, so a server-side yaw change does not stick and the caret
           # vector follows the console's rotation, not B's. So walk A around B in eight steps instead, at B's own
           # height via execute at, and let the frame that shows A in the middle be the one that gets used.
-          # B's client keeps its own rotation, so instead of moving A around B's unknown facing, an invisible
-          # armor stand is spawned at A and B is teleported facing it; the stand is removed before the shot.
           # B's client keeps its own rotation, so an invisible marker armor stand is spawned at A's chest and B is
-          # teleported facing it; the stand is removed before the shot. 2.6 blocks keeps the whole body in frame.
+          # teleported facing it; the stand is removed before the shot. Noon is forced and read back per shot, and
+          # A's position is read back after the teleport so a missing A can be told apart from a missed camera.
           bpass() { # tag
             local tag=$1 i
-            echo "gamerule doDaylightCycle false" > cmd; sleep 1
-            echo "time set noon" > cmd; sleep 1
             for i in $(seq 0 7); do
-              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-2.6*math.sin(d),2), round(2.6*math.cos(d),2))")
+              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-2.4*math.sin(d),2), round(2.4*math.cos(d),2))")
+              echo "time set noon" > cmd; sleep 1
+              echo "time query daytime" > cmd; sleep 1
               echo "execute at IngameB run tp IngameA ~$1 ~ ~$2" > cmd
               sleep 1
               echo "data get entity IngameA Pos" > cmd
               sleep 1
+              echo "  $tag step $i: A asked to ($1, ~, $2) from B, at $((i*45)) degrees"
+              tail -4 "$work/server/server.log" | grep -a -E 'daytime|entity data' || true
               echo "execute at IngameA run summon armor_stand ~ ~1 ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
               sleep 1
               echo "execute at IngameB run tp IngameB ~ ~ ~ facing entity @e[tag=aim,limit=1,sort=nearest] eyes" > cmd
@@ -195,7 +196,6 @@ jobs:
               echo "kill @e[tag=aim]" > cmd
               sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag step $i: A 2.6 blocks out at $((i*45)) degrees, B turned to face a stand at A's chest, stand removed"
             done
           }
 
