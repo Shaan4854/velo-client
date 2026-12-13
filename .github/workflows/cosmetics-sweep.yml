@@ -125,6 +125,8 @@ jobs:
                        printf '{"slots":{"head":"%s"}}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wear.json" ;;
                 pet)   printf '{"pet":"%s"}' "$id" > "$root/config/accounts/$uuidA/pets.json"
                        printf '{"pet":"%s"}' "$id" > "$root/config/pets.json" ;;
+                killfx) printf '{"effectId":"%s"}' "$id" > "$root/config/cosmetics-killfx.json"
+                        printf '{"effectId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-killfx.json" ;;
               esac
             done
             printf '{"wings":%s}' "$(date +%s%3N)" > "$work/appA/.velo-client/config/locker-show.json" 2>/dev/null || true
@@ -185,11 +187,21 @@ jobs:
           }
 
           # type:id pairs; every id here is from the live catalog
-          items="cape:abyss wear:antlers aura:aurora pet:bee wings:amethyst"
+          items="cape:abyss wear:antlers aura:aurora pet:bee wings:amethyst killfx:blackhole"
           for pair in $items; do
             t=${pair%%:*}; id=${pair#*:}
             before=$(wc -l < "$logA" 2>/dev/null || echo 0)
             setitem "$t" "$id"
+            if [ "$t" = "killfx" ]; then
+              # A kill effect only fires on the killer's own client when it kills something: put a chicken
+              # at A's feet and attack it for a few seconds with the left button held.
+              echo "summon minecraft:chicken 0.5 4 0.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" > cmd; sleep 2
+              DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
+              DISPLAY=:99 xdotool mousedown 1 2>/dev/null || true
+              sleep 6
+              DISPLAY=:99 xdotool mouseup 1 2>/dev/null || true
+              echo "kill attempt done; server says:"; grep -a 'Chicken' server/server.log | tail -2
+            fi
             echo "== $t:$id  (config written $(date -u +%H:%M:%SZ))"
             drew=""
             for i in $(seq 1 12); do
