@@ -118,8 +118,7 @@ jobs:
               case "$t" in
                 wings) printf '{"wingsId":"%s"}' "$id" > "$root/config/cosmetics-wings.json"
                        printf '{"wingsId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wings.json" ;;
-                cape)  # a Store cloak must exist as a .velocape in the local library first; the client imports the ones
-                       # this account owns at startup (StoreRestore), so use the library id it created, not the Store id
+                cape)  # LIBRARY is keyed by the id inside the bundle's meta.json; the file name is sanitize(name)-uuid8
                        printf '{"equippedCapeId":"%s"}' "$id" > "$root/config/cosmetics-cape.json"
                        printf '{"equippedCapeId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-cape.json" ;;
                 aura)  printf '{"auraId":"%s"}' "$id" > "$root/config/cosmetics-aura.json"
@@ -127,7 +126,8 @@ jobs:
                 wear)  printf '{"slots":{"head":"%s"}}' "$id" > "$root/config/cosmetics-wear.json"
                        printf '{"slots":{"head":"%s"}}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wear.json" ;;
                 pet)   printf '{"pet":"%s"}' "$id" > "$root/config/accounts/$uuidA/pets.json"
-                       printf '{"pet":"%s"}' "$id" > "$root/config/pets.json" ;;
+                       printf '{"pet":"%s"}' "$id" > "$root/config/pets.json"
+                       touch "$root/config/accounts/$uuidA/pets.json" "$root/config/pets.json" ;;
                 killfx) printf '{"effectId":"%s"}' "$id" > "$root/config/cosmetics-killfx.json"
                         printf '{"effectId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-killfx.json" ;;
               esac
@@ -194,8 +194,10 @@ jobs:
           for i in $(seq 1 15); do
             for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
               if [ -z "$capeid" ] && ls "$root"/capes/*.velocape >/dev/null 2>&1; then
-                capeid=$(ls "$root"/capes/*.velocape | head -1 | xargs -n1 basename | sed 's/\.velocape$//')
-                echo "library cloak found under $root: $capeid ($(ls "$root"/capes/*.velocape | wc -l) bundles)"
+                bundle=$(ls "$root"/capes/*.velocape | head -1)
+                # the id LIBRARY is keyed by lives inside the bundle, not in its file name
+                capeid=$(unzip -p "$bundle" meta.json 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin).get("id",""))' 2>/dev/null)
+                echo "library cloak: $bundle -> meta id '${capeid}' ($(ls "$root"/capes/*.velocape | wc -l) bundles)"
               fi
             done
             [ -n "$capeid" ] && break
@@ -206,7 +208,7 @@ jobs:
           # B's own facing is not something the server will tell us reliably here (data get came back empty twice),
           # so the B pass does not depend on it: A stays at (0.5, 4, 0.5) and B is moved to four positions four
           # blocks away, one per compass side. Whichever way B faces, one of the four frames has A in view.
-          echo "B pass: A at (0.5,4,0.5), B tried at north/south/east/west four blocks away"
+          echo "B pass: A at (0.5,4,0.5), B panned by mouse in 45 degree steps"
           shoot() { # window file
             DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true
             echo "  $2 from DISPLAY :99 window $1"
@@ -215,15 +217,16 @@ jobs:
             DISPLAY=:98 import -window "$1" "$work/$2.png" 2>/dev/null || true
             echo "  $2 from DISPLAY :98 window $1"
           }
-          bpass() { # tag : four frames, one per side
-            local tag=$1 dir spec
-            for spec in "n 0.5 4 -3.5" "s 0.5 4 4.5" "e 4.5 4 0.5" "w -3.5 4 0.5"; do
-              set -- $spec
-              dir=$1
-              echo "tp IngameB $2 $3 $4 0 0" > cmd; sleep 3
-              shootB "$widB" "b-${tag}-${dir}"
+          bpass() { # tag : pan B's camera a full turn in 45 degree steps and keep every frame
+            local tag=$1 i
+            DISPLAY=:98 xdotool windowactivate --sync "$widB" 2>/dev/null || true
+            sleep 1
+            for i in 0 1 2 3 4 5 6 7; do
+              DISPLAY=:98 xdotool mousemove_relative --sync 320 0 2>/dev/null || true
+              sleep 1
+              shootB "$widB" "b-${tag}-p$i"
             done
-            echo "B pass for $tag: four frames, B at $spec" >> "$work/bpass.txt"
+            echo "B pass for $tag: 8 frames, B panned 8x45 degrees from its own facing" >> "$work/bpass.txt"
           }
 
           # type:id pairs; every id here is from the live catalog
@@ -236,10 +239,14 @@ jobs:
             if [ "$t" = "killfx" ]; then
               # A kill effect only fires on the killer's own client when it kills something: put a chicken
               # at A's feet and attack it for a few seconds with the left button held.
-              echo "summon minecraft:slime 0.5 4 0.6 {Size:1,Health:4f,NoAI:1b,Silent:1b}" > cmd; sleep 2
-              # credit the kill to A without needing a click: /damage ... by <attacker> counts as A's kill
-              echo "damage @e[type=minecraft:slime,limit=1,sort=nearest] 40 minecraft:player_attack by IngameA" > cmd; sleep 3
-              echo "kill attempt done; server says:"; grep -a -i 'slime' server/server.log | tail -3 || true
+              # "Only My Kills" counts only a hit the client itself recorded (AttackEntityCallback), so A must really
+              # swing: the slime is put on A's own position so any swing connects, and the left button is held.
+              echo "summon minecraft:slime 0.5 4 0.5 {Size:1,Health:1f,NoAI:1b,Silent:1b}" > cmd; sleep 2
+              DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
+              DISPLAY=:99 xdotool mousedown 1 2>/dev/null || true
+              sleep 8
+              DISPLAY=:99 xdotool mouseup 1 2>/dev/null || true
+              echo "swung for 8 s; server says:"; grep -a -i 'slime' server/server.log | tail -3 || true
             fi
             echo "== $t:$id  (config written $(date -u +%H:%M:%SZ))"
             drew=""
