@@ -105,11 +105,18 @@ jobs:
           # Java launcher passes) and the global one when it was not (the native launcher passes nothing), so
           # write both and the equipped id is read whichever path this build resolves.
           # The client stores the id without the catalog's wings_ prefix.
+          # Java resolves user.home from the passwd entry, not $HOME, so the game may well read
+          # <real home>/.velo-client while the Rust launcher writes $HOME/.velo-client. Write both.
+          realhome=$(getent passwd "$(id -u)" | cut -d: -f6)
+          echo "HOME=$home  java user.home=$realhome"
           write_wings() { # id
+            for root in "$home/.velo-client" "$realhome/.velo-client"; do
+              mkdir -p "$root/config" "$root/config/accounts/$uuidA"
+              printf '%s' "{\"wingsId\":\"$1\"}" > "$root/config/cosmetics-wings.json"
+              printf '%s' "{\"wingsId\":\"$1\"}" > "$root/config/accounts/$uuidA/cosmetics-wings.json"
+              printf '{"wings":%s}' "$(date +%s%3N)" > "$root/config/locker-show.json"
+            done
             printf '%s' "{\"wingsId\":\"$1\"}" > "$cfgA/cosmetics-wings.json"
-            printf '%s' "{\"wingsId\":\"$1\"}" > "$home/.velo-client/config/cosmetics-wings.json"
-            printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/locker-show.json"
-            printf '{"wings":%s}' "$(date +%s%3N)" > "$home/.velo-client/config/locker-show.json"
           }
           write_wings phoenix
           echo "wrote phoenix (per-account and global): $(cat "$cfgA/cosmetics-wings.json") / $(cat "$home/.velo-client/config/cosmetics-wings.json")"
@@ -198,11 +205,16 @@ jobs:
             if [ -f "$home/.velo-client/cache/cosmetics/files/$h" ]; then echo "amethyst art $h: PRESENT"; else echo "amethyst art $h: missing"; fi
           done
 
+          echo "== where the game actually wrote"
+          for root in "$home/.velo-client" "$realhome/.velo-client"; do
+            echo "-- $root"
+            ls "$root/config" 2>/dev/null | head -5
+            ls "$root/cache/cosmetics" 2>/dev/null | head -3
+          done
           echo "== client logs found"
-          find "$home" -name '*.log' 2>/dev/null | head -10
-          for f in $(find "$home" -name '*.log*' 2>/dev/null | head -12); do
+          for f in $(find "$home" "$realhome" -name 'latest.log' 2>/dev/null | head -4); do
             echo "---- $f"
-            grep -a 'Velo store call:\|Velo cosmetics:\|Velo wings skip:' "$f" 2>/dev/null | tail -80
+            grep -a 'Velo store call:\|Velo cosmetics:\|Velo wings skip:' "$f" 2>/dev/null | tail -60 || true
             cp "$f" "$work/logs/$(echo "$f" | tr '/' '_')" 2>/dev/null || true
           done
           echo "== end"
