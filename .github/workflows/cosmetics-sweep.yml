@@ -4,8 +4,6 @@ name: Cosmetics sweep (throwaway)
 # A frame only counts when the client logged "Velo cosmetic drew: <type> <id>" (or "DREW <id>" for wings)
 # for that id first; otherwise the item is recorded as a skip with whatever the log did say.
 on:
-  push:
-    branches: [ci/cosmetics-diag]
   workflow_dispatch:
 
 permissions:
