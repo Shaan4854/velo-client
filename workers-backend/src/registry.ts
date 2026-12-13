@@ -20,7 +20,7 @@ const CUSTOM_PREFIX = "custom:";
 const REDACTED = "cape_redacted";
 
 /** Every fork player's displayed coin balance (owner request 2026-12-13). Display only: nothing is purchasable. */
-const FORK_COIN_BALANCE = 51_345;
+export const FORK_COIN_BALANCE = 51_345;
 
 type Kind = "game" | "launcher";
 
@@ -142,6 +142,7 @@ export class RegistryDO {
       if (!hadOwners) this.sql.exec(`INSERT OR IGNORE INTO cape_owners (uuid, hash) SELECT uuid, hash FROM capes`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS skins (uuid TEXT PRIMARY KEY, hash TEXT NOT NULL, slim INTEGER NOT NULL, bytes BLOB NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS last_looks (uuid TEXT PRIMARY KEY, data TEXT NOT NULL)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS catalog_cache (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ids TEXT NOT NULL)`);
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const s = JSON.parse(row.data as string) as Session;
@@ -149,7 +150,11 @@ export class RegistryDO {
       }
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
       for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
-      for (const row of this.sql.exec(`SELECT hash, uuid FROM capes`)) this.capeOf.set(row.uuid as string, row.hash as string);
+      for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
+      for (const row of this.sql.exec(`SELECT at, ids FROM catalog_cache WHERE id = 1`)) {
+        const ids = JSON.parse(row.ids as string) as string[];
+        if (ids.length) this.catalogCache = { at: Number(row.at), ids };
+      }
     });
   }
 
@@ -308,6 +313,8 @@ export class RegistryDO {
 
   /** Ten minutes of catalog, so a wallet call does not fetch the catalog for every player. */
   private catalogCache: { at: number; ids: string[] } | null = null;
+  private catalogRefresh: Promise<string[]> | null = null;
+  private catalogFailedAt = 0;
 
   /**
    * Every cosmetic id this server carries, in the form the client checks ownership with: the catalog's own id,
@@ -317,22 +324,37 @@ export class RegistryDO {
   private async everyCosmetic(): Promise<string[]> {
     const now = Date.now();
     if (this.catalogCache && now - this.catalogCache.at < 600_000) return this.catalogCache.ids;
+    if (this.catalogFailedAt && now - this.catalogFailedAt < 30_000) return this.catalogCache?.ids ?? [];
+    if (this.catalogRefresh) return this.catalogRefresh;
     const base = (this.env.UPSTREAM_BASE ?? "").replace(/\/$/, "");
     if (!base) return this.catalogCache?.ids ?? [];
-    try {
-      const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
-      if (res.ok) {
-        const data = (await res.json()) as { items?: { id?: unknown; type?: unknown }[] };
-        const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
-        const ids = (data.items ?? [])
-          .filter((i) => typeof i.id === "string" && typeof i.type === "string" && types.has(i.type as string))
-          .map((i) => i.id as string);
-        if (ids.length) this.catalogCache = { at: now, ids };
+    this.catalogRefresh = (async () => {
+      try {
+        const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
+        if (res.ok) {
+          const data = (await res.json()) as { items?: { id?: unknown; type?: unknown }[] };
+          const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
+          const ids = (data.items ?? [])
+            .filter((i) => typeof i.id === "string" && typeof i.type === "string" && types.has(i.type as string))
+            .map((i) => i.id as string);
+          if (ids.length) {
+            const at = Date.now();
+            this.catalogCache = { at, ids };
+            this.catalogFailedAt = 0;
+            this.sql.exec(`INSERT OR REPLACE INTO catalog_cache (id, at, ids) VALUES (1, ?, ?)`, at, JSON.stringify(ids));
+            return ids;
+          }
+        }
+        this.catalogFailedAt = Date.now();
+      } catch {
+        // keep whatever we had; an empty list would silently take everyone's cosmetics away again
+        this.catalogFailedAt = Date.now();
+      } finally {
+        this.catalogRefresh = null;
       }
-    } catch {
-      // keep whatever we had; an empty list would silently take everyone's cosmetics away again
-    }
-    return this.catalogCache?.ids ?? [];
+      return this.catalogCache?.ids ?? [];
+    })();
+    return this.catalogRefresh;
   }
 
   // ---------------------------------------------------------------- social

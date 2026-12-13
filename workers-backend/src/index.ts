@@ -1,5 +1,6 @@
 // Velo fork backend: stateless router in front of one Durable Object (RegistryDO).
 // Free-plan note: every client request = 1 Worker request + 1 DO request, so keep it lean.
+import { FORK_COIN_BALANCE } from "./registry";
 export { RegistryDO } from "./registry";
 
 export interface Env {
@@ -53,6 +54,24 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+// Minimal /v1/rewards stub (no DO hop): StoreClient.refresh() fetches this unwrapped after the wallet.
+const REWARDS_STUB = JSON.stringify({
+  onlineMinutes: 0,
+  loginClaimed: false,
+  loginClaimable: false,
+  loginCoins: 0,
+  streak: 0,
+  quests: [],
+  adsWatched: 0,
+  adsPerDay: 0,
+  adCoins: 0,
+  adsEnabled: false,
+  resetsInSeconds: 86_400,
+  weeklyBonus: 0,
+  weeklyBonusToday: false,
+  balance: FORK_COIN_BALANCE,
+});
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -75,6 +94,12 @@ export default {
         headers: { "content-type": "application/json", ...CORS },
       });
     }
+    if (url.pathname === "/v1/rewards" && request.method === "GET") {
+      return new Response(REWARDS_STUB, {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "no-store", ...CORS },
+      });
+    }
     if (!OWN.test(url.pathname)) return passthrough(request, url, env);
     const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(request);
@@ -92,7 +117,7 @@ export default {
 // and we never forward the header upstream (the upstream request below is anonymous), so the token is simply ignored
 // for them. assets/file/ matters because a signed-in client sends its session even for art we do not host: without it
 // here those hashes answer 404 instead of falling through to upstream, which still has the 70 files the seed lacks.
-const PUBLIC_WITH_AUTH = /^\/v1\/(cosmetics\/(catalog|item|file\/)|assets\/file\/)/;
+const PUBLIC_WITH_AUTH = /^\/v1\/(cosmetics\/(catalog|item|file\/)|assets\/file\/|store\/catalog$)/;
 
 async function passthrough(request: Request, url: URL, env: Env): Promise<Response> {
   const notHere = () => new Response(JSON.stringify({ error: "Not available on this server" }), { status: 404, headers: { "content-type": "application/json", ...CORS } });
