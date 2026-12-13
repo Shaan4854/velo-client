@@ -149,6 +149,8 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 				petStamp = java.nio.file.Files.getLastModifiedTime(file).toMillis();
 				var json = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).getAsJsonObject();
 				String id = json.has("pet") && !json.get("pet").isJsonNull() ? json.get("pet").getAsString() : "";
+				// Diagnostic sweep only: the id the client itself resolved from pets.json.
+				net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic read: pet {} -> {}", id, PETS.containsKey(id) ? id : "(unknown)");
 				return PETS.containsKey(id) ? id : "";   // a pet that's no longer bundled (the old drone) just goes away
 			}
 		} catch (Exception ignored) {

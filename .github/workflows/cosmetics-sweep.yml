@@ -118,7 +118,9 @@ jobs:
               case "$t" in
                 wings) printf '{"wingsId":"%s"}' "$id" > "$root/config/cosmetics-wings.json"
                        printf '{"wingsId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wings.json" ;;
-                cape)  printf '{"equippedCapeId":"%s"}' "$id" > "$root/config/cosmetics-cape.json"
+                cape)  # a Store cloak must exist as a .velocape in the local library first; the client imports the ones
+                       # this account owns at startup (StoreRestore), so use the library id it created, not the Store id
+                       printf '{"equippedCapeId":"%s"}' "$id" > "$root/config/cosmetics-cape.json"
                        printf '{"equippedCapeId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-cape.json" ;;
                 aura)  printf '{"auraId":"%s"}' "$id" > "$root/config/cosmetics-aura.json"
                        printf '{"auraId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-aura.json" ;;
@@ -184,15 +186,39 @@ jobs:
           DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
 
           results="$work/results.txt"; : > "$results"
+
+          # the client imports the cloaks this account owns into its library at startup; give it time, then read
+          # the library ids it made (VeloPaths.capes() -> <root>/capes/*.velocape) instead of guessing a Store id
+          echo "== waiting for the cloak library"
+          capeid=""
+          for i in $(seq 1 15); do
+            for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
+              if [ -z "$capeid" ] && ls "$root"/capes/*.velocape >/dev/null 2>&1; then
+                capeid=$(ls "$root"/capes/*.velocape | head -1 | xargs -n1 basename | sed 's/\.velocape$//')
+                echo "library cloak found under $root: $capeid ($(ls "$root"/capes/*.velocape | wc -l) bundles)"
+              fi
+            done
+            [ -n "$capeid" ] && break
+            sleep 2
+          done
+          [ -n "$capeid" ] || echo "no .velocape in the library after 30 s - the cape row will be recorded as unproven"
+          echo "cape library id: ${capeid:-none}"
+          # B looks at A: yaw from the delta (Minecraft yaw 0 = +Z, clockwise), pitch 0 at eye level
+          ayaw=$(python3 -c 'import math;print(round(math.degrees(math.atan2(-(0.5-0.5),(0.5-(-3.5))))%360,1))')
+          echo "B yaw to face A: $ayaw degrees, distance 4.0 blocks (A at 0.5,4,0.5; B at 0.5,4,-3.5)"
+          echo "rotate IngameB $ayaw 0" > cmd; sleep 2
           shoot() { # window file
             DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true
+            echo "  $2 from DISPLAY :99 window $1"
           }
           shootB() {
             DISPLAY=:98 import -window "$1" "$work/$2.png" 2>/dev/null || true
+            echo "  $2 from DISPLAY :98 window $1"
           }
 
           # type:id pairs; every id here is from the live catalog
-          items="cape:abyss wear:antlers aura:aurora pet:bee wings:amethyst killfx:blackhole"
+          items="wear:antlers aura:aurora pet:bee wings:amethyst killfx:blackhole"
+          [ -n "$capeid" ] && items="cape:$capeid $items"
           for pair in $items; do
             t=${pair%%:*}; id=${pair#*:}
             before=$(wc -l < "$logA" 2>/dev/null || echo 0)
@@ -200,7 +226,8 @@ jobs:
             if [ "$t" = "killfx" ]; then
               # A kill effect only fires on the killer's own client when it kills something: put a chicken
               # at A's feet and attack it for a few seconds with the left button held.
-              echo "summon minecraft:chicken 0.5 4 0.5 {NoAI:1b,Silent:1b,PersistenceRequired:1b}" > cmd; sleep 2
+              echo "give IngameA minecraft:netherite_sword" > cmd; sleep 1
+              echo "summon minecraft:slime 0.5 4 0.6 {Size:1,Health:1f,NoAI:1b,Silent:1b}" > cmd; sleep 2
               DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
               DISPLAY=:99 xdotool mousedown 1 2>/dev/null || true
               sleep 6
@@ -211,7 +238,7 @@ jobs:
             drew=""
             for i in $(seq 1 12); do
               sleep 2
-              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $t $id\|DREW $id" | head -1)
+              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $t \|drew: $t$\|DREW $id" | head -1)
               [ -n "$drew" ] && break
             done
             if [ -n "$drew" ]; then

@@ -42,6 +42,9 @@ public final class KillFxRenderer {
 
 	/** Starts an effect with the victim's feet at (x, y, z). */
 	public static synchronized void spawn(KillFxEffects.Kind kind, AuraEffects.Settings settings, double x, double y, double z) {
+		// Diagnostic sweep only: a kill effect that actually played, named. Fires once per kill, so no throttle.
+		net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic drew: killfx {} ({})",
+				net.veloclient.velo.client.cosmetics.killfx.KillFxManager.equippedId(), kind);
 		double[] cam = net.veloclient.velo.client.pvp.PvpCompat.cameraPos();
 		KillFxEffects.Burst burst = new KillFxEffects.Burst(kind, System.nanoTime()).facing(cam[0] - x, cam[2] - z);
 		if (ACTIVE.size() >= MAX_ACTIVE) {
