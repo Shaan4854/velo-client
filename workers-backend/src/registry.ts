@@ -133,6 +133,13 @@ export class RegistryDO {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS mc_names (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS offline_claims (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL, secret_hash TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS capes (hash TEXT PRIMARY KEY, uuid TEXT NOT NULL, bytes BLOB NOT NULL)`);
+      // cape_owners: who owns a cape blob. The capes row is keyed by the blob's hash, so two players with identical
+      // bytes used to collide on it - the second upload took the row over and removing it deleted the first player's
+      // cape. The blob now belongs to the table and every uuid that uses it is listed here. Backfilled once from the
+      // rows that predate this table (each of those rows could only ever have held one owner).
+      const hadOwners = this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cape_owners'`).toArray().length > 0;
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS cape_owners (uuid TEXT PRIMARY KEY, hash TEXT NOT NULL)`);
+      if (!hadOwners) this.sql.exec(`INSERT OR IGNORE INTO cape_owners (uuid, hash) SELECT uuid, hash FROM capes`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS skins (uuid TEXT PRIMARY KEY, hash TEXT NOT NULL, slim INTEGER NOT NULL, bytes BLOB NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS last_looks (uuid TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       const now = Date.now();
@@ -780,8 +787,13 @@ export class RegistryDO {
     if (!okShape) throw new HttpError(400, "Cloak must be a 2:1 (or 1:1 cape+elytra) PNG up to 2048x1024, width a multiple of 64");
     const hash = await sha256Hex(bytes);
     const old = this.capeOf.get(s.uuid);
-    this.sql.exec(`INSERT OR REPLACE INTO capes (hash, uuid, bytes) VALUES (?, ?, ?)`, hash, s.uuid, bytes);
-    if (old && old !== hash) this.sql.exec(`DELETE FROM capes WHERE hash = ? AND uuid = ?`, old, s.uuid);
+    // OR IGNORE: an identical blob is already stored (by this player or another) and its bytes are the same anyway.
+    this.sql.exec(`INSERT OR IGNORE INTO capes (hash, uuid, bytes) VALUES (?, ?, ?)`, hash, s.uuid, bytes);
+    this.sql.exec(`INSERT OR REPLACE INTO cape_owners (uuid, hash) VALUES (?, ?)`, s.uuid, hash);
+    if (old && old !== hash) {
+      this.sql.exec(`DELETE FROM cape_owners WHERE uuid = ? AND hash = ?`, s.uuid, old);
+      this.deleteCapeIfUnused(old);
+    }
     this.capeOf.set(s.uuid, hash);
     return json(200, { capeId: CUSTOM_PREFIX + hash });
   }
@@ -791,9 +803,16 @@ export class RegistryDO {
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
     const old = this.capeOf.get(s.uuid);
     if (!old) return json(200, { ok: false });
-    this.sql.exec(`DELETE FROM capes WHERE hash = ? AND uuid = ?`, old, s.uuid);
+    this.sql.exec(`DELETE FROM cape_owners WHERE uuid = ?`, s.uuid);
+    this.deleteCapeIfUnused(old);
     this.capeOf.delete(s.uuid);
     return json(200, { ok: true });
+  }
+
+  /** Drops a cape blob only when no player owns it any more. */
+  private deleteCapeIfUnused(hash: string): void {
+    const row = this.sql.exec(`SELECT count(*) AS n FROM cape_owners WHERE hash = ?`, hash).toArray()[0];
+    if (!row || Number(row.n) === 0) this.sql.exec(`DELETE FROM capes WHERE hash = ?`, hash);
   }
 
   // ---------------------------------------------------------------- offline-account skins
