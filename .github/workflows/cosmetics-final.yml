@@ -171,7 +171,7 @@ jobs:
           # a full 360 in 16 steps: whatever B is facing to begin with, one frame looks at A
           # A is walked around B in eight steps of 45 degrees: whatever way B happens to be facing, at least one
           # of the eight puts A inside its view, and no camera input is needed at all.
-          # B turns by 45 degrees and A is placed four blocks along B's own look vector, so every step has A
+          # B turns by 45 degrees and A is placed two blocks along B's own look vector, so every step has A
           # centred in B's view at a stated compass angle - no cursor input, so no screen edge to run into.
           bpass() { # tag
             local tag=$1 i deg
@@ -179,12 +179,12 @@ jobs:
               deg=$((i * 45))
               echo "tp IngameB ~ ~ ~ $deg 10" > cmd
               sleep 1
-              echo "execute at IngameB run tp IngameA ^ ^ ^4" > cmd
+              echo "execute at IngameB run tp IngameA ^ ^ ^2" > cmd
               sleep 2
-              echo "execute at IngameB run tp IngameA ^ ^ ^4" > cmd
+              echo "execute at IngameB run tp IngameA ^ ^ ^2" > cmd
               sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag step $i: B yaw $deg pitch 10, A placed 4 blocks along B's look vector"
+              echo "  $tag step $i: B yaw $deg pitch 10, A placed 2 blocks along B's look vector"
             done
             echo "tp IngameB ~ ~ ~ 0 0" > cmd
             echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
