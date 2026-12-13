@@ -171,17 +171,22 @@ jobs:
           # a full 360 in 16 steps: whatever B is facing to begin with, one frame looks at A
           # A is walked around B in eight steps of 45 degrees: whatever way B happens to be facing, at least one
           # of the eight puts A inside its view, and no camera input is needed at all.
+          # B turns by 45 degrees and A is placed four blocks along B's own look vector, so every step has A
+          # centred in B's view at a stated compass angle - no cursor input, so no screen edge to run into.
           bpass() { # tag
-            local tag=$1 i deg ax az
+            local tag=$1 i deg
             for i in $(seq 0 7); do
               deg=$((i * 45))
-              set -- $(python3 -c "import math;d=math.radians($deg);print(round(0.5+4*math.sin(d),2), round(-3.5+4*math.cos(d),2))")
-              ax=$1; az=$2
-              echo "tp IngameA $ax 4 $az 0 0" > cmd
+              echo "tp IngameB ~ ~ ~ $deg 10" > cmd
+              sleep 1
+              echo "execute at IngameB run tp IngameA ^ ^ ^4" > cmd
               sleep 2
+              echo "execute at IngameB run tp IngameA ^ ^ ^4" > cmd
+              sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag step $i: A at ($ax, 4, $az), $deg degrees around B at (0.5,4,-3.5), 4 blocks out"
+              echo "  $tag step $i: B yaw $deg pitch 10, A placed 4 blocks along B's look vector"
             done
+            echo "tp IngameB ~ ~ ~ 0 0" > cmd
             echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
           }
 
@@ -203,6 +208,20 @@ jobs:
           echo "== wait for the wallet, then the library cloak preview"
           for i in $(seq 1 20); do grep -aq 'store/wallet -> 200' "$logA" && break; sleep 3; done
           if grep -aq 'store/wallet -> 200' "$logA"; then echo "wallet loaded: $(grep -a 'store/wallet -> 200' "$logA" | tail -1)"; else echo "wallet never answered in this client"; fi
+
+          echo "== a Store cloak, only now that this client's wallet has answered"
+          for i in $(seq 1 30); do grep -aq 'Velo sweep store cape' "$logA" && break; sleep 2; done
+          grep -a 'Velo sweep store cape' "$logA" | tail -2 || true
+          grep -a 'Velo sweep library' "$logA" | tail -1 || true
+          sleep 1
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          shoot "$widA" "a-store-cape-back"
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          shoot "$widA" "a-store-cape-front"
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 1
+          grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2 || true
+          if grep -aq 'Velo sweep store cape: equipped' "$logA"; then echo "store cape equipped DREW" >> "$results"; else echo "store cape NOT EQUIPPED" >> "$results"; fi
+          bpass store-cape
 
           setitem() { # type id
             local t=$1 id=$2 root
