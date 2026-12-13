@@ -207,6 +207,28 @@ jobs:
           fi
           ls -l "$work"/b-sees-a.png 2>/dev/null || echo "no B frame"
 
+          # ---- the equipped id must survive a client restart: stop A, start it again, look again
+          echo "== restarting A to prove the equipped id persists"
+          if [ -n "${pidA:-}" ]; then kill -TERM -- "-$pidA" 2>/dev/null || true; sleep 4; kill -KILL -- "-$pidA" 2>/dev/null || true; sleep 2; fi
+          before=$(grep -c 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || true)
+          pidA=$(launch IngameA "$work/appA" :99 "$instA")
+          for i in $(seq 1 40); do
+            now=$(grep -c 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || true)
+            [ "$now" -gt "$before" ] && break
+            sleep 5
+          done
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
+          echo "gamemode survival IngameA" > cmd; sleep 6
+          widA=$(DISPLAY=:99 xdotool search --onlyvisible --name "Minecraft" 2>/dev/null | tail -1 || true)
+          if [ -n "$widA" ]; then
+            DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
+            sleep 1
+            DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+            DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+            DISPLAY=:99 import -window "$widA" "$work/a-after-restart.png" 2>/dev/null || true
+          fi
+          ls -l "$work"/a-after-restart.png 2>/dev/null || echo "no after-restart frame"
+
           # ---- what the Worker says A wears (informational; a stale token answers {})
           echo "== cosmetics/of for A"
           curl -s -A 'VeloClientLauncher/1.6.7.3' -X POST "$base/v1/cosmetics/of" -H 'content-type: application/json' \
