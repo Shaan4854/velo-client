@@ -121,7 +121,7 @@ jobs:
 
           cfgA="$work/appA/.velo-client/config/accounts/$uuidA"
           mkdir -p "$cfgA"
-          printf '%s' '{"wingsId":"wings_amethyst"}' > "$cfgA/cosmetics-wings.json"
+          printf '%s' '{"wingsId":"amethyst"}' > "$cfgA/cosmetics-wings.json"
           printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/locker-show.json"
           echo "wrote: $cfgA/cosmetics-wings.json = $(cat "$cfgA/cosmetics-wings.json")"
 
