@@ -66,6 +66,7 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          set +e   # GitHub runs bash -e; a grep that finds nothing must not end the sweep
           base="https://velo-fork.shaaanansari786.workers.dev"
           echo "WORKER VERSION UNDER TEST: $WORKER_VERSION"
           exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
@@ -170,7 +171,7 @@ jobs:
           echo "gamemode survival IngameB" > cmd; sleep 3
           echo "data get entity IngameA Pos" > cmd; sleep 1
           echo "data get entity IngameB Pos" > cmd; sleep 1
-          echo "== positions"; grep -a 'has the following entity data' server/server.log | tail -2
+          echo "== positions"; grep -a 'has the following entity data' server/server.log | tail -2 || true
 
           set +e
           widA=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
