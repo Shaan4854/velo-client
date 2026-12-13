@@ -122,7 +122,7 @@ export class RegistryDO {
   private changedAt = new Map<string, number>();
   private removedAt = new Map<string, { v: number; t: number }>();
 
-  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string }) {
+  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string }) {
     this.sql = state.storage.sql;
     this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
     this.parties = new Parties(this.social);
@@ -293,7 +293,7 @@ export class RegistryDO {
    * display. Nothing is owned here and nothing can be bought here - purchases stay upstream, where fork accounts
    * have no balance, so this route never claims an item the player did not get from us.
    */
-  private storeWallet(request: Request): Response {
+  private async storeWallet(request: Request): Promise<Response> {
     this.authed(request);
     return json(200, {
       balance: FORK_COIN_BALANCE,
@@ -302,8 +302,37 @@ export class RegistryDO {
       plusUntil: 0,
       welcomeGift: false,
       welcomeGiftUntil: 0,
-      owned: [],
+      owned: await this.everyCosmetic(),
     }, { "cache-control": "no-store" });
+  }
+
+  /** Ten minutes of catalog, so a wallet call does not fetch the catalog for every player. */
+  private catalogCache: { at: number; ids: string[] } | null = null;
+
+  /**
+   * Every cosmetic id this server carries, in the form the client checks ownership with: the catalog's own id,
+   * which already carries its type prefix ("wings_amethyst"), exactly what StoreClient.owns() asks about.
+   * Built from the live catalog rather than a hand-typed list, and cached for ten minutes.
+   */
+  private async everyCosmetic(): Promise<string[]> {
+    const now = Date.now();
+    if (this.catalogCache && now - this.catalogCache.at < 600_000) return this.catalogCache.ids;
+    const base = (this.env.UPSTREAM_BASE ?? "").replace(/\/$/, "");
+    if (!base) return this.catalogCache?.ids ?? [];
+    try {
+      const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
+      if (res.ok) {
+        const data = (await res.json()) as { items?: { id?: unknown; type?: unknown }[] };
+        const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
+        const ids = (data.items ?? [])
+          .filter((i) => typeof i.id === "string" && typeof i.type === "string" && types.has(i.type as string))
+          .map((i) => i.id as string);
+        if (ids.length) this.catalogCache = { at: now, ids };
+      }
+    } catch {
+      // keep whatever we had; an empty list would silently take everyone's cosmetics away again
+    }
+    return this.catalogCache?.ids ?? [];
   }
 
   // ---------------------------------------------------------------- social
