@@ -175,11 +175,9 @@ jobs:
           echo "== session 1: phoenix (bundled)"
           shoot a-phoenix
 
-          echo "== swapping the config to amethyst atomically (the game watches this file)"
-          printf '%s' '{"wingsId":"amethyst"}' > "$cfgA/.wings.tmp" && mv "$cfgA/.wings.tmp" "$cfgA/cosmetics-wings.json"
-          printf '%s' '{"wingsId":"amethyst"}' > "$home/.velo-client/config/.wings.tmp" && mv "$home/.velo-client/config/.wings.tmp" "$home/.velo-client/config/cosmetics-wings.json"
-          printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/.locker.tmp" && mv "$cfgA/.locker.tmp" "$cfgA/locker-show.json"
-          echo "config now: $(cat "$cfgA/cosmetics-wings.json") / $(cat "$home/.velo-client/config/cosmetics-wings.json")"
+          echo "== swapping the config to amethyst in both roots"
+          write_wings amethyst
+          echo "config now: $(cat "$home/.velo-client/config/cosmetics-wings.json") / $(cat "$realhome/.velo-client/config/cosmetics-wings.json")"
           sleep 10
           shoot a-amethyst-hotswap
 
