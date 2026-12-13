@@ -135,12 +135,14 @@ jobs:
           mkdir -p "$cfgA"
 
           # ---- the item list, from the live catalog: three per category, the first three ids alphabetically
+          # curl, not urllib: Cloudflare answers urllib's default user agent with 403 (run 49076016361)
+          curl -s -A 'VeloClientLauncher/1.6.7.3' "$base/v1/cosmetics/catalog" -o "$work/catalog.json"
           python3 -c "
-          import json,urllib.request
-          cat=json.load(urllib.request.urlopen('$base/v1/cosmetics/catalog'))
+          import json,sys
+          cat=json.load(open(sys.argv[1]))
           order=['wings','cape','wear','aura','pet','emote','killfx']
           [print(t, i['id'], i.get('slot') or '-') for t in order for i in sorted([x for x in cat['items'] if x.get('type')==t], key=lambda x: x['id'])[:3]]
-          " > "$work/items.txt"
+          " "$work/catalog.json" > "$work/items.txt"
           echo "== items"; cat "$work/items.txt"
           total=$(wc -l < "$work/items.txt")
           if [ "$total" = "0" ]; then fail 1 "item list from the live catalog" "no items"; fi
