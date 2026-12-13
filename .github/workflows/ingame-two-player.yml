@@ -69,8 +69,11 @@ jobs:
         run: |
           set -uo pipefail
           base="https://velo-fork.shaaanansari786.workers.dev"
-          exe=$(find launcher-rs/target/native-dist -type f -name velo-launcher | head -1)
+          # absolute: the launch happens after a cd into the server folder, and a relative path stopped resolving
+          # there ("nohup: failed to run command ... No such file or directory", runs 49045894420 and 49048081342)
+          exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
           if [ -z "$exe" ]; then echo "STAGE 0 FAIL - no launcher binary from the build"; exit 1; fi
+          exe=$(realpath "$exe")
           echo "launcher: $exe"
           work=$PWD/ingame
           mkdir -p "$work"
@@ -177,12 +180,12 @@ jobs:
           # publish asks the Worker once and gets wings, which is the case a player actually hits.
           pidA=$(launch IngameA "$work/appA" :99 "$instA")
           echo "A launcher pid $pidA"
-          for i in $(seq 1 90); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; if [ "$i" = "24" ]; then echo "== 120 s in, no join yet: A's launcher log"; tail -25 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null; fi; done
+          for i in $(seq 1 60); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; if [ "$i" = "24" ]; then echo "== 120 s in, no join yet: A's launcher log"; tail -25 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null; fi; done
           if ! grep -q 'IngameA joined the game' server.log 2>/dev/null; then
             echo "== A game log"; tail -40 "$instA"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
             echo "== A launcher log"; tail -30 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null
             echo "== A launcher out"; tail -20 "$work/IngameA.launcher.out" 2>/dev/null
-            fail 2 "A's client reached the world" "no 'IngameA joined the game' in 450 s"
+            fail 2 "A's client reached the world" "no 'IngameA joined the game' in 300 s"
           fi
           echo "STAGE 2 PASS - A is in the world - $(grep -m1 'IngameA joined the game' server.log)"
 
@@ -200,11 +203,11 @@ jobs:
 
           pidB=$(launch IngameB "$work/appB" :98 "$instB")
           echo "B launcher pid $pidB"
-          for i in $(seq 1 90); do grep -q 'IngameB joined the game' server.log 2>/dev/null && break; sleep 5; done
+          for i in $(seq 1 60); do grep -q 'IngameB joined the game' server.log 2>/dev/null && break; sleep 5; done
           if ! grep -q 'IngameB joined the game' server.log 2>/dev/null; then
             echo "== B game log"; tail -40 "$instB"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
             echo "== B launcher log"; tail -30 "$work/appB/.velo-client/logs/launcher.log" 2>/dev/null
-            fail 4 "B's client reached the world" "no 'IngameB joined the game' in 450 s"
+            fail 4 "B's client reached the world" "no 'IngameB joined the game' in 300 s"
           fi
           echo "STAGE 4 PASS - B is in the world too - $(grep -m1 'IngameB joined the game' server.log)"
 
