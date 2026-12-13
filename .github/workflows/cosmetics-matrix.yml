@@ -1,0 +1,315 @@
+name: Cosmetics matrix (throwaway)
+
+# Does another player's body draw each cosmetic inside the running game? Two offline accounts on one 1.21.11
+# client build, a local vanilla server, both clients launched straight into it by the launcher
+# (velo.autoLaunch + velo.gameArgs -> quickPlayMultiplayer). For each item: A wears it (written into the
+# per-account config the Locker itself writes), B stands behind A, and B's Minecraft window is photographed
+# on its own. One frame per item, named per item. Nothing here touches the release pipeline.
+on:
+  push:
+    branches: [ci/cosmetics-matrix]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build the 1.21.11 mod jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -20
+          mkdir -p gamejars
+          jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          echo "built jar: $jar"
+          cp "$jar" gamejars/1.21.11.jar
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          ls -l gamejars
+
+      - name: Linux build deps for the launcher
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev libasound2-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libssl-dev pkg-config dpkg-dev cmake
+
+      - name: Build the launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-ingame-probe --java-home "$JAVA_HOME" 2>&1 | tail -30
+
+      - name: Xvfb, Mesa llvmpipe, ImageMagick, xdotool, PIL
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl1-mesa0 imagemagick x11-apps xdotool python3-pil
+
+      - name: Cosmetics matrix
+        shell: bash
+        run: |
+          set -uo pipefail
+          base="https://velo-fork.shaaanansari786.workers.dev"
+          exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
+          if [ -z "$exe" ]; then echo "STAGE 0 FAIL - no launcher binary from the build"; exit 1; fi
+          exe=$(realpath "$exe")
+          echo "launcher: $exe"
+          work=$PWD/ingame
+          mkdir -p "$work/logs"
+          results="$work/matrix-results.txt"
+          : > "$results"
+
+          fail() { echo "STAGE $1 FAIL - $2 - $3"; exit 1; }
+          record() { echo "$1" | tee -a "$results"; }
+
+          Xvfb :97 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 3
+
+          offline_uuid() {
+            python3 -c 'import hashlib,sys;h=bytearray(hashlib.md5(("OfflinePlayer:"+sys.argv[1]).encode()).digest());h[6]=(h[6]&0x0f)|0x30;h[8]=(h[8]&0x3f)|0x80;print(h.hex())' "$1"
+          }
+
+          prepare() { # name home -> writes <home>/offline-identity.key
+            local name=$1 home=$2
+            mkdir -p "$home"
+            echo "== first start of $name (creates the profile and its config)"
+            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
+            local inst
+            inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+            if [ -z "$inst" ]; then fail 0 "profile created for $name" "no instance under $home/.velo-client/instances"; fi
+            python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1])/"instance.json";d=json.loads(p.read_text());d["mcVersion"]="1.21.11";p.write_text(json.dumps(d,indent=2));print("instance",d.get("id"),"-> mcVersion",d["mcVersion"])' "$inst"
+            # the launcher drops velo/guide-pending into a new profile and the mod opens the setup guide over the
+            # game a few seconds after joining, which covered the player in run 49061562053
+            find "$inst" -name guide-pending -delete 2>/dev/null || true
+            local keydir="$inst/config/velo-client"
+            mkdir -p "$keydir"
+            local secret
+            secret=$(python3 -c 'import uuid; print(uuid.uuid4().hex + uuid.uuid4().hex)')
+            if [ ${#secret} -ne 64 ]; then fail 0 "offline-identity.key for $name" "generated ${#secret} chars, not 64"; fi
+            printf '%s' "$secret" > "$keydir/offline-identity.key"
+            printf '%s' "$secret" > "$home/offline-identity.key"
+          }
+
+          claim() { # name uuid secret
+            local name=$1 uuid=$2 secret=$3
+            local body
+            body=$(python3 -c 'import json,sys;print(json.dumps({"uuid":sys.argv[1],"username":sys.argv[2],"secret":sys.argv[3],"kind":"game"}))' "$uuid" "$name" "$secret")
+            curl -s -X POST "$base/v1/session/offline-claim" -H 'content-type: application/json' -d "$body"
+          }
+
+          prepare IngameA "$work/appA"
+          prepare IngameB "$work/appB"
+          secretA=$(cat "$work/appA/offline-identity.key"); secretB=$(cat "$work/appB/offline-identity.key")
+          uuidA=$(offline_uuid IngameA); uuidB=$(offline_uuid IngameB)
+          claimA=$(claim IngameA "$uuidA" "$secretA"); claimB=$(claim IngameB "$uuidB" "$secretB")
+          tokenA=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("sessionToken",""))' "$claimA" 2>/dev/null)
+          if [ -z "$tokenA" ]; then fail 0 "both offline names claimed" "the claim returned no sessionToken"; fi
+          echo "STAGE 0 PASS - profiles, keys, both names claimed - A uuid=$uuidA B uuid=$uuidB"
+
+          cfgA="$work/appA/.velo-client/config/accounts/$uuidA"
+          mkdir -p "$cfgA"
+
+          # ---- the item list, from the live catalog: three per category, the first three ids alphabetically
+          python3 - > "$work/items.txt" <<'PY'
+          import json, urllib.request
+          cat = json.load(urllib.request.urlopen("https://velo-fork.shaaanansari786.workers.dev/v1/cosmetics/catalog"))
+          order = ["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]
+          for t in order:
+              items = sorted([i for i in cat["items"] if i.get("type") == t], key=lambda i: i["id"])[:3]
+              for i in items:
+                  print(t, i["id"], i.get("slot") or "-")
+          PY
+          echo "== items"; cat "$work/items.txt"
+          total=$(wc -l < "$work/items.txt")
+          if [ "$total" = "0" ]; then fail 1 "item list from the live catalog" "no items"; fi
+
+          # ---- the server
+          echo "== server"
+          mkdir -p "$work/server" && cd "$work/server"
+          serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
+          curl -sL -o server.jar "$serverurl"
+          echo "eula=true" > eula.txt
+          printf '%s\n' 'online-mode=false' 'enforce-secure-profile=false' 'level-type=minecraft\:flat' 'level-seed=1' \
+            'spawn-protection=0' 'view-distance=6' 'simulation-distance=4' 'max-players=4' 'motd=cosmetics-matrix' > server.properties
+          mkfifo cmd
+          ( tail -f cmd | java -Xmx1600M -jar server.jar nogui > server.log 2>&1 ) &
+          for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
+          if ! grep -q 'Done (' server.log 2>/dev/null; then echo "== server.log"; tail -30 server.log; fail 1 "server started" "no 'Done (' line in 120 s"; fi
+          echo "STAGE 1 PASS - vanilla 1.21.11 server up - $(grep -m1 'Done (' server.log)"
+          sleep 5
+          echo "gamerule doDaylightCycle false" > cmd; sleep 1
+          echo "gamerule doMobSpawning false" > cmd; sleep 1
+          echo "difficulty peaceful" > cmd; sleep 1
+          echo "weather clear" > cmd; sleep 1
+          echo "time set noon" > cmd; sleep 2
+          cd "$work"
+
+          instA=$(ls -d "$work"/appA/.velo-client/instances/*/ | head -1)
+          instB=$(ls -d "$work"/appB/.velo-client/instances/*/ | head -1)
+
+          launch() { # name home display instance -> prints pid
+            local name=$1 home=$2 disp=$3 inst=$4
+            local id
+            id=$(basename "$inst")
+            HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
+              VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
+              setsid nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+            echo $!
+          }
+
+          stop_a() {
+            if [ -n "${pidA:-}" ]; then
+              kill -TERM -- "-$pidA" 2>/dev/null || true
+              sleep 3
+              kill -KILL -- "-$pidA" 2>/dev/null || true
+              sleep 2
+            fi
+          }
+
+          join_count() { grep -c "IngameA joined the game" "$work/server/server.log" 2>/dev/null || true; }
+
+          start_a() { # waits for a NEW join line
+            local before
+            before=$(join_count)
+            pidA=$(launch IngameA "$work/appA" :99 "$instA")
+            echo "A launcher pid $pidA (joins so far: $before)"
+            for i in $(seq 1 40); do
+              [ "$(join_count)" -gt "$before" ] && return 0
+              sleep 5
+            done
+            echo "== A game log"; tail -30 "$instA"/logs/latest.log 2>/dev/null || true
+            echo "== A launcher log"; tail -20 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null || true
+            return 1
+          }
+
+          place() { # A in front of B, both facing south
+            echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
+            echo "tp IngameB 0.5 4 -3.5 0 0" > cmd; sleep 1
+            echo "gamemode survival IngameA" > cmd; sleep 1
+            echo "gamemode survival IngameB" > cmd; sleep 1
+            echo "time set noon" > cmd; sleep 2
+          }
+
+          grab_game() { # display out
+            local disp="$1" out="$2" wid=""
+            wid=$(DISPLAY="$disp" xdotool search --onlyvisible --name "Minecraft" 2>/dev/null | tail -1 || true)
+            if [ -n "$wid" ]; then
+              DISPLAY="$disp" xdotool windowactivate --sync "$wid" 2>/dev/null || true
+              sleep 1
+              DISPLAY="$disp" import -window "$wid" "$out" 2>/dev/null || true
+            fi
+            if [ ! -s "$out" ]; then
+              DISPLAY="$disp" import -window root "$out" 2>/dev/null || true
+            fi
+          }
+
+          # ---- B first, alone, and it stays for the whole matrix
+          pidB=$(launch IngameB "$work/appB" :98 "$instB")
+          for i in $(seq 1 40); do grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
+          if ! grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null; then
+            echo "== B game log"; tail -30 "$instB"/logs/latest.log 2>/dev/null || true
+            fail 2 "B's client reached the world" "no 'IngameB joined the game' in 200 s"
+          fi
+          echo "STAGE 2 PASS - B is in the world - $(grep -m1 'IngameB joined the game' "$work/server/server.log")"
+
+          # ---- the loop
+          n=0
+          cat_now=""
+          cat_frames=0
+          while read -r cat id slot; do
+            n=$((n+1))
+            if [ "$cat" != "$cat_now" ]; then
+              cat_now="$cat"; cat_frames=0
+              record "== category $cat"
+            fi
+            if [ "${skip_cat:-}" = "$cat" ]; then echo "---- [$n/$total] $cat $id skipped"; continue; fi
+            echo "---- [$n/$total] $cat $id"
+            stop_a
+            case "$cat" in
+              wings)  printf '{"wingsId":"%s"}' "$id" > "$cfgA/cosmetics-wings.json" ;;
+              cape)   printf '{"equippedCapeId":"%s"}' "$id" > "$cfgA/cosmetics-cape.json" ;;
+              wear)   printf '{"slots":{"%s":"%s"}}' "$slot" "$id" > "$cfgA/cosmetics-wear.json" ;;
+              aura)   printf '{"auraId":"%s"}' "$id" > "$cfgA/cosmetics-aura.json" ;;
+              pet)    printf '{"pet":"%s"}' "$id" > "$cfgA/pets.json" ;;
+              emote)  python3 -c 'import json,sys;print(json.dumps({"slots":[sys.argv[1],None,None,None,None,None,None,None]}))' "$id" > "$cfgA/cosmetics-emotes.json" ;;
+              killfx) printf '{"effectId":"%s"}' "$id" > "$cfgA/cosmetics-killfx.json" ;;
+            esac
+            marker=$cat
+            [ "$cat" = "cape" ] && marker=cape
+            printf '{"%s":%s}' "$marker" "$(date +%s%3N)" > "$cfgA/locker-show.json"
+            find "$instA" -name guide-pending -delete 2>/dev/null || true
+
+            if ! start_a; then record "FAIL $cat $id - A did not reach the world"; continue; fi
+            place
+            sleep 8
+
+            case "$cat" in
+              emote)
+                # the wheel: hold B, press 1, release - plays the emote in slot 1
+                widA=$(DISPLAY=:99 xdotool search --onlyvisible --name "Minecraft" 2>/dev/null | tail -1 || true)
+                if [ -n "$widA" ]; then DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true; sleep 1; fi
+                DISPLAY=:99 xdotool keydown b 2>/dev/null || true
+                sleep 1
+                DISPLAY=:99 xdotool key 1 2>/dev/null || true
+                sleep 0.3
+                DISPLAY=:99 xdotool keyup b 2>/dev/null || true
+                sleep 1
+                ;;
+              killfx)
+                echo "kill IngameA" > cmd
+                sleep 0.8
+                ;;
+            esac
+
+            out="$work/b-$cat-$id.png"
+            grab_game :98 "$out"
+            if [ ! -s "$out" ]; then record "FAIL $cat $id - no frame"; continue; fi
+            if python3 -c 'import sys;from PIL import Image;im=Image.open(sys.argv[1]).convert("RGB");px=list(im.getdata());m=sum(sum(p) for p in px)/(3*len(px));sys.exit(1 if m<8 else 0)' "$out"; then
+              record "PASS $cat $id - $(basename "$out")"
+              cat_frames=$((cat_frames+1))
+            else
+              record "FAIL $cat $id - frame is black"
+            fi
+            fails=$(grep -c "^FAIL $cat " "$results" || true)
+            if [ "$fails" -ge 3 ]; then
+              skip_cat="$cat"
+              record "== category $cat stopped after three failed items"
+            fi
+          done < "$work/items.txt"
+
+          stop_a
+          cp "$instA"/logs/latest.log "$work/logs/a-latest.log" 2>/dev/null || true
+          cp "$instB"/logs/latest.log "$work/logs/b-latest.log" 2>/dev/null || true
+          cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
+          echo "== results"; cat "$results"
+          echo "STAGE 9 - matrix finished"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosmetics-matrix
+          path: |
+            ingame/*.png
+            ingame/matrix-results.txt
+            ingame/logs/*
+          if-no-files-found: warn
