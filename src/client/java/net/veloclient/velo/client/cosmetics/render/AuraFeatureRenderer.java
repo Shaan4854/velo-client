@@ -417,6 +417,22 @@ public final class AuraFeatureRenderer extends net.minecraft.client.render.entit
 	}
 
 	@Override
+
+	/** Diagnostic sweep only: one line per drawn cosmetic, at most once every 2 s per id. */
+	private static final java.util.Map<String, Long> VELO_DREW = new java.util.HashMap<>();
+
+	private static void drew(String type, String id) {
+		if (id == null) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		Long last = VELO_DREW.get(type + id);
+		if (last != null && now - last < 2000L) {
+			return;
+		}
+		VELO_DREW.put(type + id, now);
+		net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic drew: {} {}", type, id);
+	}
 	public void render(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue, int light,
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
@@ -454,6 +470,9 @@ public final class AuraFeatureRenderer extends net.minecraft.client.render.entit
 		if (worn != null && net.veloclient.velo.client.modules.performance.CosmeticsQualityModule.lite(state.id, self,
 				self || player == null || client.player == null ? 0 : player.squaredDistanceTo(client.player))) {
 			particles *= net.veloclient.velo.client.modules.performance.CosmeticsQualityModule.low() ? 0.2f : 0.4f;
+		}
+		if (worn != null) {
+			drew("aura", worn.id());
 		}
 		matrices.push();
 		toWorld(matrices, state.bodyYaw);

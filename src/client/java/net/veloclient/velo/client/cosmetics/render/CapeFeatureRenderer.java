@@ -145,6 +145,22 @@ public final class CapeFeatureRenderer extends FeatureRenderer<PlayerEntityRende
 		});
 	}
 
+
+	/** Diagnostic sweep only: one line per drawn cosmetic, at most once every 2 s per id. */
+	private static final java.util.Map<String, Long> VELO_DREW = new java.util.HashMap<>();
+
+	private static void drew(String type, String id) {
+		if (id == null) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		Long last = VELO_DREW.get(type + id);
+		if (last != null && now - last < 2000L) {
+			return;
+		}
+		VELO_DREW.put(type + id, now);
+		net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic drew: {} {}", type, id);
+	}
 	private void draw(MatrixStack matrixStack, OrderedRenderCommandQueue queue, int light, PlayerEntityRenderState state) {
 		if (net.veloclient.velo.client.modules.cosmetics.CapeCosmeticsModule.waveyActive()) {
 			return;
@@ -156,6 +172,7 @@ public final class CapeFeatureRenderer extends FeatureRenderer<PlayerEntityRende
 				if (localPlayer.getEquippedStack(net.minecraft.entity.EquipmentSlot.CHEST).getItem() == net.minecraft.item.Items.ELYTRA) {
 					return;
 				}
+				drew("cape", definition.id());
 				renderCloak(matrixStack, queue, light, state, definition, definition.physicsPreset());
 			});
 			return;

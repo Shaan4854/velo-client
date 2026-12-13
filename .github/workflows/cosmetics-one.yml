@@ -4,8 +4,6 @@ name: Cosmetics one client (throwaway)
 # (server-only, exists in the client only once the server catalog is applied). The renderer logs which
 # silent return point it took, so the job log says why wings did or did not draw.
 on:
-  push:
-    branches: [ci/cosmetics-diag]
   workflow_dispatch:
 
 permissions:

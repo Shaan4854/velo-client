@@ -41,6 +41,22 @@ public final class WearFeatureRenderer extends net.minecraft.client.render.entit
 	}
 
 	@Override
+
+	/** Diagnostic sweep only: one line per drawn cosmetic, at most once every 2 s per id. */
+	private static final java.util.Map<String, Long> VELO_DREW = new java.util.HashMap<>();
+
+	private static void drew(String type, String id) {
+		if (id == null) {
+			return;
+		}
+		long now = System.currentTimeMillis();
+		Long last = VELO_DREW.get(type + id);
+		if (last != null && now - last < 2000L) {
+			return;
+		}
+		VELO_DREW.put(type + id, now);
+		net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic drew: {} {}", type, id);
+	}
 	public void render(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue, int light,
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
@@ -83,6 +99,7 @@ public final class WearFeatureRenderer extends net.minecraft.client.render.entit
 			if (texture == null || hidden(type.slot(), helmet, boots)) {
 				continue;
 			}
+			drew("wear", item.id());
 			for (int side = 0; side < (type.mirrorBone() != null ? 2 : 1); side++) {
 				String boneName = side == 0 ? type.bone() : type.mirrorBone();
 				EmoteProps.Mesh mesh = net.veloclient.velo.client.modules.performance.CosmeticsQualityModule.low() && art.lowMesh(side) != null ? art.lowMesh(side) : art.mesh(side, !lite);
@@ -192,6 +209,7 @@ public final class WearFeatureRenderer extends net.minecraft.client.render.entit
 			if (texture == null || hidden(type.slot(), helmet, boots)) {
 				continue;
 			}
+			drew("wear", item.id());
 			for (int side = 0; side < (type.mirrorBone() != null ? 2 : 1); side++) {
 				String boneName = side == 0 ? type.bone() : type.mirrorBone();
 				EmoteProps.Mesh full = art.mesh(side, true);
