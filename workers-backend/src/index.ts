@@ -26,7 +26,7 @@ const CORS = {
  * request allowance. The Durable Object class and bindings stay exactly as they are - nothing is deleted, no
  * migration runs. Lift it by setting this false and deploying again.
  */
-const MAINTENANCE = true;
+const MAINTENANCE = false;
 const MAINTENANCE_BODY = JSON.stringify({
   error: "Velo is updating. Update the launcher to the newest version and it will come back on its own.",
   updateRequired: true,
