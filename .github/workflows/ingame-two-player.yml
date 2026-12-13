@@ -95,7 +95,10 @@ jobs:
             local name=$1 home=$2
             mkdir -p "$home"
             echo "== first start of $name (creates the profile and its config)"
-            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
+            # VELO_NO_APP_UPDATE: the packaged launcher otherwise starts a background update to 1.6.7-2 on this
+            # runner (GitHub answers here, unlike the Windows job where the rate limit made the check fail), and
+            # that update replaces the binary under us before the game ever starts (run 49045894420).
+            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
             local inst
             inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
             if [ -z "$inst" ]; then fail 0 "profile created for $name" "no instance under $home/.velo-client/instances"; fi
@@ -164,7 +167,7 @@ jobs:
             local name=$1 home=$2 disp=$3 inst=$4
             local id
             id=$(basename "$inst")
-            HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_OFFLINE_ACCOUNT="$name" \
+            HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
               VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
               nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
             echo $!
@@ -174,7 +177,7 @@ jobs:
           # publish asks the Worker once and gets wings, which is the case a player actually hits.
           pidA=$(launch IngameA "$work/appA" :99 "$instA")
           echo "A launcher pid $pidA"
-          for i in $(seq 1 90); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; done
+          for i in $(seq 1 90); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; if [ "$i" = "24" ]; then echo "== 120 s in, no join yet: A's launcher log"; tail -25 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null; fi; done
           if ! grep -q 'IngameA joined the game' server.log 2>/dev/null; then
             echo "== A game log"; tail -40 "$instA"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
             echo "== A launcher log"; tail -30 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null
