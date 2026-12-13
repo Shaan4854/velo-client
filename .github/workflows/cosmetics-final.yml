@@ -171,28 +171,19 @@ jobs:
           # a full 360 in 16 steps: whatever B is facing to begin with, one frame looks at A
           # A is walked around B in eight steps of 45 degrees: whatever way B happens to be facing, at least one
           # of the eight puts A inside its view, and no camera input is needed at all.
-          # B's client keeps its own rotation, so a server-side yaw change does not stick. Read the rotation B
-          # actually reports out of the server console and put A in front of that instead of guessing.
-          echo "data get entity IngameB Rotation" > cmd; sleep 1
-          echo "data get entity IngameB Pos" > cmd; sleep 1
-          grep -a 'IngameB has the following entity data' "$work/server/server.log" | tail -2 || true
-          aim=$(python3 ci/aim.py "$work/server/server.log" IngameB)
-          set -- $aim
-          bx=${1:-0.5}; by=${2:-4}; bz=${3:--3.5}; byaw=${4:-0}; bpitch=${5:-0}
-          echo "B is at ($bx, $by, $bz), yaw $byaw pitch $bpitch - A goes in front of that"
-          place_a() { # distance
-            set -- $(python3 -c "import math;y=math.radians($byaw);d=$1;print(round($bx-d*math.sin(y),2), round($bz+d*math.cos(y),2))")
-            echo "tp IngameA $1 $by $2 0 0" > cmd
-          }
+          # A player client keeps its own rotation, so a server-side yaw change does not stick and the caret
+          # vector follows the console's rotation, not B's. So walk A around B in eight steps instead, at B's own
+          # height via execute at, and let the frame that shows A in the middle be the one that gets used.
           bpass() { # tag
-            local tag=$1 d
-            for d in 2.2 1.6 1.1; do
-              place_a "$d"
+            local tag=$1 i deg
+            for i in $(seq 0 7); do
+              deg=$((i * 45))
+              set -- $(python3 -c "import math;d=math.radians($deg);print(round(-1.6*math.sin(d),2), round(1.6*math.cos(d),2))")
+              echo "execute at IngameB run tp IngameA ~$1 ~ ~$2" > cmd
               sleep 2
-              shootB "$widB" "b-${tag}-${d}"
-              echo "  $tag at ${d} blocks in front of B (yaw $byaw)"
+              shootB "$widB" "b-${tag}-$i"
+              echo "  $tag step $i: A 1.6 blocks from B at $deg degrees, B's own height"
             done
-            place_a 1.6
           }
 
           results="$work/results.txt"; : > "$results"
