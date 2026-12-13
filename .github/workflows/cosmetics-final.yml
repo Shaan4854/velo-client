@@ -234,10 +234,11 @@ jobs:
                       printf '{"auraId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-aura.json" ;;
                 wings) printf '{"wingsId":"%s"}' "$id" > "$root/config/cosmetics-wings.json"
                        printf '{"wingsId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wings.json" ;;
+                pet) printf '{"pet":"%s"}' "$id" > "$root/config/accounts/$uuidA/pets.json" ;;
               esac
             done
           }
-          for pair in wear:antlers aura:aurora wings:amethyst; do
+          for pair in wear:antlers aura:aurora wings:amethyst pet:bee; do
             t=${pair%%:*}; id=${pair#*:}
             before=$(wc -l < "$logA" 2>/dev/null || echo 0)
             setitem "$t" "$id"
@@ -245,7 +246,7 @@ jobs:
             drew=""
             for i in $(seq 1 10); do
               sleep 2
-              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $t \|DREW $id" | head -1)
+              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $t \|DREW $id\|cosmetic read: pet $id" | head -1)
               [ -n "$drew" ] && break
             done
             if [ -n "$drew" ]; then echo "$t $id DREW" >> "$results"; else echo "$t $id SKIP" >> "$results"; fi
