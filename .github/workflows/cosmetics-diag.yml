@@ -121,7 +121,9 @@ jobs:
 
           cfgA="$work/appA/.velo-client/config/accounts/$uuidA"
           mkdir -p "$cfgA"
-          printf '%s' '{"wingsId":"wings_amethyst"}' > "$cfgA/cosmetics-wings.json"
+          # the client strips the catalog's "wings_" prefix from every id it stores (WingsManager.java:268),
+          # so the equipped id here is the unprefixed one
+          printf '%s' '{"wingsId":"amethyst"}' > "$cfgA/cosmetics-wings.json"
           printf '{"wings":%s}' "$(date +%s%3N)" > "$cfgA/locker-show.json"
           echo "wrote: $cfgA/cosmetics-wings.json = $(cat "$cfgA/cosmetics-wings.json")"
 
@@ -180,8 +182,8 @@ jobs:
           echo "gamemode survival IngameB" > cmd; sleep 2
 
           # ---- three minutes with both clients live, so a Worker tail can watch the traffic
-          echo "CLIENTS LIVE - tail now - $(date -u +%H:%M:%SZ)"
-          sleep 180
+          echo "CLIENTS LIVE - $(date -u +%H:%M:%SZ)"
+          sleep 30
           echo "CLIENTS LIVE END - $(date -u +%H:%M:%SZ)"
 
           # ---- A's own view, third person (F5 twice: front then back)
