@@ -116,13 +116,17 @@ jobs:
           capeid=$(printf '%s' "$caperesp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("capeId",""))')
           echo "custom cape id: $capeid"
 
-          # ---- a custom cloak is always usable() (no wallet, no ownership), so equip it by its custom: id
+          # ---- a cloak must exist as a .velocape in the local library for equipped() to resolve it, so write one
+          # the way the importer does (meta.json + frames.gif, custom=true) and equip it by that library id
           for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
-            mkdir -p "$root/config/accounts/$uuidA"
-            printf '{"equippedCapeId":"%s"}' "$capeid" > "$root/config/cosmetics-cape.json"
-            printf '{"equippedCapeId":"%s"}' "$capeid" > "$root/config/accounts/$uuidA/cosmetics-cape.json"
+            mkdir -p "$root/capes" "$root/config/accounts/$uuidA"
+            python3 ci/mkbundle.py "$root/capes/sweepcloak.velocape" sweepcloak
+            printf '{"equippedCapeId":"sweepcloak"}' > "$root/config/cosmetics-cape.json"
+            printf '{"equippedCapeId":"sweepcloak"}' > "$root/config/accounts/$uuidA/cosmetics-cape.json"
           done
+          echo "library bundles: $(ls "$work/appA/.velo-client/capes/" | head -3)"
           echo "cape config: $(cat "$work/appA/.velo-client/config/cosmetics-cape.json")"
+          echo "server-side custom cape (uploaded, not locally bundled): $capeid"
 
           mkdir -p "$work/server" && cd "$work/server"
           serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
@@ -172,21 +176,31 @@ jobs:
           shoot() { DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true; echo "  $2 from :99 window $1"; }
           shootB() { DISPLAY=:98 import -window "$1" "$work/$2.png" 2>/dev/null || true; echo "  $2 from :98 window $1"; }
           # a full 360 in 16 steps: whatever B is facing to begin with, one frame looks at A
+          # A is walked around B in eight steps of 45 degrees: whatever way B happens to be facing, at least one
+          # of the eight puts A inside its view, and no camera input is needed at all.
           bpass() { # tag
-            local tag=$1 i
-            DISPLAY=:98 xdotool windowactivate --sync "$widB" 2>/dev/null || true
-            for i in $(seq 0 15); do
-              DISPLAY=:98 xdotool mousemove_relative --sync 160 0 2>/dev/null || true
-              sleep 1
+            local tag=$1 i deg ax az
+            for i in $(seq 0 7); do
+              deg=$((i * 45))
+              set -- $(python3 -c "import math;d=math.radians($deg);print(round(0.5+4*math.sin(d),2), round(-3.5+4*math.cos(d),2))")
+              ax=$1; az=$2
+              echo "tp IngameA $ax 4 $az 0 0" > cmd
+              sleep 2
               shootB "$widB" "b-${tag}-$i"
+              echo "  $tag step $i: A at ($ax, 4, $az), $deg degrees around B at (0.5,4,-3.5), 4 blocks out"
             done
+            echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
           }
 
           results="$work/results.txt"; : > "$results"
 
-          echo "== custom cape + custom skin, A's own view"
-          sleep 5
-          shoot "$widA" "a-custom-cape"
+          echo "== library cloak + custom skin, A's own view (back, then front)"
+          sleep 6
+          shoot "$widA" "a-cape-back"
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          shoot "$widA" "a-cape-front"
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2 || true
           grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2
           bpass custom-cape
 
