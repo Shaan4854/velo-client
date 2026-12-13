@@ -179,11 +179,19 @@ jobs:
           echo "gamemode survival IngameA" > cmd; sleep 1
           echo "gamemode survival IngameB" > cmd; sleep 2
 
-          # ---- what the profile and the caches actually contain
+          # ---- what the profile and the caches actually contain (set +e: a missing file must not end the step)
+          set +e
           echo "== profile files under appA"
           find "$work/appA/.velo-client" -maxdepth 4 -name '*.json' -print 2>/dev/null | head -40
           echo "== active profile"
           cat "$work/appA/.velo-client/config/active-profile.json" 2>/dev/null || echo "(none)"
+          echo "== launcher cosmetics cache (first 800 bytes)"
+          head -c 800 "$work/appA/.velo-client/cache/cosmetics/launcher-catalog.json" 2>/dev/null || echo "(no launcher cache)"
+          echo
+          echo "== every file under cache/cosmetics"
+          find "$work/appA/.velo-client/cache/cosmetics" -type f 2>/dev/null | head -10 || true
+          echo "== any mod-side cosmetics cache?"
+          find "$work/appA" -type d -name '*cosmetic*' 2>/dev/null | head -10 || true
           echo "== saved profiles"
           for f in "$work/appA/.velo-client"/*/profiles/*.json "$work/appA/.velo-client"/profiles/*.json; do
             [ -f "$f" ] && { echo "--- $f"; head -c 1200 "$f"; echo; }
