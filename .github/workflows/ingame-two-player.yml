@@ -62,7 +62,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl-mesa0 imagemagick x11-apps python3-pil
+          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl-mesa0 imagemagick x11-apps xdotool python3-pil
 
       - name: Two clients, one world
         shell: bash
@@ -227,12 +227,29 @@ jobs:
           echo "gamemode survival IngameB" > cmd
           sleep 25
 
-          DISPLAY=:98 import -window root "$work/b-sees-a.png" 2>"$work/import-b.err" || true
-          DISPLAY=:99 import -window root "$work/a-sees-world.png" 2>"$work/import-a.err" || true
-          if [ ! -s "$work/b-sees-a.png" ]; then
-            echo "import failed, trying xwd"
-            DISPLAY=:98 xwd -root -silent > "$work/b.xwd" 2>/dev/null && convert "$work/b.xwd" "$work/b-sees-a.png" 2>/dev/null || true
-          fi
+          # The launcher window stays open on top of the game after it starts, so a root capture photographs the
+          # launcher, not Minecraft. Raise the game's own window and capture that window id instead; fall back to
+          # the root grab only when no Minecraft window is found.
+          grab_game() {
+            local disp="$1" out="$2" err="$3"
+            local wid=""
+            wid=$(DISPLAY="$disp" xdotool search --onlyvisible --name "Minecraft" 2>/dev/null | tail -1 || true)
+            if [ -n "$wid" ]; then
+              echo "capturing window $wid on $disp"
+              DISPLAY="$disp" xdotool windowactivate --sync "$wid" 2>/dev/null || true
+              sleep 2
+              DISPLAY="$disp" import -window "$wid" "$out" 2>"$err" || true
+            fi
+            if [ ! -s "$out" ]; then
+              echo "no Minecraft window on $disp (or capture failed), falling back to the root grab"
+              DISPLAY="$disp" import -window root "$out" 2>>"$err" || true
+            fi
+            if [ ! -s "$out" ]; then
+              DISPLAY="$disp" xwd -root -silent > "$out.xwd" 2>/dev/null && convert "$out.xwd" "$out" 2>/dev/null || true
+            fi
+          }
+          grab_game :98 "$work/b-sees-a.png" "$work/import-b.err"
+          grab_game :99 "$work/a-sees-world.png" "$work/import-a.err"
           ls -l "$work"/*.png 2>/dev/null || true
 
           if [ ! -s "$work/b-sees-a.png" ]; then
