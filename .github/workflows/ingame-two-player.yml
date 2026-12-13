@@ -106,6 +106,11 @@ jobs:
             inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
             if [ -z "$inst" ]; then fail 0 "profile created for $name" "no instance under $home/.velo-client/instances"; fi
             python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1])/"instance.json";d=json.loads(p.read_text());d["mcVersion"]="1.21.11";p.write_text(json.dumps(d,indent=2));print("instance",d.get("id"),"-> mcVersion",d["mcVersion"])' "$inst"
+            # The launcher drops velo/guide-pending into a new profile, and the mod opens the "Welcome to Velo" setup
+            # guide over the game a few seconds after joining - which is what covered the player in run 49061562053's
+            # frame. Delete the marker so the guide never opens and the world is visible.
+            find "$inst" -name guide-pending -delete 2>/dev/null || true
+            echo "guide-pending markers left: $(find "$inst" -name guide-pending | wc -l)"
             local keydir="$inst/config/velo-client"
             mkdir -p "$keydir"
             local secret
