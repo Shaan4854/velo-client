@@ -203,16 +203,10 @@ jobs:
           done
           [ -n "$capeid" ] || echo "no .velocape in the library after 30 s - the cape row will be recorded as unproven"
           echo "cape library id: ${capeid:-none}"
-          # B's facing is whatever the server gave it; put A four blocks along it so the frame cannot miss.
-          echo "data get entity IngameB Rotation" > cmd; sleep 2
-          brow=$(grep -a 'IngameB has the following entity data' server/server.log | tail -1)
-          echo "B rotation line: $brow"
-          ayaw=$(printf '%s' "$brow" | grep -o '\-\?[0-9]\+\.[0-9]\+f' | head -1 | tr -d 'f')
-          ayaw=${ayaw:-0}
-          set -- $(python3 -c "import math;y=float('$ayaw');print(round(0.5+4*(-math.sin(math.radians(y))),2), round(-3.5+4*math.cos(math.radians(y))),2))")
-          ax=$1; az=$2
-          echo "B yaw $ayaw -> A placed at ($ax, 4, $az), 4.0 blocks along B's facing"
-          echo "tp IngameA $ax 4 $az 0 0" > cmd; sleep 3
+          # B's own facing is not something the server will tell us reliably here (data get came back empty twice),
+          # so the B pass does not depend on it: A stays at (0.5, 4, 0.5) and B is moved to four positions four
+          # blocks away, one per compass side. Whichever way B faces, one of the four frames has A in view.
+          echo "B pass: A at (0.5,4,0.5), B tried at north/south/east/west four blocks away"
           shoot() { # window file
             DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true
             echo "  $2 from DISPLAY :99 window $1"
@@ -220,6 +214,16 @@ jobs:
           shootB() {
             DISPLAY=:98 import -window "$1" "$work/$2.png" 2>/dev/null || true
             echo "  $2 from DISPLAY :98 window $1"
+          }
+          bpass() { # tag : four frames, one per side
+            local tag=$1 dir spec
+            for spec in "n 0.5 4 -3.5" "s 0.5 4 4.5" "e 4.5 4 0.5" "w -3.5 4 0.5"; do
+              set -- $spec
+              dir=$1
+              echo "tp IngameB $2 $3 $4 0 0" > cmd; sleep 3
+              shootB "$widB" "b-${tag}-${dir}"
+            done
+            echo "B pass for $tag: four frames, B at $spec" >> "$work/bpass.txt"
           }
 
           # type:id pairs; every id here is from the live catalog
@@ -247,7 +251,7 @@ jobs:
             if [ -n "$drew" ]; then
               sleep 1
               shoot "$widA" "a-${t}-${id}"
-              shootB "$widB" "b-${t}-${id}"
+              bpass "${t}-${id}"
               echo "$t $id DREW ${drew##*] }" >> "$results"
             else
               why=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a 'Velo wings skip' | tail -1)
@@ -269,7 +273,7 @@ jobs:
               [ "${now:-0}" -gt "${joined:-0}" ] && break
               sleep 5
             done
-            echo "tp IngameA $ax 4 $az 0 0" > cmd; sleep 1
+            echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
             echo "gamemode survival IngameA" > cmd; sleep 6
             widA=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
             DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
@@ -282,11 +286,12 @@ jobs:
               [ -n "$drew" ] && break
             done
             shoot "$widA" "a-${pair}-restart"
-            shootB "$widB" "b-${pair}-restart"
+            bpass "${pair}-restart"
             if [ -n "$drew" ]; then echo "$pair restart DREW ${drew##*] }" >> "$results"
             else echo "$pair restart SKIP no line" >> "$results"; fi
           done
 
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 2
           echo "== B position at the end"
           echo "data get entity IngameB Pos" > cmd; sleep 1
           echo "data get entity IngameB Rotation" > cmd; sleep 1
