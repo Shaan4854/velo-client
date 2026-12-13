@@ -1,0 +1,254 @@
+name: Cosmetics final set (throwaway)
+
+# One session, two clients:
+#   - uploads a custom skin and a custom cape through the real API with A's own session token
+#   - equips the custom cape by its custom:<hash> id (usable() always accepts a custom cloak)
+#   - photographs A in third person, and B's view of A with a full 360 pan in 16 steps per item
+on:
+  push:
+    branches: [ci/cosmetics-diag]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  final:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WORKER_VERSION: a66f8ea1-42a6-4048-b68b-2f8c8c5fa075
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build the 1.21.11 mod jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -20
+          mkdir -p gamejars
+          jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          cp "$jar" gamejars/1.21.11.jar
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+
+      - name: Linux build deps for the launcher
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev libasound2-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libssl-dev pkg-config dpkg-dev cmake
+
+      - name: Build the launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-ingame-probe --java-home "$JAVA_HOME" 2>&1 | tail -30
+
+      - name: Xvfb, Mesa llvmpipe, ImageMagick, xdotool
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl1-mesa0 imagemagick x11-apps xdotool python3-pil \
+            || sudo apt-get install -y -qq xvfb imagemagick x11-apps xdotool python3-pil
+
+      - name: Final set
+        shell: bash
+        run: |
+          set -uo pipefail
+          set +e
+          base="https://velo-fork.shaaanansari786.workers.dev"
+          echo "WORKER VERSION UNDER TEST: $WORKER_VERSION"
+          exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
+          [ -n "$exe" ] || { echo "STAGE 0 FAIL - no launcher"; exit 1; }
+          exe=$(realpath "$exe")
+          work=$PWD/ingame; mkdir -p "$work/logs"
+          realhome=$(getent passwd "$(id -u)" | cut -d: -f6)
+
+          Xvfb :97 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          sleep 3
+
+          offline_uuid() { python3 -c 'import hashlib,sys;h=bytearray(hashlib.md5(("OfflinePlayer:"+sys.argv[1]).encode()).digest());h[6]=(h[6]&0x0f)|0x30;h[8]=(h[8]&0x3f)|0x80;print(h.hex())' "$1"; }
+          prepare() { # name home
+            local name=$1 home=$2
+            mkdir -p "$home"
+            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
+            local inst; inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+            [ -n "$inst" ] || { echo "STAGE 0 FAIL - no instance for $name"; exit 1; }
+            python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1])/"instance.json";d=json.loads(p.read_text());d["mcVersion"]="1.21.11";p.write_text(json.dumps(d,indent=2))' "$inst"
+            find "$inst" -name guide-pending -delete 2>/dev/null || true
+            mkdir -p "$inst/config/velo-client"
+            local secret; secret=$(python3 -c 'import uuid; print(uuid.uuid4().hex + uuid.uuid4().hex)')
+            printf '%s' "$secret" > "$inst/config/velo-client/offline-identity.key"
+            printf '%s' "$secret" > "$home/offline-identity.key"
+          }
+          claim() { # name uuid secret -> prints token
+            curl -s -A 'VeloClientLauncher/1.6.7.3' -X POST "$base/v1/session/offline-claim" -H 'content-type: application/json' \
+              -d "$(python3 -c 'import json,sys;print(json.dumps({"uuid":sys.argv[1],"username":sys.argv[2],"secret":sys.argv[3],"kind":"game"}))' "$2" "$1" "$3")" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("sessionToken",""))'
+          }
+
+          prepare IngameA "$work/appA"
+          prepare IngameB "$work/appB"
+          uuidA=$(offline_uuid IngameA); uuidB=$(offline_uuid IngameB)
+          tokA=$(claim IngameA "$uuidA" "$(cat "$work/appA/offline-identity.key")")
+          claim IngameB "$uuidB" "$(cat "$work/appB/offline-identity.key")" >/dev/null
+          echo "A uuid $uuidA, session ${tokA:+ok}"
+
+          # ---- a distinctive skin and a distinctive cloak, made here and uploaded through the real routes
+          python3 ci/mkart.py /tmp/skin.png /tmp/cape.png
+          skinresp=$(curl -s -A 'VeloClientLauncher/1.6.7.3' -X POST "$base/v1/skin/upload?slim=0" -H "authorization: Bearer $tokA" -H 'content-type: image/png' --data-binary @/tmp/skin.png)
+          caperesp=$(curl -s -A 'VeloClientLauncher/1.6.7.3' -X POST "$base/v1/cape/upload" -H "authorization: Bearer $tokA" -H 'content-type: image/png' --data-binary @/tmp/cape.png)
+          echo "skin upload: $skinresp"
+          echo "cape upload: $caperesp"
+          capeid=$(printf '%s' "$caperesp" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("capeId",""))')
+          echo "custom cape id: $capeid"
+
+          # ---- a custom cloak is always usable() (no wallet, no ownership), so equip it by its custom: id
+          for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
+            mkdir -p "$root/config/accounts/$uuidA"
+            printf '{"equippedCapeId":"%s"}' "$capeid" > "$root/config/cosmetics-cape.json"
+            printf '{"equippedCapeId":"%s"}' "$capeid" > "$root/config/accounts/$uuidA/cosmetics-cape.json"
+          done
+          echo "cape config: $(cat "$work/appA/.velo-client/config/cosmetics-cape.json")"
+
+          mkdir -p "$work/server" && cd "$work/server"
+          serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
+          curl -sL -o server.jar "$serverurl"
+          echo "eula=true" > eula.txt
+          printf '%s\n' 'online-mode=false' 'enforce-secure-profile=false' 'level-type=minecraft\:flat' 'level-seed=1' \
+            'spawn-protection=0' 'view-distance=6' 'simulation-distance=4' 'max-players=4' 'motd=final' > server.properties
+          mkfifo cmd
+          ( tail -f cmd | java -Xmx1600M -jar server.jar nogui > server.log 2>&1 ) &
+          for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
+          grep -q 'Done (' server.log || { tail -30 server.log; echo "STAGE 1 FAIL"; exit 1; }
+          echo "STAGE 1 PASS - server up"; sleep 5
+          echo "gamerule doDaylightCycle false" > cmd; sleep 1
+          echo "difficulty peaceful" > cmd; sleep 1
+          echo "time set noon" > cmd; sleep 2
+          cd "$work"
+
+          instA=$(ls -d "$work"/appA/.velo-client/instances/*/ | head -1)
+          instB=$(ls -d "$work"/appB/.velo-client/instances/*/ | head -1)
+          logA="$instA/logs/latest.log"
+          launch() {
+            local id; id=$(basename "$4")
+            HOME="$2" DISPLAY="$3" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$1" \
+              JAVA_TOOL_OPTIONS="-Dvelo.sweep=1 -Dvelo.sweep.emote=air_guitar" \
+              VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
+              setsid nohup "$exe" >"$work/$1.launcher.out" 2>&1 &
+            echo $!
+          }
+          pidB=$(launch IngameB "$work/appB" :98 "$instB")
+          for i in $(seq 1 40); do grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
+          pidA=$(launch IngameA "$work/appA" :99 "$instA")
+          for i in $(seq 1 40); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
+          grep -q 'IngameA joined the game' "$work/server/server.log" || { echo "STAGE 2 FAIL"; exit 1; }
+          echo "STAGE 2 PASS - both in the world"
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
+          echo "tp IngameB 0.5 4 -3.5 0 0" > cmd; sleep 1
+          echo "gamemode survival IngameA" > cmd; sleep 1
+          echo "gamemode survival IngameB" > cmd; sleep 3
+
+          widA=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
+          widB=$(DISPLAY=:98 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
+          echo "windows A=$widA B=$widB"
+          DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
+          DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 3
+
+          shoot() { DISPLAY=:99 import -window "$1" "$work/$2.png" 2>/dev/null || true; echo "  $2 from :99 window $1"; }
+          shootB() { DISPLAY=:98 import -window "$1" "$work/$2.png" 2>/dev/null || true; echo "  $2 from :98 window $1"; }
+          # a full 360 in 16 steps: whatever B is facing to begin with, one frame looks at A
+          bpass() { # tag
+            local tag=$1 i
+            DISPLAY=:98 xdotool windowactivate --sync "$widB" 2>/dev/null || true
+            for i in $(seq 0 15); do
+              DISPLAY=:98 xdotool mousemove_relative --sync 160 0 2>/dev/null || true
+              sleep 1
+              shootB "$widB" "b-${tag}-$i"
+            done
+          }
+
+          results="$work/results.txt"; : > "$results"
+
+          echo "== custom cape + custom skin, A's own view"
+          sleep 5
+          shoot "$widA" "a-custom-cape"
+          grep -a 'Velo cosmetic drew: cape' "$logA" | tail -2
+          bpass custom-cape
+
+          echo "== wait for the wallet, then the library cloak preview"
+          for i in $(seq 1 20); do grep -aq 'store/wallet -> 200' "$logA" && break; sleep 3; done
+          if grep -aq 'store/wallet -> 200' "$logA"; then echo "wallet loaded: $(grep -a 'store/wallet -> 200' "$logA" | tail -1)"; else echo "wallet never answered in this client"; fi
+
+          setitem() { # type id
+            local t=$1 id=$2 root
+            for root in "$work/appA/.velo-client" "$realhome/.velo-client"; do
+              mkdir -p "$root/config/accounts/$uuidA"
+              case "$t" in
+                wear) printf '{"slots":{"head":"%s"}}' "$id" > "$root/config/cosmetics-wear.json"
+                      printf '{"slots":{"head":"%s"}}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wear.json" ;;
+                aura) printf '{"auraId":"%s"}' "$id" > "$root/config/cosmetics-aura.json"
+                      printf '{"auraId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-aura.json" ;;
+                wings) printf '{"wingsId":"%s"}' "$id" > "$root/config/cosmetics-wings.json"
+                       printf '{"wingsId":"%s"}' "$id" > "$root/config/accounts/$uuidA/cosmetics-wings.json" ;;
+              esac
+            done
+          }
+          for pair in wear:antlers aura:aurora wings:amethyst; do
+            t=${pair%%:*}; id=${pair#*:}
+            before=$(wc -l < "$logA" 2>/dev/null || echo 0)
+            setitem "$t" "$id"
+            echo "== $t:$id"
+            drew=""
+            for i in $(seq 1 10); do
+              sleep 2
+              drew=$(tail -n +"$before" "$logA" 2>/dev/null | grep -a "drew: $t \|DREW $id" | head -1)
+              [ -n "$drew" ] && break
+            done
+            if [ -n "$drew" ]; then echo "$t $id DREW" >> "$results"; else echo "$t $id SKIP" >> "$results"; fi
+            shoot "$widA" "a-${t}-${id}"
+            bpass "${t}-${id}"
+          done
+          echo "== emote (dev-harness preview through Emotes.setPreview)"
+          for i in $(seq 1 12); do
+            sleep 2
+            grep -aq 'sweep preview: emote' "$logA" && break
+          done
+          grep -a 'sweep preview: emote' "$logA" | tail -1
+          for i in $(seq 1 4); do
+            sleep 1
+            shoot "$widA" "a-emote-air_guitar-$i"
+          done
+          bpass emote-air_guitar
+
+          echo "== results"; cat "$results"
+
+          cp "$logA" "$work/logs/a-latest.log" 2>/dev/null || true
+          cp "$instB/logs/latest.log" "$work/logs/b-latest.log" 2>/dev/null || true
+          echo "== client lines"
+          grep -a 'Velo cosmetic drew\|store call\|heartbeat' "$logA" 2>/dev/null | tail -20 || true
+          echo "STAGE 9 - done"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cosmetics-final
+          path: |
+            ingame/*.png
+            ingame/results.txt
+            ingame/logs/*
+          if-no-files-found: warn

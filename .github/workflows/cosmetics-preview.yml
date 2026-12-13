@@ -3,8 +3,6 @@ name: Cosmetics preview harness (throwaway)
 # One client, no config files: -Dvelo.sweep=1 makes the client itself drive each renderer through its preview
 # path a few seconds apart (cape, then pet, then a forced kill effect), and this job photographs each step.
 on:
-  push:
-    branches: [ci/cosmetics-diag]
   workflow_dispatch:
 
 permissions:
