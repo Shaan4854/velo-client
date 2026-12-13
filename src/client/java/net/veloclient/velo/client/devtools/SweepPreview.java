@@ -76,7 +76,7 @@ public final class SweepPreview {
 				VeloClient.LOGGER.warn("Velo sweep cape: failed {}", e.toString());
 			}
 		}
-		if (cape && !storeDone && ticks >= 700 && net.veloclient.velo.client.network.StoreClient.walletLoaded()) {
+		if (cape && !storeDone && ticks >= 1000 && net.veloclient.velo.client.network.StoreClient.walletLoaded()) {
 			storeDone = true;
 			try {
 				var owned = net.veloclient.velo.client.cosmetics.CapeManager.allBundles().values().stream()
