@@ -40,8 +40,6 @@ public final class WearFeatureRenderer extends net.minecraft.client.render.entit
 		});
 	}
 
-	@Override
-
 	/** Diagnostic sweep only: one line per drawn cosmetic, at most once every 2 s per id. */
 	private static final java.util.Map<String, Long> VELO_DREW = new java.util.HashMap<>();
 
@@ -57,6 +55,8 @@ public final class WearFeatureRenderer extends net.minecraft.client.render.entit
 		VELO_DREW.put(type + id, now);
 		net.veloclient.velo.VeloClient.LOGGER.warn("Velo cosmetic drew: {} {}", type, id);
 	}
+	@Override
+
 	public void render(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue, int light,
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
