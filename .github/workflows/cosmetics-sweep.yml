@@ -172,8 +172,12 @@ jobs:
           echo "data get entity IngameB Pos" > cmd; sleep 1
           echo "== positions"; grep -a 'has the following entity data' server/server.log | tail -2
 
-          widA=$(DISPLAY=:99 xdotool search --onlyvisible --name "Minecraft" | tail -1)
-          widB=$(DISPLAY=:98 xdotool search --onlyvisible --name "Minecraft" | tail -1)
+          set +e
+          widA=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
+          [ -n "$widA" ] || widA=$(DISPLAY=:99 xdotool search --name "." 2>/dev/null | tail -1)
+          widB=$(DISPLAY=:98 xdotool search --name "Minecraft" 2>/dev/null | tail -1)
+          [ -n "$widB" ] || widB=$(DISPLAY=:98 xdotool search --name "." 2>/dev/null | tail -1)
+          echo "window A=$widA  window B=$widB"
           DISPLAY=:99 xdotool windowactivate --sync "$widA" 2>/dev/null || true
           DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
           DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
