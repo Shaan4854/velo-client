@@ -174,17 +174,29 @@ jobs:
           # A player client keeps its own rotation, so a server-side yaw change does not stick and the caret
           # vector follows the console's rotation, not B's. So walk A around B in eight steps instead, at B's own
           # height via execute at, and let the frame that shows A in the middle be the one that gets used.
-          bpass() { # tag - 16 steps of 22.5 degrees, so one of them is within 11 degrees of B's own facing
+          # B's client keeps its own rotation, so instead of moving A around B's unknown facing, an invisible
+          # armor stand is spawned at A and B is teleported facing it; the stand is removed before the shot.
+          bpass() { # tag
             local tag=$1 i
-            for i in $(seq 0 15); do
-              set -- $(python3 -c "import math;d=math.radians($i*22.5);print(round(-1.6*math.sin(d),2), round(1.6*math.cos(d),2))")
+            for i in $(seq 0 7); do
+              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-1.6*math.sin(d),2), round(1.6*math.cos(d),2))")
               echo "execute at IngameB run tp IngameA ~$1 ~ ~$2" > cmd
-              sleep 2
+              sleep 1
+              echo "data get entity IngameA Pos" > cmd
+              sleep 1
+              echo "execute at IngameA run summon armor_stand ~ ~1 ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
+              sleep 1
+              echo "execute at IngameB run tp IngameB ~ ~ ~ facing entity @e[tag=aim,limit=1,sort=nearest] eyes" > cmd
+              sleep 1
+              echo "kill @e[tag=aim]" > cmd
+              sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag step $i: A 1.6 blocks from B at $((i*45/2)) degrees, B's own height"
+              echo "  $tag step $i: A 1.6 blocks out at $((i*45)) degrees, B turned to face the stand at A, stand removed"
             done
           }
 
+          echo "gamerule doDaylightCycle false" > cmd; sleep 1
+          echo "time set noon" > cmd; sleep 2
           results="$work/results.txt"; : > "$results"
 
           echo "== library cloak, A's own view: the client imports and equips it (dev harness), then back and front"
