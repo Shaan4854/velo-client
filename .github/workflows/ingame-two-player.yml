@@ -159,10 +159,15 @@ jobs:
           for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
           if ! grep -q 'Done (' server.log 2>/dev/null; then echo "== server.log"; tail -30 server.log; fail 1 "server started" "no 'Done (' line in 120 s"; fi
           echo "STAGE 1 PASS - vanilla 1.21.11 server up on localhost:25565 - $(grep -m1 'Done (' server.log)"
-          echo "gamerule doDaylightCycle false" > cmd
-          echo "time set noon" > cmd
-          echo "gamerule doMobSpawning false" > cmd
-          echo "weather clear" > cmd
+          # one at a time, a moment after the server says Done: sending them back to back straight away had the
+          # gamerules rejected ("Incorrect argument for command") while time and weather went through
+          sleep 5
+          echo "gamerule doDaylightCycle false" > cmd; sleep 1
+          echo "gamerule doMobSpawning false" > cmd; sleep 1
+          echo "difficulty peaceful" > cmd; sleep 1
+          echo "weather clear" > cmd; sleep 1
+          echo "time set noon" > cmd; sleep 2
+          tail -6 server.log
           cd "$work"
 
           # :99 (A) and :98 (B) were started above, before the first launcher run.
@@ -216,8 +221,9 @@ jobs:
           echo "STAGE 4 PASS - B is in the world too - $(grep -m1 'IngameB joined the game' "$work/server/server.log")"
 
           # B three blocks behind A, both looking south: B sees A's back, which is where wings are.
-          echo "tp IngameA 0.5 4 0.5 0 0" > cmd
-          echo "tp IngameB 0.5 4 -3.5 0 0" > cmd
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 2
+          echo "tp IngameB 0.5 4 -3.5 0 0" > cmd; sleep 2
+          echo "time set noon" > cmd
           sleep 5
           echo "gamemode survival IngameA" > cmd
           echo "gamemode survival IngameB" > cmd
