@@ -33,6 +33,20 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	private record Posed(WingModel model, long nanos, float[][] geometry) {
 	}
 
+	/** Diagnostic run only: name the silent return point, at most once every 2 s each. */
+	private static final java.util.Map<String, Long> SKIP_LOGGED = new java.util.HashMap<>();
+
+	private static void skip(String why, net.minecraft.entity.player.PlayerEntity player, String id) {
+		long now = System.currentTimeMillis();
+		Long last = SKIP_LOGGED.get(why);
+		if (last != null && now - last < 2000L) {
+			return;
+		}
+		SKIP_LOGGED.put(why, now);
+		net.veloclient.velo.VeloClient.LOGGER.warn("Velo wings skip: {} (player={}, id={})", why,
+				player == null ? "?" : player.getGameProfile().name(), id);
+	}
+
 	private final java.util.Map<Integer, Posed> posedCache = new java.util.HashMap<>();
 	/** Glow colours per posed geometry (same lifetime as {@link #posed}). Render thread. */
 	private static final java.util.Map<float[][], int[][]> GLOW_COLORS = new java.util.WeakHashMap<>();
@@ -78,6 +92,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
 		if (state.invisible) {
+			skip("invisible", null, null);
 			return;
 		}
 		// The title screen's menu avatar has no entity: it's you, standing still.
@@ -85,6 +100,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		net.minecraft.entity.player.PlayerEntity player = menu || client.world == null ? null
 				: client.world.getEntityById(state.id) instanceof net.minecraft.entity.player.PlayerEntity p ? p : null;
 		if (player == null && !menu) {
+			skip("no-entity-in-world", null, null);
 			return;
 		}
 		boolean self = menu || player == client.player;
@@ -94,14 +110,25 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		String id = worn == null ? null : worn.id();
 		// Wings module: hidden for you or for others (previews always show).
 		if (tag == null && !menu && !net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self)) {
+			skip("module-hidden", player, id);
 			return;
 		}
-		if (id == null || tag == null && player != null && player.getEquippedStack(net.minecraft.entity.EquipmentSlot.CHEST).getItem() == net.minecraft.item.Items.ELYTRA) {
+		if (id == null) {
+			skip("no-worn-id", player, null);
+			return;
+		}
+		if (tag == null && player != null && player.getEquippedStack(net.minecraft.entity.EquipmentSlot.CHEST).getItem() == net.minecraft.item.Items.ELYTRA) {
+			skip("elytra", player, id);
 			return;
 		}
 		var type = WingsManager.type(id).orElse(null);
-		WingModel model = type == null ? null : WingsManager.model(id);
+		if (type == null) {
+			skip("type-empty", player, id);
+			return;
+		}
+		WingModel model = WingsManager.model(id);
 		if (model == null) {
+			skip("model-null", player, id);
 			return;
 		}
 		WingAnimator.Motion motion = net.veloclient.velo.client.cosmetics.wings.WingsPreview.Showcase.IDLE.motion;
@@ -117,6 +144,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 			// Flapping off: the wings rest as if standing still.
 			motion = new WingAnimator.Motion(0, 0, true, false, false, false, false);
 		}
+		skip("DREW " + type.id(), player, id);
 		WingAnimator.Pose pose = WingAnimator.pose(tag != null ? tag.key() : state.id, motion, type.style(), worn.settings(), type.id());
 		// Light Cosmetics (Performance Boost): just the wingbeat - no moving arms, glow, shine or particles.
 		// Cosmetics Quality: the Lite version (just the wingbeat - no glow, shine or particles) where it decides so.
@@ -246,6 +274,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		net.minecraft.world.entity.player.Player player = menu || client.level == null ? null
 				: client.level.getEntity(state.id) instanceof net.minecraft.world.entity.player.Player p ? p : null;
 		if (player == null && !menu) {
+			skip("no-entity-in-world", null, null);
 			return;
 		}
 		boolean self = menu || player == client.player;
@@ -255,14 +284,20 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		String id = worn == null ? null : worn.id();
 		// Wings module: hidden for you or for others (previews always show).
 		if (tag == null && !menu && !net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self)) {
+			skip("module-hidden", player, id);
 			return;
 		}
 		if (id == null || tag == null && player != null && player.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).getItem() == net.minecraft.world.item.Items.ELYTRA) {
 			return;
 		}
 		var type = WingsManager.type(id).orElse(null);
-		WingModel model = type == null ? null : WingsManager.model(id);
+		if (type == null) {
+			skip("type-empty", player, id);
+			return;
+		}
+		WingModel model = WingsManager.model(id);
 		if (model == null) {
+			skip("model-null", player, id);
 			return;
 		}
 		WingAnimator.Motion motion = net.veloclient.velo.client.cosmetics.wings.WingsPreview.Showcase.IDLE.motion;
@@ -278,6 +313,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 			// Flapping off: the wings rest as if standing still.
 			motion = new WingAnimator.Motion(0, 0, true, false, false, false, false);
 		}
+		skip("DREW " + type.id(), player, id);
 		WingAnimator.Pose pose = WingAnimator.pose(tag != null ? tag.key() : state.id, motion, type.style(), worn.settings(), type.id());
 		// Light Cosmetics (Performance Boost): just the wingbeat - no moving arms, glow, shine or particles.
 		// Cosmetics Quality: the Lite version (just the wingbeat - no glow, shine or particles) where it decides so.

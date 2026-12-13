@@ -729,6 +729,10 @@ public final class StoreClient {
 
 	private static JsonObject send(HttpRequest request) throws Exception {
 		HttpResponse<String> response = VeloServerClient.HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+		String path = request.uri().getPath();
+		if (path.startsWith("/v1/store/") || path.startsWith("/v1/rewards")) {
+			net.veloclient.velo.VeloClient.LOGGER.warn("Velo store call: {} {} -> {}", request.method(), path, response.statusCode());
+		}
 		if (response.statusCode() / 100 != 2) {
 			throw new VeloServerClient.HttpStatusException(response.statusCode(), response.body());
 		}
