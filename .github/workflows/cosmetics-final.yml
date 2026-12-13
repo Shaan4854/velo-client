@@ -180,7 +180,7 @@ jobs:
           bpass() { # tag
             local tag=$1 i
             for i in $(seq 0 7); do
-              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-2.4*math.sin(d),2), round(2.4*math.cos(d),2))")
+              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-1.6*math.sin(d),2), round(1.6*math.cos(d),2))")
               echo "time set noon" > cmd; sleep 1
               echo "time query daytime" > cmd; sleep 1
               echo "execute at IngameB run tp IngameA ~$1 ~ ~$2" > cmd
@@ -189,7 +189,7 @@ jobs:
               sleep 1
               echo "  $tag step $i: A asked to ($1, ~, $2) from B, at $((i*45)) degrees"
               tail -4 "$work/server/server.log" | grep -a -E 'daytime|entity data' || true
-              echo "execute at IngameA run summon armor_stand ~ ~1 ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
+              echo "execute at IngameA run summon armor_stand ~ ~ ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
               sleep 1
               echo "execute at IngameB run tp IngameB ~ ~ ~ facing entity @e[tag=aim,limit=1,sort=nearest] eyes" > cmd
               sleep 1
