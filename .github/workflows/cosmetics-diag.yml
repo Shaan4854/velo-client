@@ -7,8 +7,6 @@ name: Cosmetics diagnostic (throwaway)
 # Both clients stay in the world for three minutes so a Worker tail can see the heartbeat and the
 # cosmetics/of calls while they happen.
 on:
-  push:
-    branches: [ci/cosmetics-diag]
   workflow_dispatch:
 
 permissions:
