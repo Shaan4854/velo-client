@@ -198,14 +198,22 @@ jobs:
           fi
           ls -l "$work"/a-third-person-*.png 2>/dev/null || echo "no A third-person frames"
 
-          # ---- B's view of A
+          # ---- B's view of A. A is at (0.5, 4, 0.5); B stands 3 blocks away and is turned to face A twice, at
+          # yaw 0 and yaw 180, because a frame with an empty field proves nothing either way.
+          echo "tp IngameA 0.5 4 0.5 0 0" > cmd; sleep 1
+          echo "tp IngameB 0.5 4 -2.5 0 0" > cmd; sleep 3
           widB=$(DISPLAY=:98 xdotool search --onlyvisible --name "Minecraft" 2>/dev/null | tail -1 || true)
           if [ -n "$widB" ]; then
             DISPLAY=:98 xdotool windowactivate --sync "$widB" 2>/dev/null || true
             sleep 1
-            DISPLAY=:98 import -window "$widB" "$work/b-sees-a.png" 2>/dev/null || true
+            DISPLAY=:98 import -window "$widB" "$work/b-sees-a-yaw0.png" 2>/dev/null || true
           fi
-          ls -l "$work"/b-sees-a.png 2>/dev/null || echo "no B frame"
+          echo "tp IngameB 0.5 4 -2.5 180 0" > cmd; sleep 3
+          if [ -n "$widB" ]; then
+            DISPLAY=:98 import -window "$widB" "$work/b-sees-a-yaw180.png" 2>/dev/null || true
+          fi
+          echo "B camera: yaw 0 then yaw 180, three blocks from A, both frames kept"
+          ls -l "$work"/b-sees-a-*.png 2>/dev/null || echo "no B frames"
 
           # ---- the equipped id must survive a client restart: stop A, start it again, look again
           echo "== restarting A to prove the equipped id persists"
@@ -228,6 +236,16 @@ jobs:
             DISPLAY=:99 import -window "$widA" "$work/a-after-restart.png" 2>/dev/null || true
           fi
           ls -l "$work"/a-after-restart.png 2>/dev/null || echo "no after-restart frame"
+
+          # ---- did any art ever land on disk?
+          echo "== cosmetics cache: files"
+          ls "$work/appA/.velo-client/cache/cosmetics/files" 2>/dev/null | wc -l
+          ls -l "$work/appA/.velo-client/cache/cosmetics/files" 2>/dev/null | head -10
+          echo "== cosmetics cache: catalog file"
+          ls -l "$work/appA/.velo-client/cache/cosmetics/catalog.json" 2>/dev/null || echo "(no catalog.json)"
+          head -c 200 "$work/appA/.velo-client/cache/cosmetics/catalog.json" 2>/dev/null; echo
+          echo "== every directory under cache/cosmetics"
+          find "$work/appA/.velo-client/cache/cosmetics" -maxdepth 2 -type d 2>/dev/null | head -10
 
           # ---- what the Worker says A wears (informational; a stale token answers {})
           echo "== cosmetics/of for A"

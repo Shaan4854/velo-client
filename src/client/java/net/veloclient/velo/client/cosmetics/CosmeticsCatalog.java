@@ -115,7 +115,7 @@ public final class CosmeticsCatalog {
 					apply(JsonParser.parseString(Files.readString(cached, StandardCharsets.UTF_8)).getAsJsonObject());
 				}
 			} catch (Exception e) {
-				VeloClient.LOGGER.debug("Couldn't read the cached cosmetics catalog", e);
+				VeloClient.LOGGER.warn("Couldn't read the cached cosmetics catalog", e);
 			}
 		}
 		long now = System.currentTimeMillis();
@@ -130,6 +130,7 @@ public final class CosmeticsCatalog {
 				apply(json);
 				Files.createDirectories(cacheDir());
 				Files.writeString(cacheDir().resolve("catalog.json"), body, StandardCharsets.UTF_8);
+				VeloClient.LOGGER.warn("Velo cosmetics: catalog loaded, {} items", items.size());
 				// Fetch the art of everything listed now, so cards and models are there when needed - for cloaks with a card
 				// only the card: the full 2048 px GIFs (~8 MB each, 170 MB for all) come when one is worn or opened.
 				for (Item item : items.values()) {
@@ -141,7 +142,7 @@ public final class CosmeticsCatalog {
 				RemoteAssets.prefetchPublic("textures/pets/thumb/");
 				RemoteAssets.prefetchOwned();
 			} catch (Exception e) {
-				VeloClient.LOGGER.debug("Couldn't load the cosmetics catalog: {}", e.toString());
+				VeloClient.LOGGER.warn("Couldn't load the cosmetics catalog: {}", e.toString());
 			}
 		});
 	}
@@ -188,7 +189,7 @@ public final class CosmeticsCatalog {
 				item.files().values().forEach(CosmeticsCatalog::file); // someone wears it: the full art is needed
 				version++;
 			} catch (Exception e) {
-				VeloClient.LOGGER.debug("Couldn't look up cosmetic {}: {}", id, e.toString());
+				VeloClient.LOGGER.warn("Couldn't look up cosmetic {}: {}", id, e.toString());
 			}
 		});
 	}
@@ -270,12 +271,13 @@ public final class CosmeticsCatalog {
 					Files.deleteIfExists(preview);
 				}
 				pending.remove(sha256);
+				VeloClient.LOGGER.warn("Velo cosmetics: downloaded file {} ({} bytes)", sha256, bytes.length);
 				version++;
 				// An owned server-only cape can be put in the library now.
 				net.veloclient.velo.client.store.StoreRestore.scheduleRestore();
 			} catch (Exception e) {
 				pending.put(sha256, System.currentTimeMillis());
-				VeloClient.LOGGER.debug("Couldn't download cosmetic file {}: {}", sha256, e.toString());
+				VeloClient.LOGGER.warn("Couldn't download cosmetic file {}: {}", sha256, e.toString());
 			}
 		});
 		return allowPreview && previewAge >= 0 ? preview : null;
