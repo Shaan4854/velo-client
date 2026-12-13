@@ -38,16 +38,21 @@ public final class SweepPreview {
 		ticks++;
 		switch (step) {
 			case 0 -> {
-				if (ticks >= 120) { // ~6 s in the world
-					String id = CapeManager.library().keySet().stream().findFirst().orElse(null);
+				// the cloak library fills in when the client has restored what this account owns, so poll it
+				// instead of guessing a delay; give up after ~30 s and say so
+				if (ticks >= 40 && ticks % 20 == 0) {
+					var library = CapeManager.library();
+					String id = library.keySet().stream().findFirst().orElse(null);
 					if (id != null) {
-						CapeManager.setPreviewOverride(CapeManager.library().get(id));
-						VeloClient.LOGGER.warn("Velo sweep preview: cape {} (library id {})", id, id);
-					} else {
-						VeloClient.LOGGER.warn("Velo sweep preview: cape - the library is empty, nothing to preview");
+						CapeManager.setPreviewOverride(library.get(id));
+						VeloClient.LOGGER.warn("Velo sweep preview: cape {} (library id {}, {} bundles)", id, id, library.size());
+						step = 1;
+						ticks = 0;
+					} else if (ticks >= 600) {
+						VeloClient.LOGGER.warn("Velo sweep preview: cape - the library stayed empty for 30 s");
+						step = 1;
+						ticks = 0;
 					}
-					step = 1;
-					ticks = 0;
 				}
 			}
 			case 1 -> {

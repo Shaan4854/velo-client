@@ -126,7 +126,7 @@ jobs:
           DISPLAY=:99 xdotool key F5 2>/dev/null || true; sleep 2
 
           # the harness steps itself every ~6 s: cape, then pet, then a forced kill effect
-          for i in $(seq 1 12); do
+          for i in $(seq 1 18); do
             sleep 3
             DISPLAY=:99 import -window "$wid" "$work/sweep-$i.png" 2>/dev/null || true
             echo "shot sweep-$i at $(date -u +%H:%M:%SZ)"
