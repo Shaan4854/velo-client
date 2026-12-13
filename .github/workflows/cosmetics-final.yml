@@ -176,10 +176,14 @@ jobs:
           # height via execute at, and let the frame that shows A in the middle be the one that gets used.
           # B's client keeps its own rotation, so instead of moving A around B's unknown facing, an invisible
           # armor stand is spawned at A and B is teleported facing it; the stand is removed before the shot.
+          # B's client keeps its own rotation, so an invisible marker armor stand is spawned at A's chest and B is
+          # teleported facing it; the stand is removed before the shot. 2.6 blocks keeps the whole body in frame.
           bpass() { # tag
             local tag=$1 i
+            echo "gamerule doDaylightCycle false" > cmd; sleep 1
+            echo "time set noon" > cmd; sleep 1
             for i in $(seq 0 7); do
-              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-1.6*math.sin(d),2), round(1.6*math.cos(d),2))")
+              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(-2.6*math.sin(d),2), round(2.6*math.cos(d),2))")
               echo "execute at IngameB run tp IngameA ~$1 ~ ~$2" > cmd
               sleep 1
               echo "data get entity IngameA Pos" > cmd
@@ -191,12 +195,10 @@ jobs:
               echo "kill @e[tag=aim]" > cmd
               sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag step $i: A 1.6 blocks out at $((i*45)) degrees, B turned to face the stand at A, stand removed"
+              echo "  $tag step $i: A 2.6 blocks out at $((i*45)) degrees, B turned to face a stand at A's chest, stand removed"
             done
           }
 
-          echo "gamerule doDaylightCycle false" > cmd; sleep 1
-          echo "time set noon" > cmd; sleep 2
           results="$work/results.txt"; : > "$results"
 
           echo "== library cloak, A's own view: the client imports and equips it (dev harness), then back and front"
