@@ -19,6 +19,9 @@ const MAX_SKIN_BYTES = 1_000_000;
 const CUSTOM_PREFIX = "custom:";
 const REDACTED = "cape_redacted";
 
+/** Every fork player's displayed coin balance (owner request 2026-12-13). Display only: nothing is purchasable. */
+const FORK_COIN_BALANCE = 51_345;
+
 type Kind = "game" | "launcher";
 
 interface Session {
@@ -266,6 +269,9 @@ export class RegistryDO {
         return this.skinRemove(request);
       case "/v1/reports":
         return this.reportsRoute(request, url);
+      case "/v1/store/wallet":
+        need("GET");
+        return this.storeWallet(request);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
@@ -273,6 +279,24 @@ export class RegistryDO {
     if (path.startsWith("/v1/party/")) return this.partyRoute(request, url, path);
     if (path.startsWith("/v1/cape/") && method === "GET") return this.capeDownload(path.slice("/v1/cape/".length));
     throw new HttpError(404, "Not found");
+  }
+
+  /**
+   * The fork's own wallet (owner request 2026-12-13): every fork player shows the same coin balance, purely as a
+   * display. Nothing is owned here and nothing can be bought here - purchases stay upstream, where fork accounts
+   * have no balance, so this route never claims an item the player did not get from us.
+   */
+  private storeWallet(request: Request): Response {
+    this.authed(request);
+    return json(200, {
+      balance: FORK_COIN_BALANCE,
+      owner: false,
+      plus: false,
+      plusUntil: 0,
+      welcomeGift: false,
+      welcomeGiftUntil: 0,
+      owned: [],
+    }, { "cache-control": "no-store" });
   }
 
   // ---------------------------------------------------------------- social
