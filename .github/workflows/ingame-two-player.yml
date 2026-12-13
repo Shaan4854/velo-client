@@ -149,8 +149,11 @@ jobs:
           echo "server jar: $serverurl"
           curl -sL -o server.jar "$serverurl"
           echo "eula=true" > eula.txt
-          printf '%s\n' 'online-mode=false' 'level-type=minecraft\:flat' 'level-seed=1' 'spawn-protection=0' \
-            'view-distance=6' 'simulation-distance=4' 'max-players=4' 'motd=ingame-probe' > server.properties
+          # enforce-secure-profile: a vanilla server defaults it to true and then refuses an offline account, which
+          # has no Mojang chat keys - the client sat on "Connecting to localhost, 25565" and never joined (run
+          # 49050266973).
+          printf '%s\n' 'online-mode=false' 'enforce-secure-profile=false' 'level-type=minecraft\:flat' 'level-seed=1' \
+            'spawn-protection=0' 'view-distance=6' 'simulation-distance=4' 'max-players=4' 'motd=ingame-probe' > server.properties
           mkfifo cmd
           ( tail -f cmd | java -Xmx1600M -jar server.jar nogui > server.log 2>&1 ) &
           for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
@@ -183,6 +186,7 @@ jobs:
           for i in $(seq 1 60); do grep -q 'IngameA joined the game' server.log 2>/dev/null && break; sleep 5; if [ "$i" = "24" ]; then echo "== 120 s in, no join yet: A's launcher log"; tail -25 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null; fi; done
           if ! grep -q 'IngameA joined the game' server.log 2>/dev/null; then
             echo "== A game log"; tail -40 "$instA"/logs/latest.log 2>/dev/null || echo "(no latest.log)"
+            echo "== server log (last 30)"; tail -30 "$work/server/server.log" 2>/dev/null
             echo "== A launcher log"; tail -30 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null
             echo "== A launcher out"; tail -20 "$work/IngameA.launcher.out" 2>/dev/null
             fail 2 "A's client reached the world" "no 'IngameA joined the game' in 300 s"
