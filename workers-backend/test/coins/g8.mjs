@@ -1,5 +1,5 @@
 // Group 8 (tests 95-100): HTTP caching and the client-side half of the store.
-import { test, notimpl, eq, truthy, account, wallet, buy, seed, catalogFacts, today } from "./lib.mjs";
+import { test, moved, eq, truthy, account, wallet, buy, seed, catalogFacts, today } from "./lib.mjs";
 
 const G = 8;
 
@@ -19,11 +19,11 @@ test(96, G, "the buy answer is not cacheable", "FM48", async () => {
   truthy(/no-store/.test(r.h.get("cache-control") ?? ""), `cache-control is ${r.h.get("cache-control")}`);
 });
 
-notimpl(97, G, "the client store updates from the buy response", "FM49",
-  "client-side: the store screen is Java (velo-client client sources) and this repo has no UI test harness. The backend half (a buy answer carrying the post-debit balance and owned list) is test 35.");
-notimpl(98, G, "the client refreshes on store open after a background grant", "FM48 FM49",
-  "client-side, same harness gap as test 97. The backend half (no-store plus the grant being visible on the next read) is tests 79 and 95.");
-notimpl(99, G, "the client ignores a double click while a buy is in flight", "FM50",
-  "client-side. The server side of the same case - two buys arriving together charge once - is tests 23 and 24.");
-notimpl(100, G, "the client reconciles a 409 already-owned answer", "FM17 FM50",
-  "client-side, and it also encodes 409 where the server deliberately answers 200 with alreadyOwned:true (tests 6 and 31), which is what removes the error toast in the first place.");
+moved(97, G, "the client store updates from the buy response", "FM49",
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_97_buy_answer_updates_the_screen (CI: Store UI state machine)");
+moved(98, G, "the client refreshes on store open after a background grant", "FM48 FM49",
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_98_store_open_picks_up_a_background_grant (CI: Store UI state machine)");
+moved(99, G, "the client ignores a double click while a buy is in flight", "FM50",
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_99_double_click_sends_one_purchase (CI: Store UI state machine)");
+moved(100, G, "the client reconciles a refused purchase without going negative", "FM17 FM50",
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_100_refused_purchase_reconciles_without_going_negative (CI: Store UI state machine)");

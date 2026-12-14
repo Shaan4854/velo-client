@@ -561,11 +561,13 @@ export class RegistryDO {
         return json(200, this.openSession(u, this.nameOf(u) ?? "acct" + u.slice(0, 8), "game"));
       }
       case "clock": {
+        this.clockFrozen = b.at === undefined || b.at === null ? null : Number(b.at);
         this.clockOffset = Number(b.offsetMs ?? 0);
-        return json(200, { ok: true, now: this.nowMs(), offsetMs: this.clockOffset });
+        return json(200, { ok: true, now: this.nowMs(), offsetMs: this.clockOffset, frozen: this.clockFrozen });
       }
       case "clock-reset": {
         this.clockOffset = 0;
+        this.clockFrozen = null;
         return json(200, { ok: true, now: this.nowMs() });
       }
       case "ledger": {
@@ -663,11 +665,13 @@ export class RegistryDO {
   // price, and a discount carries one or the other, never both. Ties break on the bigger cut and then on the id, so two
   // active sales on one item always answer the same price.
 
-  /** Dev-only clock offset (TEST_HOOKS): the discount suite has to sit on a sale boundary without waiting for it. */
+  /** Dev-only clock (TEST_HOOKS): the discount suite has to sit exactly on a sale boundary without waiting for it. */
   private clockOffset = 0;
+  private clockFrozen: number | null = null;
 
   private nowMs(): number {
-    return Date.now() + (this.env.TEST_HOOKS === "1" ? this.clockOffset : 0);
+    if (this.env.TEST_HOOKS !== "1") return Date.now();
+    return this.clockFrozen ?? Date.now() + this.clockOffset;
   }
 
   /** The catalog's own price for an item: an admin override, then the coin table, then the server catalog. */
@@ -852,7 +856,7 @@ export class RegistryDO {
       const quote = this.bundleQuote(b, owned, now);
       if (quote.allOwned) throw new HttpError(409, "ALREADY_OWNED: you own every item in this bundle", { code: "ALREADY_OWNED" });
       const price = quote.price;
-      if (seenPrice !== null && seenPrice !== price) {
+      if (seenPrice !== null && price > seenPrice) {
         throw new HttpError(409, "PRICE_CHANGED: the bundle price changed while you were looking", { code: "PRICE_CHANGED", currentPrice: price });
       }
       const weights = quote.remaining.map((item) => this.basePriceOf(item) ?? 0);
@@ -891,10 +895,12 @@ export class RegistryDO {
     // While an item is discounted its price can move under the player, so the request has to carry the price they were
     // shown. Without a discount there is nothing to go stale, and older clients that never send it keep working.
     if (seenPrice === null && best.id !== null) throw new HttpError(400, "expectedPrice is required while this item is discounted");
-    if (seenPrice !== null && seenPrice !== price) {
+    // A cheaper live price is a gift, not a bait and switch: charge it. Only a dearer one is refused, so a sale that
+    // started while the player was looking never costs them more than they were shown.
+    if (seenPrice !== null && price > seenPrice) {
       throw new HttpError(409, "PRICE_CHANGED: the price changed while you were looking", { code: "PRICE_CHANGED", currentPrice: price });
     }
-    if (owned.has(itemId)) return this.bought(uuid, itemId, price, true);
+    if (owned.has(itemId)) return this.bought(uuid, itemId, price, true, best.id);
     this.wallet(uuid);
     let alreadyOwned = false;
     this.state.storage.transactionSync(() => {
@@ -917,7 +923,7 @@ export class RegistryDO {
         this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`, uuid + "|" + idem, uuid, itemId, JSON.stringify(answer), at);
       }
     });
-    return this.bought(uuid, itemId, price, alreadyOwned);
+    return this.bought(uuid, itemId, price, alreadyOwned, best.id);
   }
 
   private static readonly REFUND_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -1132,14 +1138,17 @@ export class RegistryDO {
     return json(200, { ok: true, item, catalogVersion: this.bumpCatalogVersion() });
   }
 
-  private bought(uuid: string, itemId: string, price: number, alreadyOwned: boolean): Response {
+  private bought(uuid: string, itemId: string, price: number, alreadyOwned: boolean, discountId: string | null = null): Response {
     return json(200, {
       ok: true,
       itemId,
       price,
+      paidPrice: alreadyOwned ? 0 : price,
+      discountId,
       alreadyOwned,
       balance: this.wallet(uuid).balance,
       owned: this.ownedItems(uuid),
+      granted: alreadyOwned ? [] : [itemId],
     }, { "cache-control": "no-store" });
   }
 
