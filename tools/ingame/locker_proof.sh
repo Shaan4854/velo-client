@@ -343,7 +343,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
     emotes) ilabel="Wave"; ifield="";;
     killfx) ilabel="Shatter"; ifield="";;
     headwear) ilabel="Top Hat"; ifield=wear;;
-    bodywear) ilabel="High-Tops"; ifield=wear;;
+    bodywear) ilabel="High-Tops"; ifield="";;
     pets) ilabel="Ember Drake"; ifield=pet;;
     shield) ilabel="Lionheart"; ifield=shield;;
     badges) ilabel="Velo"; ifield="";;
@@ -361,15 +361,20 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   else
     say "CAT $cat FRAME black or missing - $(basename "$bframe")"
   fi
-  stored=$(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
+  # /v1/online dropped the shield field in run 49415003917 while /v1/cosmetics/of had it, so the verdict reads the
+  # Worker's cosmetics answer, which is the authority on what A wears.
+  stored=$(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | python3 -c 'import json,sys
 try: users=json.load(sys.stdin).get("users",[])
 except Exception: users=[]
 u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
-print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","online")}) if u else "A NOT IN THE ONLINE FEED")
+print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","shield","online")}) if u else "A NOT IN THE COSMETICS ANSWER")
 ' 2>/dev/null)
   say "CAT $cat server-stored: $stored"
   if [ "$cat" = "emotes" ] && grep -q '"wave"' "$cdir/cosmetics-emotes.json" 2>/dev/null; then
     say "CAT emotes VERDICT: published (the file's slots contain wave)"
+  elif [ "$cat" = "bodywear" ]; then
+    nslots=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("slots",{})))' "$cdir/cosmetics-wear.json" 2>/dev/null || echo 0)
+    say "CAT bodywear VERDICT: the wear file holds ${nslots:-0} slot(s) - 1 means only the hat, so the bodywear click did not land"
   elif [ "$cat" = "badges" ]; then
     say "CAT badges VERDICT: not an equipable look (the feed only carries the plus/og flags)"
   elif [ -n "$ifield" ]; then

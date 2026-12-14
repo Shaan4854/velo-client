@@ -37,7 +37,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -15
+          # run 49419649614 failed here and `tail -15` threw the error away, leaving only a repository list, so the
+          # whole log is kept now and the error section is printed when the build fails.
+          if ! ./gradlew :1.21.11:build -x test --max-workers=2 > /tmp/gradle.log 2>&1; then
+            echo "=== gradle failed, error section:"
+            grep -n -A 20 -E 'What went wrong|FAILURE:' /tmp/gradle.log | head -80 || true
+            echo "=== last 40 lines:"
+            tail -40 /tmp/gradle.log
+            exit 1
+          fi
+          tail -3 /tmp/gradle.log
           mkdir -p gamejars
           jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
           cp "$jar" gamejars/1.21.11.jar
