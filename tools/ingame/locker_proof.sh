@@ -260,6 +260,7 @@ frame_ok() { # png
 
 perf=$work/appA/perf.log
 for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
+  printf "CATSTEP %s\n" "$cat" >> "$proof"
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0)
