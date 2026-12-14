@@ -384,7 +384,16 @@ public final class WingsCatalog {
 	private static void write(JsonObject o) {
 		try {
 			VeloPaths.ensureDirectories();
-			LockerFiles.write(configFile(), GSON.toJson(o));
+			String json = GSON.toJson(o);
+			// The game reads the per-account file once the launcher has told it which account it is
+			// (-Dvelo.account), and the global file when it has no account. Write both so an equip here
+			// reaches the game whichever of the two it reads - and so a launcher that has not resolved
+			// its session yet cannot drop the choice somewhere the game never looks.
+			LockerFiles.write(configFile(), json);
+			Path global = VeloPaths.config().resolve("cosmetics-wings.json");
+			if (!global.equals(configFile())) {
+				LockerFiles.write(global, json);
+			}
 		} catch (Exception e) {
 			throw new RuntimeException("Couldn't save the wings settings", e);
 		}
