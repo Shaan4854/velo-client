@@ -43,7 +43,7 @@ jobs:
           BIN=$(find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head -1)
           echo "launcher binary: $BIN"
           mkdir -p /tmp/shots
-          printf '%s' 'click:text:Continue;wait:2000;click:text:Continue;wait:2000;nav:store;wait:9000;shot:store' > /tmp/tour.txt
+          printf '%s' 'click:text:Skip setup;wait:2500;nav:store;wait:9000;shot:store' > /tmp/tour.txt
           VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true VELO_PERF=/tmp/shots/perf.log \
             "$BIN" -Dvelo.lagTour=/tmp/tour.txt >/tmp/run.log 2>&1 &
           sleep 60
