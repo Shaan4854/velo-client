@@ -187,7 +187,7 @@ say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
 
 # ---- TRACK 1: the same files the Locker writes, written directly, no clicks. Deterministic: it answers whether the
 # publish chain and B's renderer work at all, separately from whether the tour can find the right labels.
-wings_file=$(grep -o 'wings-file=[^ ]*' "$work/logs/a-launcher.log" 2>/dev/null | head -1 | sed 's/^wings-file=//')
+wings_file=$(grep -o 'wings-file=[^ ]*' "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null | head -1 | sed 's/^wings-file=//')
 if [ -z "$wings_file" ]; then
   say "TRACK1 SKIP - the launcher logged no wings-file path"
 else
@@ -241,7 +241,8 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   feed=$(curl -s "$BASE/v1/online")
   echo "$feed" > "$work/online-$cat.json"
   entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
-  say "FEED $cat: ${entry:-NO ENTRY FOR A}"
+  who=$(echo "$feed" | jq -r '[.users[]? | (.username // "?") + ":" + ((.wingsId // "-")|tostring)] | join(", ")' 2>/dev/null)
+  say "FEED $cat: ${entry:-NO ENTRY FOR A} | online now: [${who:-none}] (A uuid ${uuidA})"
   missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
   if [ "$missed" -gt 0 ]; then
     say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"

@@ -76,6 +76,7 @@ jobs:
           name: locker-proof
           path: |
             ingame/*.png
+            ingame/online-*.json
             ingame/logs/*
             ingame/proof.txt
           if-no-files-found: warn
