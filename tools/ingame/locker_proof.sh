@@ -252,12 +252,17 @@ else
 fi
 
 shot() { # name display
-  # The launcher window is fullscreen on top of the game, so a root capture is the LAUNCHER, not the world
-  # (run 49403158516's frames were the launcher with its "Welcome to Velo" dialog). Raise the game window first.
-  local w
+  # The launcher window sits fullscreen on top of the game, so a root capture is the LAUNCHER (runs 49403158516 and
+  # 49406270060 were both the launcher with its "Welcome to Velo" dialog, even after raising the game). Hide the
+  # launcher for the capture, then map it back so the tour can keep clicking the Locker.
+  local w wl
+  wl=$(DISPLAY=$2 xdotool search --name "Velo" 2>/dev/null | tr '\n' ' ')
+  for w in $wl; do DISPLAY=$2 xdotool windowunmap "$w" 2>/dev/null || true; done
   w=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
-  if [ -n "$w" ]; then DISPLAY=$2 xdotool windowactivate --sync "$w" 2>/dev/null || true; sleep 1; fi
+  [ -n "$w" ] && DISPLAY=$2 xdotool windowactivate --sync "$w" 2>/dev/null || true
+  sleep 1
   DISPLAY=$2 import -window root "$work/$1" 2>/dev/null || true
+  for w in $wl; do DISPLAY=$2 xdotool windowmap "$w" 2>/dev/null || true; done
 }
 frame_ok() { # png
   python3 -c 'import sys;from PIL import Image;im=Image.open(sys.argv[1]).convert("RGB");px=list(im.getdata());m=sum(sum(p) for p in px)/(3*len(px));print("mean=%.1f"%m);sys.exit(0 if m>=8 else 1)' "$1" 2>/dev/null
@@ -268,7 +273,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   printf "CATSTEP %s\n" "$cat" >> "$proof"
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
-  missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0)
+  missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_before=${missed_before:-0}
   sleep 8
   shot "$cat-b.png" :98
   sleep 18
@@ -288,7 +293,8 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   if [ -n "$cfile" ] && [ -n "${cdir:-}" ]; then
     say "FILE $cat ($cfile): $(head -c 200 "$cdir/$cfile" 2>/dev/null || echo 'not written')"
   fi
-  missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
+  missed_now=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_now=${missed_now:-0}
+  missed=$(( missed_now - missed_before ))
   if [ "$missed" -gt 0 ]; then
     say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"
   elif frame_ok "$work/$cat-b.png"; then
