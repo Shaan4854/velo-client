@@ -74,7 +74,7 @@ ok(w.j.balance === afterBuy && (w.j.owned ?? []).filter((i) => i === cheapest.id
 r = await post("/v1/store/buy", { itemId: "no_such_item" }, { authorization: "Bearer " + b.token });
 ok(r.s === 404, "buy: an item the store does not carry is refused", `status ${r.s}`);
 
-// ---- 3. a re-claimed offline name does not inherit the wallet
+// ---- 3. the wallet belongs to the account: re-claiming a name must not touch it (no wiping, no inheriting)
 const cName = name("ClaimC");
 const cFirst = randomBytes(24).toString("hex");
 const c = await claim(cName, cFirst);
@@ -82,12 +82,29 @@ w = await wallet(c.token);
 const cStart = w.j.balance;
 r = await post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + c.token });
 ok(r.s === 200 && r.j.alreadyOwned === false, "claim: C buys an item first", `status ${r.s}`);
+const cAfterBuy = r.j.balance;
+const cOwned = (r.j.owned ?? []).length;
 const cOther = randomBytes(24).toString("hex");
 const cSecond = await claim(cName, cOther);
 ok(cSecond.status === 200, "claim: another install claims the same name with a different secret");
 w = await wallet(cSecond.token);
-ok(w.j.balance === cStart, "claim: the new install starts at the starting balance, not C's balance", `balance ${w.j?.balance} vs ${cStart}`);
-ok((w.j.owned ?? []).length === 0, "claim: the new install does not inherit C's items", `owned ${(w.j.owned ?? []).length}`);
+ok(w.j.balance === cAfterBuy, "claim: the wallet is keyed by the account, so the balance is unchanged by a re-claim", `balance ${w.j?.balance} vs ${cAfterBuy}`);
+ok((w.j.owned ?? []).length === cOwned, "claim: a re-claim does not wipe the items either", `owned ${(w.j.owned ?? []).length} vs ${cOwned}`);
+w = await wallet(c.token);
+ok(w.s === 401, "claim: the older session of the same account ends (one live session per account and kind)", `status ${w.s}`);
+
+// ---- 4. playtime: a burst of heartbeats inside the gap credits one, not the whole cap
+const dName = name("BeatD");
+const d = await claim(dName, randomBytes(24).toString("hex"));
+w = await wallet(d.token);
+const dBefore = w.j.balance;
+for (let i = 0; i < 6; i++) await post("/v1/heartbeat", { sessionToken: d.token });
+w = await wallet(d.token);
+const dGain = w.j.balance - dBefore;
+ok(dGain === 1, "playtime: six heartbeats in one go credit exactly one minute", `gain ${dGain}`);
+for (let i = 0; i < 20; i++) await post("/v1/heartbeat", { sessionToken: d.token });
+w = await wallet(d.token);
+ok(w.j.balance - dBefore === 1, "playtime: a burst cannot take the daily cap", `gain ${w.j.balance - dBefore}`);
 
 console.log(fails === 0 ? "ALL WALLET TESTS PASSED" : `${fails} WALLET TEST(S) FAILED`);
 process.exit(fails === 0 ? 0 : 1);

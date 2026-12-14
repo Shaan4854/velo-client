@@ -32,6 +32,8 @@ export const COINS = {
   playtimePerHeartbeat: 1,
   /** Most playtime coins a player can earn in one UTC day (0 = no cap). */
   playtimeDailyCap: 240,
+  /** A credited heartbeat must be at least this far from the last credited one; anything faster earns nothing. */
+  playtimeMinGapMs: 55_000,
   /**
    * What an item costs, in coins. Anything not listed here uses the price in the server catalog, so the Velo items
    * keep their own numbers and an imported item gets an explicit price here.
@@ -51,6 +53,8 @@ interface Wallet {
   day: string;
   /** Playtime credits given today, against COINS.playtimeDailyCap. */
   play: number;
+  /** Date.now() of the last heartbeat that earned coins; anything closer than COINS.playtimeMinGapMs earns nothing. */
+  beat: number;
 }
 
 type Kind = "game" | "launcher";
@@ -177,6 +181,9 @@ export class RegistryDO {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS catalog_cache (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ids TEXT NOT NULL)`);
       // wallets: one row per player, the balance the client shows. wallet_items: what that player owns.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallets (uuid TEXT PRIMARY KEY, balance INTEGER NOT NULL, day TEXT NOT NULL, play INTEGER NOT NULL, updated INTEGER NOT NULL)`);
+      // beat: Date.now() of the last heartbeat that earned coins (the 55 s gap between credited heartbeats).
+      const walletCols = this.sql.exec(`PRAGMA table_info(wallets)`).toArray().map((r) => String(r.name));
+      if (!walletCols.includes("beat")) this.sql.exec(`ALTER TABLE wallets ADD COLUMN beat INTEGER NOT NULL DEFAULT 0`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallet_items (uuid TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uuid, item))`);
       // meta: one-off flags, so a migration runs exactly once.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
@@ -188,8 +195,8 @@ export class RegistryDO {
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
       for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
       for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
-      for (const row of this.sql.exec(`SELECT uuid, balance, day, play FROM wallets`)) {
-        this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play) });
+      for (const row of this.sql.exec(`SELECT uuid, balance, day, play, beat FROM wallets`)) {
+        this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) });
       }
     });
   }
@@ -461,10 +468,10 @@ export class RegistryDO {
   private wallet(uuid: string): Wallet {
     const cached = this.wallets.get(uuid);
     if (cached) return cached;
-    const row = this.sql.exec(`SELECT balance, day, play FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
+    const row = this.sql.exec(`SELECT balance, day, play, beat FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
     const w: Wallet = row
-      ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play) }
-      : { balance: COINS.startingBalance, day: "", play: 0 };
+      ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) }
+      : { balance: COINS.startingBalance, day: "", play: 0, beat: 0 };
     this.wallets.set(uuid, w);
     if (!row) this.saveWallet(uuid, w);
     return w;
@@ -472,9 +479,9 @@ export class RegistryDO {
 
   private saveWallet(uuid: string, w: Wallet): void {
     this.sql.exec(
-      `INSERT INTO wallets (uuid, balance, day, play, updated) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(uuid) DO UPDATE SET balance = excluded.balance, day = excluded.day, play = excluded.play, updated = excluded.updated`,
-      uuid, w.balance, w.day, w.play, Date.now(),
+      `INSERT INTO wallets (uuid, balance, day, play, beat, updated) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(uuid) DO UPDATE SET balance = excluded.balance, day = excluded.day, play = excluded.play, beat = excluded.beat, updated = excluded.updated`,
+      uuid, w.balance, w.day, w.play, w.beat, Date.now(),
     );
   }
 
@@ -485,6 +492,7 @@ export class RegistryDO {
     if (w.day !== today) {
       w.day = today;
       w.play = 0;
+      w.beat = 0;
       w.balance += COINS.dailyLoginBonus;
       this.saveWallet(uuid, w);
     }
@@ -492,9 +500,13 @@ export class RegistryDO {
   }
 
   /** One heartbeat is one minute of play: credit it, up to COINS.playtimeDailyCap a day. */
-  private creditPlaytime(uuid: string): void {
+  private creditPlaytime(uuid: string, now = Date.now()): void {
     const w = this.wallet(uuid);
     if (COINS.playtimePerHeartbeat <= 0 || w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;
+    // A real minute of play, measured on the JS clock (a bound value, never SQLite's own clock): a burst of heartbeats
+    // inside the gap earns nothing, so nobody can take the whole daily cap in a second.
+    if (w.beat > 0 && now - w.beat < COINS.playtimeMinGapMs) return;
+    w.beat = now;
     w.play += 1;
     w.balance += COINS.playtimePerHeartbeat;
     this.saveWallet(uuid, w);
@@ -743,13 +755,10 @@ export class RegistryDO {
     const existing = this.sql.exec(`SELECT secret_hash FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
     if (!existing) {
       this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
-    } else if (String(existing.secret_hash) !== secretHash) {
-      // The name was claimed by another install before (offline claims are open). The wallet belongs to the identity,
-      // not to the name: clear it so a later claimant cannot inherit someone else's coins or items.
-      this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
-      this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
-      this.wallets.delete(uuid);
     }
+    // A wallet belongs to the account (the uuid), never to the name and never to the secret: re-claiming a name does
+    // not touch it, so a stranger cannot wipe someone else's coins by claiming their name. A proper sign-up flow will
+    // replace offline names later.
     const kind: Kind = b.kind === "launcher" ? "launcher" : "game";
     return json(200, this.openSession(uuid, username, kind));
   }
