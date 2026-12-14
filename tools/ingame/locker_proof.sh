@@ -116,8 +116,8 @@ fi
 # ---- the tour: one line per category, `lag_step <name>` marks it in the perf log
 cat > "$work/tour.txt" <<'TOUR'
 boot | wait:190000 | 300
-open | nav:locker;wait:6000;shot:locker-open | 4000
-wings | nav:locker;wait:2500;click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
+open | nav:locker;wait:8000;nodes;shot:locker-open | 4000
+wings | nav:locker;wait:6000;nodes;click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
 cloaks | nav:locker;wait:2500;click:text:CLOAKS;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
 auras | nav:locker;wait:2500;click:text:AURAS;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
 emotes | nav:locker;wait:2500;click:text:EMOTES;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
@@ -277,6 +277,8 @@ say "== what the Worker says A wears"
 curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" >> "$proof"; echo >> "$proof"
 say "== tour steps the launcher ran"
 grep -E 'lag_step|lag_missing|lag_action' "$perf" 2>/dev/null | tail -40 >> "$proof" || say "(no tour log)"
+say "== every visible label the Locker showed (from the nodes step)"
+grep 'lag_text' "$perf" 2>/dev/null | head -80 >> "$proof" || say "(no node dump)"
 
 # ---- collect
 mkdir -p "$work/logs"
@@ -318,5 +320,7 @@ else
 fi
 cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
 cp "$perf" "$work/logs/a-perf.log" 2>/dev/null || true
+# the tour's own screenshots land next to the perf log (VELO_PERF is appA/perf.log); bring them into the artifact
+cp "$work/appA"/*.png "$work/" 2>/dev/null || true
 ls -l "$work"/*.png 2>/dev/null || true
 say "DONE - see proof.txt and the frames"
