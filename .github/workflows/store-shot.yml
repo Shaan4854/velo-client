@@ -1,0 +1,64 @@
+name: Store shot (throwaway)
+
+# Throwaway: open the launcher's Store page as an offline account and screenshot the coin pill, so we can see the
+# real wallet balance (500 starting + 100 daily login = 600 on a fresh account) instead of a hardcoded number.
+# No deploy, no release change: it downloads the published 1.6.7-4 app image and runs it.
+on:
+  push:
+    branches:
+      - ci/store-shot
+
+jobs:
+  shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+
+      - name: Xvfb and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb imagemagick xdotool unzip
+
+      - name: Install the released 1.6.7-4 app image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$HOME/inst"
+          gh release download v1.6.7-4 --repo Shaan4854/velo-client \
+            -p "velo-client-launcher-1.6.7.4-linux-x64.tar.gz" -D /tmp/dl
+          tar -xzf /tmp/dl/velo-client-launcher-1.6.7.4-linux-x64.tar.gz -C "$HOME/inst"
+          find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head
+
+      - name: Open the Store as an offline account and screenshot the coin pill
+        run: |
+          set +e
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          sleep 3
+          BIN=$(find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head -1)
+          echo "launcher binary: $BIN"
+          mkdir -p /tmp/shots
+          printf '%s' 'click:text:Continue;wait:2000;click:text:Continue;wait:2000;nav:store;wait:9000;shot:store' > /tmp/tour.txt
+          VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true VELO_PERF=/tmp/shots/perf.log \
+            "$BIN" -Dvelo.lagTour=/tmp/tour.txt >/tmp/run.log 2>&1 &
+          sleep 60
+          echo "== windows:"; xdotool search --name "." getwindowname %@ 2>/dev/null | head -20
+          import -window root /tmp/shot-store.png 2>/dev/null || true
+          cp /tmp/shots/*.png /tmp/ 2>/dev/null || true
+          echo "== run.log tail:"; tail -25 /tmp/run.log
+          echo "== launcher logs:"; for f in $(find "$HOME/.velo-client" -name '*.log' 2>/dev/null); do echo "-- $f"; grep -aiE 'wallet|coins|store|session|offline' "$f" | tail -12; done
+          pkill -f "$BIN" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-shot
+          path: |
+            /tmp/shot-store.png
+            /tmp/store.png
+            /tmp/run.log
