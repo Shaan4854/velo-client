@@ -67,8 +67,11 @@ release() {
 	git tag "$TAG"
 	git push origin "$TAG"
 	local assets=($(jars) "$LEGACY" "$SERVER_JAR")
-	gh release create "$TAG" --repo "$REPO" --latest --title "Velo Client $V" --notes-file "$NOTES" "${assets[@]}"
-	echo "release created; CI is attaching the installers (10-20 min): tools/release/go.sh ci"
+	# A DRAFT, never a live release: CI's verify-jars job checks every supported version's jar (and rejects an empty or
+	# truncated one) and only then publishes it with `gh release edit --draft=false --latest`. That job is the only
+	# publisher, so a tag that is missing a jar stays a draft instead of becoming a release players can update to.
+	gh release create "$TAG" --repo "$REPO" --draft --title "Velo Client $V" --notes-file "$NOTES" "${assets[@]}"
+	echo "draft created with the jars; CI is attaching the installers and will publish it after the jar check (10-20 min): tools/release/go.sh ci"
 }
 
 ci() {
