@@ -631,7 +631,7 @@ export class RegistryDO {
       case "catalog": {
         const prices = new Map<string, number>();
         for (const [k, v] of Object.entries((b.prices ?? {}) as Record<string, unknown>)) prices.set(k, Number(v));
-        this.catalog = { at: Date.now(), ids: [...prices.keys()], prices, raw: { items: [...prices.keys()].map((id) => ({ id, type: "wings", price: prices.get(id) })) } };
+        this.catalog = { at: Date.now(), ids: [...prices.keys()], prices, raw: { items: [...prices.keys()].map((id) => ({ id, type: "wings", price: prices.get(id) })) }, test: true };
         return json(200, { ok: true, size: prices.size });
       }
       case "catalog-clear": {
@@ -767,7 +767,9 @@ export class RegistryDO {
   private dailyDeal(now: number): { day: string; items: string[]; percent: number; startsAt: number; endsAt: number } {
     const day = utcDay(now);
     const startsAt = Date.parse(day + "T00:00:00.000Z");
-    const ids = [...(this.catalog?.ids ?? [])].sort().filter((id) => {
+    // A test-injected catalog is not the store: it carries prices for one test, and a deal on those would make
+    // every exact-price assertion in the older suites depend on which test ran first.
+    const ids = [...(this.catalog && !this.catalog.test ? this.catalog.ids : [])].sort().filter((id) => {
       const p = this.basePriceOf(id);
       return p !== null && p > 0;
     });
@@ -788,9 +790,19 @@ export class RegistryDO {
     const deal = this.dailyDeal(now);
     const firstId = "daily:" + deal.day + ":" + (deal.items[0] ?? "");
     const have = deal.items.length > 0 && this.sql.exec(`SELECT 1 AS x FROM discounts WHERE id = ?`, firstId).toArray().length > 0;
-    if (!have && deal.items.length) {
+    if (!have) {
       this.state.storage.transactionSync(() => {
         this.sql.exec(`UPDATE discounts SET active = 0 WHERE kind = 'daily' AND ends <= ?`, now);
+        // Today's deal is exactly these items: any other daily row for today is stale (a seam-injected catalog or an
+        // earlier materialisation can leave one behind), and a stale deal would discount a price the catalog does not
+        // show. This also runs when today's list is empty, so an empty catalog cannot leave yesterday's rows live.
+        const keep = deal.items.map((item) => "daily:" + deal.day + ":" + item);
+        if (keep.length) {
+          const marks = keep.map(() => "?").join(",");
+          this.sql.exec(`UPDATE discounts SET active = 0 WHERE kind = 'daily' AND starts = ? AND active = 1 AND id NOT IN (${marks})`, deal.startsAt, ...keep);
+        } else {
+          this.sql.exec(`UPDATE discounts SET active = 0 WHERE kind = 'daily' AND starts = ? AND active = 1`, deal.startsAt);
+        }
         for (const item of deal.items) {
           this.sql.exec(
             `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, 'daily', ?, NULL, ?, NULL, ?, ?, ?, 1)`,
@@ -872,6 +884,9 @@ export class RegistryDO {
 
   private async storeBuy(request: Request): Promise<Response> {
     const uuid = this.authed(request);
+    // The catalog has to be loaded even when the one-time seed already ran: it is where an item's base price comes
+    // from, and without it every buy answers "no such item".
+    await this.catalogData();
     await this.seedCatalogOnce();
     const body = await this.body(request);
     const idem = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
@@ -1225,7 +1240,8 @@ export class RegistryDO {
   }
 
   /** The server catalog: the ids the one-time seed grants, and the price of anything COINS.prices does not name. */
-  private catalog: { at: number; ids: string[]; prices: Map<string, number>; raw: Record<string, unknown> } | null = null;
+  /** `test` marks a catalog the TEST_HOOKS seam injected: it has no real items, so it never seeds a daily deal. */
+  private catalog: { at: number; ids: string[]; prices: Map<string, number>; raw: Record<string, unknown>; test?: boolean } | null = null;
   /** Set when the last upstream catalog fetch failed, so a buy can tell an outage from an unknown item. */
   private catalogDown = false;
   /** Dev-only (TEST_HOOKS): pretend every upstream catalog fetch fails, so the outage path can be tested. */
