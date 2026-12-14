@@ -183,6 +183,34 @@ echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 4 0.5 0 0" > "$work/server/cmd"; sleep 2
 echo "tp IngameB 0.5 4 -2.5 0 0" > "$work/server/cmd"; sleep 2
 say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
+
+# ---- TRACK 1: the same files the Locker writes, written directly, no clicks. Deterministic: it answers whether the
+# publish chain and B's renderer work at all, separately from whether the tour can find the right labels.
+wings_file=$(grep -o 'wings-file=[^ ]*' "$work/logs/a-launcher.log" 2>/dev/null | head -1 | sed 's/^wings-file=//')
+if [ -z "$wings_file" ]; then
+  say "TRACK1 SKIP - the launcher logged no wings-file path"
+else
+  cdir=$(dirname "$wings_file")
+  say "TRACK1 path (the launcher's own): $cdir"
+  probe() { # <label> <file> <json>
+    printf '%s' "$3" > "$cdir/$2" 2>/dev/null || { say "TRACK1 $1 FAIL - could not write $cdir/$2"; return; }
+    say "TRACK1 wrote $2 = $3"
+    sleep 8
+    feed=$(curl -s "$BASE/v1/online")
+    echo "$feed" > "$work/online-$1.json"
+    entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
+    say "TRACK1 online A after $1: ${entry:-NO ENTRY FOR A}"
+    shot "t1-$1-a.png" :99
+    sleep 18
+    shot "t1-$1-b-late.png" :98
+    shot "t1-$1-b.png" :98
+    if frame_ok "$work/t1-$1-b.png" 2>/dev/null; then say "TRACK1 $1 B frame is not black"; else say "TRACK1 $1 B frame is BLACK - no render"; fi
+  }
+  probe wings cosmetics-wings.json '{"wingsId":"wings_phoenix"}'
+  probe aura cosmetics-aura.json '{"auraId":"aura_orbit"}'
+  probe cape cosmetics-cape.json '{"capeId":"cape_wildfire"}'
+fi
+
 winA=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
 if [ -n "$winA" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$winA" 2>/dev/null || true
