@@ -118,17 +118,17 @@ cat > "$work/tour.txt" <<'TOUR'
 boot | wait:190000 | 300
 dismiss | nav:locker;wait:8000;click:text:Maybe later;wait:2500;nodes;shot:locker-open | 4000
 open | nav:locker;wait:6000;shot:locker-after-dismiss | 4000
-wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
-cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
-auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
-emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
-killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
-headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
-pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
-shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
-badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
+wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix Wings;wait:3000;wait:2500;nodes;shot:locker-wings-after | 4000
+cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;wait:2500;nodes;shot:locker-cloaks-after | 4000
+auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;wait:2500;nodes;shot:locker-auras-after | 4000
+emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
+killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
+headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
+pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
+shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
+badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:Rainbow;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -188,10 +188,11 @@ say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
 # ---- TRACK 1: the same files the Locker writes, written directly, no clicks. Deterministic: it answers whether the
 # publish chain and B's renderer work at all, separately from whether the tour can find the right labels.
 wings_file=$(grep -o 'wings-file=[^ ]*' "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null | head -1 | sed 's/^wings-file=//')
+cdir=""
+[ -n "$wings_file" ] && cdir=$(dirname "$wings_file")
 if [ -z "$wings_file" ]; then
   say "TRACK1 SKIP - the launcher logged no wings-file path"
 else
-  cdir=$(dirname "$wings_file")
   say "TRACK1 path (the launcher's own): $cdir"
   probe() { # <label> <file> <json>
     printf '%s' "$3" > "$cdir/$2" 2>/dev/null || { say "TRACK1 $1 FAIL - could not write $cdir/$2"; return; }
@@ -243,6 +244,15 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
   who=$(echo "$feed" | jq -r '[.users[]? | (.username // "?") + ":" + ((.wingsId // "-")|tostring)] | join(", ")' 2>/dev/null)
   say "FEED $cat: ${entry:-NO ENTRY FOR A} | online now: [${who:-none}] (A uuid ${uuidA})"
+  case "$cat" in
+    wings) cfile=cosmetics-wings.json;; cloaks) cfile=cosmetics-cape.json;; auras) cfile=cosmetics-aura.json;;
+    emotes) cfile=cosmetics-emotes.json;; killfx) cfile=cosmetics-killfx.json;; headwear|bodywear) cfile=cosmetics-wear.json;;
+    pets) cfile=cosmetics-pet.json;; shield) cfile=cosmetics-shield.json;; namestyle) cfile=cosmetics-namestyle.json;;
+    *) cfile="";;
+  esac
+  if [ -n "$cfile" ] && [ -n "${cdir:-}" ]; then
+    say "FILE $cat ($cfile): $(head -c 200 "$cdir/$cfile" 2>/dev/null || echo 'not written')"
+  fi
   missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
   if [ "$missed" -gt 0 ]; then
     say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"
