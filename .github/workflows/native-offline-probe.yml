@@ -372,22 +372,22 @@ jobs:
           function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
             $secret = SecretFor $dir
-            if (-not $secret -or $secret.Length -lt 32) { "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
-            "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
+            if (-not $secret -or $secret.Length -lt 32) { Write-Host "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            Write-Host "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             try {
               $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
             } catch {
-              "  offline-claim for $name failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
+              Write-Host "  offline-claim for $name failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
               return $null
             }
             # the field name has moved before; take whichever token the answer carries and say which
             $tok = $null
             foreach ($k in @("sessionToken","token","session","session_token")) {
               $v = $r.PSObject.Properties[$k]
-              if ($v -and $v.Value) { $tok = $v.Value; "  claim token field: $k"; break }
+              if ($v -and $v.Value) { $tok = $v.Value; Write-Host "  claim token field: $k"; break }
             }
-            if (-not $tok) { "  claim answer had no token field; fields: $($r.PSObject.Properties.Name -join ',')" }
+            if (-not $tok) { Write-Host "  claim answer had no token field; fields: $($r.PSObject.Properties.Name -join ',')" }
             return @{ uuid = $uuid; token = $tok }
           }
           function Call([string]$path, $body, [string]$token) {
