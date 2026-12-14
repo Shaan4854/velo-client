@@ -109,6 +109,19 @@ jobs:
         run: |
           if [ "$MODE" = native ]; then files="launcher/build/jpackage-dist/*-app-*.zip"; else files="${{ matrix.asset-glob }}"; fi
           gh release upload "${{ github.ref_name }}" $files --clobber
+          # mode java: the mod jars go on the release as well. The verify-jars guard requires a jar for every supported
+          # version, and a java-mode release is no exception - otherwise a rollback release would fail its own guard.
+          # Paths are launcher/build.gradle:84 (versions/<v>/build/libs) and :88 (legacy/build/libs).
+          if [ "$MODE" != "native" ] && [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+            for v in 1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3; do
+              jar=$(ls -t versions/$v/build/libs/velo-client-*.jar 2>/dev/null | grep -v -- '-sources' | grep -v -- '-dev+' | head -1 || true)
+              [ -n "$jar" ] || { echo "::error::no release velo-client jar for Minecraft $v in versions/$v/build/libs"; exit 1; }
+              gh release upload "${{ github.ref_name }}" "$jar" --clobber
+            done
+            legacy=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar 2>/dev/null | head -1 || true)
+            [ -n "$legacy" ] || { echo "::error::no 1.8.9 velo-client jar in legacy/build/libs"; exit 1; }
+            gh release upload "${{ github.ref_name }}" "$legacy" --clobber
+          fi
 
   # the native (Rust) launcher: built on the four runners by package-launcher-native.yml, only when the switch says both / native
   native:
