@@ -204,8 +204,10 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0)
-  sleep 26
+  sleep 8
   shot "$cat-b.png" :98
+  sleep 18
+  shot "$cat-b-late.png" :98
   shot "$cat-a.png" :99
   missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
   if [ "$missed" -gt 0 ]; then
@@ -278,8 +280,20 @@ grep -E 'lag_step|lag_missing|lag_action' "$perf" 2>/dev/null | tail -40 >> "$pr
 
 # ---- collect
 mkdir -p "$work/logs"
-cp "$instA"/logs/latest.log "$work/logs/a-latest.log" 2>/dev/null || true
-cp "$instB"/logs/latest.log "$work/logs/b-latest.log" 2>/dev/null || true
+la=$(find "$work/appA" -name latest.log -type f 2>/dev/null | head -1)
+lb=$(find "$work/appB" -name latest.log -type f 2>/dev/null | head -1)
+say "game logs: A=${la:-NONE} B=${lb:-NONE}"
+[ -n "$la" ] && cp "$la" "$work/logs/a-latest.log"
+[ -n "$lb" ] && cp "$lb" "$work/logs/b-latest.log"
+for side in A B; do
+  f=$work/logs/$(echo "$side" | tr 'AB' 'ab')-latest.log
+  if [ -f "$f" ]; then
+    say "realtime $side: $(grep -c "Velo realtime connected" "$f" 2>/dev/null) connected line(s), $(grep -c "Velo realtime dropped" "$f" 2>/dev/null) dropped line(s), $(grep -c "Velo realtime unavailable" "$f" 2>/dev/null) unavailable line(s)"
+    grep -iE "Velo realtime|Velo Network|offline claim|signed in" "$f" 2>/dev/null | head -6 >> "$proof"
+  else
+    say "realtime $side: NO GAME LOG"
+  fi
+done
 cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
 cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
