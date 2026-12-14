@@ -96,7 +96,8 @@ jobs:
       # The launcher downloads a game jar by exact name: velo-client-<release version>+<minecraft>.jar (see
       # pick_game_jar in launcher-rs/velo-system/src/update_service.rs). Nothing else attaches these, so without this
       # step Play has no jar to fetch for any version and the launcher shows "No Velo Client release has a jar for
-      # Minecraft <version>".
+      # Minecraft <version>". One runner carries all eight jars, the 1.8.9 build included: the legacy jar is built on
+      # windows-latest only, so the upload cannot live on another runner.
       - name: Attach the game jars for every supported version
         if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
         env:
@@ -113,8 +114,10 @@ jobs:
             cp "$jar" "/tmp/jarout/velo-client-${V}+${mc}.jar"
             echo "$mc <- $jar"
           done
-          ls -l /tmp/jarout
-          gh release upload "${GITHUB_REF_NAME}" /tmp/jarout/*.jar --clobber
+          legacy=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar 2>/dev/null | head -1 || true)
+          [ -n "$legacy" ] || { echo "::error::no 1.8.9 velo-client jar in legacy/build/libs"; exit 1; }
+          ls -l /tmp/jarout "$legacy"
+          gh release upload "${GITHUB_REF_NAME}" /tmp/jarout/*.jar "$legacy" --clobber
 
       - name: Build launcher installer
         shell: bash
@@ -140,19 +143,6 @@ jobs:
         run: |
           if [ "$MODE" = native ]; then files="launcher/build/jpackage-dist/*-app-*.zip"; else files="${{ matrix.asset-glob }}"; fi
           gh release upload "${{ github.ref_name }}" $files --clobber
-          # mode java: the mod jars go on the release as well. The verify-jars guard requires a jar for every supported
-          # version, and a java-mode release is no exception - otherwise a rollback release would fail its own guard.
-          # Paths are launcher/build.gradle:84 (versions/<v>/build/libs) and :88 (legacy/build/libs).
-          if [ "$MODE" != "native" ] && [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
-            for v in 1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3; do
-              jar=$(ls -t versions/$v/build/libs/velo-client-*.jar 2>/dev/null | grep -v -- '-sources' | grep -v -- '-dev+' | head -1 || true)
-              [ -n "$jar" ] || { echo "::error::no release velo-client jar for Minecraft $v in versions/$v/build/libs"; exit 1; }
-              gh release upload "${{ github.ref_name }}" "$jar" --clobber
-            done
-            legacy=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar 2>/dev/null | head -1 || true)
-            [ -n "$legacy" ] || { echo "::error::no 1.8.9 velo-client jar in legacy/build/libs"; exit 1; }
-            gh release upload "${{ github.ref_name }}" "$legacy" --clobber
-          fi
 
   # the native (Rust) launcher: built on the four runners by package-launcher-native.yml, only when the switch says both / native
   native:
