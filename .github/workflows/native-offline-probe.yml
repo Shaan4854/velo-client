@@ -352,7 +352,7 @@ jobs:
           '@ | Set-Content -Encoding ASCII "$PWD\tourA.txt"
           # B: stay on Home, where the party lobby is, and take the picture
           @'
-          lobby | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;shot:b-party-lobby;wait:90000 | 2000
+          lobby | click:text:Start playing;wait:1200;click:text:Continue;wait:1200;wait:45000;click:text:Join party;wait:6000;nav:home;wait:12000;shot:b-party-lobby;wait:30000;shot:b-party-lobby-2;wait:60000 | 2000
           '@ | Set-Content -Encoding ASCII "$PWD\tourB.txt"
 
           function OfflineUuid([string]$name) {
@@ -426,11 +426,16 @@ jobs:
           $uuidA = OfflineUuid $nameA
           $cfgA = "$dirA\VeloClient\config\accounts\$uuidA"
           New-Item -ItemType Directory -Force -Path $cfgA | Out-Null
-          '{"wingsId":"phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
+          # The catalog id is wings_phoenix, not phoenix: the previous run wrote "phoenix", the Locker could not resolve
+          # it and showed "None", so the picture proved nothing.
+          '{"wingsId":"wings_phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
+          # A shield skin as well, written the same way the Locker's own equip() does (shields.rs equip): the file the
+          # game reads, plus the show marker for that slot so the rest of the launcher sees the change.
+          '{"shieldId":"shield_lionheart"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-shield.json"
           # equip() also records a "show" timestamp for the slot (locker_files::request_show) - without it the rest of
           # the launcher sees no equip change at all (the tour log said equip_changed=false for 150 s last run).
-          "{""wings"":$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}" | Set-Content -Encoding ASCII "$cfgA\locker-show.json"
-          "A wears phoenix: $(Get-Content "$cfgA\cosmetics-wings.json" -Raw)"
+          "{""wings"":$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()),""shield"":$([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}" | Set-Content -Encoding ASCII "$cfgA\locker-show.json"
+          "A wears: $(Get-Content "$cfgA\cosmetics-wings.json" -Raw) $(Get-Content "$cfgA\cosmetics-shield.json" -Raw)"
           "A show marker: $(Get-Content "$cfgA\locker-show.json" -Raw)"
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
