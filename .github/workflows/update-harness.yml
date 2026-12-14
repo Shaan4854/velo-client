@@ -24,60 +24,52 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb imagemagick xdotool unzip
 
-      - name: Download the 1.6.7.3 app zip and unpack it as an install
+      - name: Download the real 1.6.7.3 app image and unpack it as an install
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -e
-          mkdir -p "$HOME/app"
+          mkdir -p "$HOME/inst"
           gh release download v1.6.7-3 --repo Shaan4854/velo-client \
-            -p "velo-client-launcher-1.6.7.3-app-linux-x64.zip" -D /tmp/dl
-          unzip -q /tmp/dl/velo-client-launcher-1.6.7.3-app-linux-x64.zip -d "$HOME/app"
-          ls -la "$HOME/app"
-          cat "$HOME/app/velo-launcher-app.json" | head -c 300; echo
+            -p "velo-client-launcher-1.6.7.3-linux-x64.tar.gz" -D /tmp/dl
+          tar -xzf /tmp/dl/velo-client-launcher-1.6.7.3-linux-x64.tar.gz -C "$HOME/inst"
+          echo "== image root:"; ls -la "$HOME/inst"
+          find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head
 
-      - name: Run it once so the background update stages 1.6.7-4
+      - name: Run the installed 1.6.7.3 launcher so its background update stages 1.6.7-4
         run: |
           set +e
           export DISPLAY=:99
           Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
           sleep 3
-          APP="$HOME/app"
-          java --module-path "$APP" --add-modules javafx.controls,javafx.graphics,javafx.swing \
-            -Djpackage.app-path="$APP/velo-launcher" \
-            -cp "$APP/launcher.jar" net.veloclient.launcher.LauncherApp >/tmp/run1.log 2>&1 &
-          echo "pid $!"
-          for i in $(seq 1 30); do
+          BIN=$(find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head -1)
+          echo "launcher binary: $BIN"
+          "$BIN" >/tmp/run1.log 2>&1 &
+          for i in $(seq 1 40); do
             sleep 5
             if [ -f "$HOME/.velo-client/launcher-app/current.txt" ]; then break; fi
           done
           echo "== current.txt: $(cat "$HOME/.velo-client/launcher-app/current.txt" 2>/dev/null)"
-          echo "== launcher-app dir:"; ls -la "$HOME/.velo-client/launcher-app" 2>/dev/null | head -10
-          echo "== update log lines:"; find "$HOME/.velo-client" -name '*.log' -maxdepth 3 2>/dev/null | while read f; do echo "-- $f"; grep -aE 'background launcher update|prepare|current.txt|check passed|needs the installer|failed' "$f" | tail -20; done
-          echo "== run1 log tail:"; tail -20 /tmp/run1.log
+          echo "== launcher-app dir:"; ls -la "$HOME/.velo-client/launcher-app" 2>/dev/null | head -12
+          for f in $(find "$HOME/.velo-client" -name '*.log' 2>/dev/null); do echo "-- $f"; grep -aE 'background launcher update|prepare|current.txt|check passed|needs the installer|failed|no app zip' "$f" | tail -15; done
+          echo "== run1 tail:"; tail -15 /tmp/run1.log
           import -window root /tmp/shot-before.png 2>/dev/null || true
-          pkill -f net.veloclient.launcher.LauncherApp || true
+          pkill -f "$BIN" 2>/dev/null || true
           sleep 2
 
       - name: Start again - it should hop into 1.6.7-4
         run: |
           set +e
           export DISPLAY=:99
-          APP="$HOME/app"
-          STAGED="$HOME/.velo-client/launcher-app/$(cat "$HOME/.velo-client/launcher-app/current.txt" 2>/dev/null)"
-          echo "staged dir: $STAGED"
-          ls -la "$STAGED" 2>/dev/null | head
-          RUN="$APP"; [ -d "$STAGED" ] && RUN="$STAGED"
-          echo "running from: $RUN"
-          java --module-path "$RUN" --add-modules javafx.controls,javafx.graphics,javafx.swing \
-            -Djpackage.app-path="$APP/velo-launcher" \
-            -cp "$RUN/launcher.jar" net.veloclient.launcher.LauncherApp >/tmp/run2.log 2>&1 &
-          sleep 45
-          echo "== window list:"; xdotool search --name "." getwindowname %@ 2>/dev/null | head -20
+          BIN=$(find "$HOME/inst" -maxdepth 3 -type f -path '*/bin/*' | head -1)
+          echo "staged: $(cat "$HOME/.velo-client/launcher-app/current.txt" 2>/dev/null)"
+          "$BIN" >/tmp/run2.log 2>&1 &
+          sleep 50
+          echo "== windows:"; xdotool search --name "." getwindowname %@ 2>/dev/null | head -20
           import -window root /tmp/shot-after.png 2>/dev/null || true
-          echo "== run2 log tail:"; tail -30 /tmp/run2.log
-          echo "== which version ran:"; grep -aE 'Velo|version|1\.6\.7' /tmp/run2.log | head -10
-          pkill -f net.veloclient.launcher.LauncherApp || true
+          echo "== run2 tail:"; tail -20 /tmp/run2.log
+          for f in $(find "$HOME/.velo-client" -name '*.log' 2>/dev/null); do echo "-- $f"; grep -aE 'hop|1\.6\.7' "$f" | tail -15; done
+          pkill -f "$BIN" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
