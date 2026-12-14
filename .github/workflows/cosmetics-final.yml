@@ -132,6 +132,10 @@ jobs:
           for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
           grep -q 'Done (' server.log || { tail -30 server.log; echo "STAGE 1 FAIL"; exit 1; }
           echo "STAGE 1 PASS - server up"; sleep 5
+          echo "gamerule spawnRadius 0" > cmd; sleep 1
+          echo "setworldspawn 0 -60 0" > cmd; sleep 1
+          echo "execute in minecraft:overworld run gamerule doDaylightCycle false" > cmd; sleep 1
+          echo "execute in minecraft:overworld run time set noon" > cmd; sleep 2
           echo "gamerule doDaylightCycle false" > cmd; sleep 1
           echo "difficulty peaceful" > cmd; sleep 1
           echo "time set noon" > cmd; sleep 2
@@ -174,26 +178,14 @@ jobs:
           # A player client keeps its own rotation, so a server-side yaw change does not stick and the caret
           # vector follows the console's rotation, not B's. So walk A around B in eight steps instead, at B's own
           # height via execute at, and let the frame that shows A in the middle be the one that gets used.
-          # A's own client logs its block position every 40 ticks, so the teleport is checked from A's side.
-          # B's client keeps its own rotation, so an invisible marker armor stand at A is what aims B.
+          # A is never teleported: its client spawns at the world spawn set above and stays there. B is aimed
+          # at an invisible marker armor stand spawned at A, so whatever way B faces, A is in the middle.
           apos() { grep -a 'Velo pos' "$logA" | tail -1 | sed 's/.*Velo pos: //'; }
           bpass() { # tag
-            local tag=$1 i ay prev prev2
-            ay=$(apos | awk '{print $2}')
-            echo "  $tag: A's own log says it is at $(apos) before the pass"
-            prev=''
-            for i in $(seq 0 7); do
-              set -- $(python3 -c "import math;d=math.radians($i*45);print(round(0.5-2.4*math.sin(d),2), round(-3.5+2.4*math.cos(d),2))")
-              echo "time set noon" > cmd; sleep 1
-              echo "tp IngameA $1 ${ay:-60} $2 0 0" > cmd
-              sleep 3
-              prev2=$(apos)
-              echo "  $tag step $i: A asked to ($1, ${ay:-60}, $2); A's own log now says $prev2"
-              if [ $i -eq 1 ] && [ "$prev2" = "$prev" ]; then
-                echo "  $tag: A DID NOT MOVE between steps 0 and 1 - stopping the B pass"
-                return
-              fi
-              prev=$prev2
+            local tag=$1 i
+            echo "  $tag: A's own log says it is at $(apos)"
+            for i in 1 2; do
+              echo "execute in minecraft:overworld run time set noon" > cmd; sleep 1
               echo "execute at IngameA run summon armor_stand ~ ~1 ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
               sleep 1
               echo "execute at IngameB run tp IngameB ~ ~ ~ facing entity @e[tag=aim,limit=1,sort=nearest] eyes" > cmd
@@ -201,6 +193,7 @@ jobs:
               echo "kill @e[tag=aim]" > cmd
               sleep 1
               shootB "$widB" "b-${tag}-$i"
+              echo "  $tag shot $i: B aimed at A at $(apos)"
             done
           }
 
