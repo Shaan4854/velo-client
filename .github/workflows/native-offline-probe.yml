@@ -334,6 +334,11 @@ jobs:
           if (-not $exe) { "NO EXE from the build job"; exit 0 }
           "exe: $($exe.FullName)"
           $base = "https://velo-fork.shaaanansari786.workers.dev"
+          # offline claim is trust-on-first-use per name, so a name reused by an earlier run is already taken by a
+          # secret that run's profile had. Fresh names every run: first claim, no 403.
+          $suffix = $env:GITHUB_RUN_ID.Substring($env:GITHUB_RUN_ID.Length - 6)
+          $nameA = "WingA$suffix"; $nameB = "WingB$suffix"
+          "names: A=$nameA B=$nameB"
           $dirA = "$PWD\appA"; $dirB = "$PWD\appB"
           New-Item -ItemType Directory -Force -Path $dirA, $dirB, "$PWD\shots" | Out-Null
 
@@ -370,7 +375,12 @@ jobs:
             if (-not $secret -or $secret.Length -lt 32) { "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
             "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
-            $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
+            try {
+              $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
+            } catch {
+              "  offline-claim for $name failed: $($_.Exception.Message) $($_.ErrorDetails.Message)"
+              return $null
+            }
             # the field name has moved before; take whichever token the answer carries and say which
             $tok = $null
             foreach ($k in @("sessionToken","token","session","session_token")) {
@@ -393,7 +403,7 @@ jobs:
           # Warm-up start for each profile, with no tour: the first start of a profile opens the setup card and the
           # "Getting started" popover, and both sit over the Locker and swallow the clicks (that is what the last two
           # runs showed). One short start each creates the profile and its markers; the tour run then has neither.
-          foreach ($pair in @(@{ dir = $dirA; name = "WingPlayerA" }, @{ dir = $dirB; name = "WingPlayerB" })) {
+          foreach ($pair in @(@{ dir = $dirA; name = $nameA }, @{ dir = $dirB; name = $nameB })) {
             $env:APPDATA = $pair.dir; $env:VELO_OFFLINE_ACCOUNT = $pair.name
             Remove-Item Env:\VELO_PERF -ErrorAction SilentlyContinue
             $warm = Start-Process -FilePath $exe.FullName -PassThru
@@ -405,7 +415,7 @@ jobs:
           # A wears Phoenix Wings through the launcher's own cosmetics file - the file the Locker writes when you
           # pick a pair (velo-core/src/data/wings.rs equip -> config/accounts/<uuid>/cosmetics-wings.json). The tour
           # can click but not open the Locker's right-click Wear menu, so this is how the equip is set.
-          $uuidA = OfflineUuid "WingPlayerA"
+          $uuidA = OfflineUuid $nameA
           $cfgA = "$dirA\VeloClient\config\accounts\$uuidA"
           New-Item -ItemType Directory -Force -Path $cfgA | Out-Null
           '{"wingsId":"phoenix"}' | Set-Content -Encoding ASCII "$cfgA\cosmetics-wings.json"
@@ -416,22 +426,22 @@ jobs:
           "A show marker: $(Get-Content "$cfgA\locker-show.json" -Raw)"
 
           # VELO_PERF is what turns the tour on (and where the pictures land): one per launcher
-          $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerA"; $env:VELO_PERF = "$dirA\perf.log"
+          $env:APPDATA = $dirA; $env:VELO_OFFLINE_ACCOUNT = $nameA; $env:VELO_PERF = "$dirA\perf.log"
           $procA = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourA.txt" -PassThru
           Start-Sleep -Seconds 6
-          $env:APPDATA = $dirB; $env:VELO_OFFLINE_ACCOUNT = "WingPlayerB"; $env:VELO_PERF = "$dirB\perf.log"
+          $env:APPDATA = $dirB; $env:VELO_OFFLINE_ACCOUNT = $nameB; $env:VELO_PERF = "$dirB\perf.log"
           $procB = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.lagTour=$PWD\tourB.txt" -PassThru
           "launchers started: A=$($procA.Id) B=$($procB.Id)"
           Start-Sleep -Seconds 30
 
           # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
           # $a.Refresh() threw. Distinct names from here on.
-          $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
+          $claimA = Claim $nameA $dirA; $claimB = Claim $nameB $dirB
           if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 1 }
           if (-not $claimA.token -or -not $claimB.token) { "CLAIM WITHOUT A TOKEN - the offline-claim answer did not carry one"; exit 1 }
           "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
-          "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
+          "== friend request A -> B"; Call "/v1/social/request" @{ target = $nameB } $claimA.token
           "== B accepts";            Call "/v1/social/respond" @{ uuid = $claimA.uuid; accept = $true } $claimB.token
           # A skin for each account: the party lobby only builds a dressed player (wings and all) when it has one,
           # and an offline account has no Mojang skin. A flat test skin is enough - it is not a real skin.
@@ -440,7 +450,7 @@ jobs:
           $g = [Drawing.Graphics]::FromImage($bmp)
           $g.Clear([Drawing.Color]::FromArgb(255, 70, 130, 200))
           $bmp.Save("$PWD\skin.png", [Drawing.Imaging.ImageFormat]::Png)
-          foreach ($who in @(@{ name = "WingPlayerA"; token = $claimA.token }, @{ name = "WingPlayerB"; token = $claimB.token })) {
+          foreach ($who in @(@{ name = $nameA; token = $claimA.token }, @{ name = $nameB; token = $claimB.token })) {
             try {
               $r = Invoke-RestMethod -Method Post -Uri "$base/v1/skin/upload" -Headers @{ Authorization = "Bearer $($who.token)" } -ContentType "image/png" -InFile "$PWD\skin.png"
               "skin for $($who.name): $($r | ConvertTo-Json -Compress)"
@@ -448,7 +458,7 @@ jobs:
           }
 
           "== party created by A";   $party = Call "/v1/party/create" $null $claimA.token; $party | ConvertTo-Json -Compress
-          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = "WingPlayerB" } $claimA.token; $inv | ConvertTo-Json -Compress
+          "== A invites B";          $inv = Call "/v1/party/invite" @{ target = $nameB } $claimA.token; $inv | ConvertTo-Json -Compress
           $partyId = if ($inv -and $inv.party) { $inv.party } elseif ($party -and $party.party) { $party.party } else { $party.id }
           "party id: $partyId"
           "== B joins";              Call "/v1/party/respond" @{ party = $partyId; accept = $true } $claimB.token | ConvertTo-Json -Compress
