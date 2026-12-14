@@ -12,7 +12,7 @@ export interface Env {
 
 // Routes the Durable Object handles. Everything else is not ours: public GETs are proxied (cached),
 // anything else answers 404 so the client treats the feature as unavailable.
-const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|reports$|store\/wallet$|store\/buy$)/;
+const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|reports$|store\/wallet$|store\/buy$|admin\/wallets?$|admin\/grant$)/;
 
 const CORS = {
   "access-control-allow-origin": "*",
@@ -123,6 +123,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
         headers: { "content-type": "application/json", "cache-control": "no-store", ...CORS },
       });
     }
+    if (url.pathname.startsWith("/v1/admin/") && !OWN.test(url.pathname)) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
     if (!OWN.test(url.pathname)) return passthrough(request, url, env);
     const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
     if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(request);

@@ -158,7 +158,7 @@ export class RegistryDO {
   private changedAt = new Map<string, number>();
   private removedAt = new Map<string, { v: number; t: number }>();
 
-  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string }) {
+  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string }) {
     this.sql = state.storage.sql;
     this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
     this.parties = new Parties(this.social);
@@ -330,6 +330,15 @@ export class RegistryDO {
       case "/v1/store/buy":
         need("POST");
         return this.storeBuy(request);
+      case "/v1/admin/wallets":
+        need("GET");
+        return this.adminWallets(request, url);
+      case "/v1/admin/wallet":
+        need("POST");
+        return this.adminSetWallet(request);
+      case "/v1/admin/grant":
+        need("POST");
+        return this.adminGrant(request);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
@@ -337,6 +346,121 @@ export class RegistryDO {
     if (path.startsWith("/v1/party/")) return this.partyRoute(request, url, path);
     if (path.startsWith("/v1/cape/") && method === "GET") return this.capeDownload(path.slice("/v1/cape/".length));
     throw new HttpError(404, "Not found");
+  }
+
+  // ---------------------------------------------------------------- admin (owner grants)
+  // Guarded by the ADMIN_TOKEN worker secret. Nothing here is reachable without it, and with the secret unset every
+  // admin call answers 503 rather than falling open.
+
+  private adminGuard(request: Request): void {
+    const want = this.env.ADMIN_TOKEN;
+    if (!want || want.length < 16) throw new HttpError(401, "unauthorized");
+    const got = request.headers.get("x-admin-token") ?? "";
+    let diff = got.length === want.length ? 0 : 1;
+    for (let i = 0; i < Math.max(got.length, want.length); i++) diff |= (got.charCodeAt(i) || 0) ^ (want.charCodeAt(i) || 0);
+    if (diff !== 0) throw new HttpError(401, "unauthorized");
+  }
+
+  private nameOf(uuid: string): string | null {
+    const n = this.sql.exec(`SELECT lname FROM mc_names WHERE uuid = ?`, uuid).toArray()[0];
+    if (n) return String(n.lname);
+    const o = this.sql.exec(`SELECT lname FROM offline_claims WHERE uuid = ?`, uuid).toArray()[0];
+    return o ? String(o.lname) : null;
+  }
+
+  private adminWallets(request: Request, url: URL): Response {
+    this.adminGuard(request);
+    const match = (url.searchParams.get("match") ?? "").split(",").map((m) => m.trim().toLowerCase()).filter(Boolean);
+    const rows = this.sql.exec(`SELECT uuid, balance, updated FROM wallets ORDER BY balance DESC`).toArray();
+    const accounts = rows.map((r) => ({ uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance), updated: Number(r.updated) }));
+    const filtered = match.length ? accounts.filter((a) => a.username && match.some((m) => a.username!.toLowerCase() === m || a.username!.toLowerCase().includes(m))) : accounts;
+    // names that exist but have no wallet row yet (a player who never opened the store): report them as balance null
+    // rather than as "does not exist", which is a different answer.
+    const known: Array<{ uuid: string; username: string | null; balance: number | null; updated: number | null; wallet: boolean }> = filtered.map((a) => ({ ...a, wallet: true }));
+    if (match.length) {
+      for (const m of match) {
+        for (const table of ["mc_names", "offline_claims"]) {
+          const rows = this.sql.exec(`SELECT lname, uuid FROM ${table} WHERE lname LIKE ?`, `%${m}%`).toArray();
+          for (const r of rows) {
+            const uuid = String(r.uuid);
+            if (known.some((k) => k.uuid === uuid)) continue;
+            known.push({ uuid, username: String(r.lname), balance: null, updated: null, wallet: false });
+          }
+        }
+      }
+    }
+    return json(200, { count: known.length, totalWallets: accounts.length, accounts: known });
+  }
+
+  /** The cache is write-through, so a raw UPDATE has to be followed by a reload or connected players keep the old number. */
+  private reloadWallets(): void {
+    this.wallets.clear();
+    for (const row of this.sql.exec(`SELECT uuid, balance, day, play, beat FROM wallets`)) {
+      this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) });
+    }
+  }
+
+  /**
+   * One atomic pass: every wallet to `all`, then the overrides, inside a single synchronous transaction so nothing
+   * else in the Durable Object can observe a half-applied state. Every override is resolved and validated before the
+   * first write, and only balance + updated are touched.
+   */
+  private async adminGrant(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const all = Number(body.all);
+    if (!Number.isInteger(all) || all < 0) throw new HttpError(400, "all must be a whole number >= 0");
+    const raw = Array.isArray(body.overrides) ? body.overrides : [];
+    const overrides: Array<{ uuid: string; balance: number }> = [];
+    for (const o of raw as Array<Record<string, unknown>>) {
+      const uuid = normalizeUuid(o?.uuid);
+      const balance = Number(o?.balance);
+      if (!uuid) throw new HttpError(400, "override uuid missing or invalid");
+      if (!Number.isInteger(balance) || balance < 0) throw new HttpError(400, "override balance must be a whole number >= 0");
+      if (!this.sql.exec(`SELECT 1 AS x FROM wallets WHERE uuid = ?`, uuid).toArray().length) throw new HttpError(404, `no wallet row for ${uuid}`);
+      overrides.push({ uuid, balance });
+    }
+    const before = this.sql.exec(`SELECT uuid, balance FROM wallets`).toArray().map((r) => ({ uuid: String(r.uuid), balance: Number(r.balance) }));
+    const now = Date.now();
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(`UPDATE wallets SET balance = ?, updated = ?`, all, now);
+      for (const o of overrides) this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, o.balance, now, o.uuid);
+    });
+    this.reloadWallets();
+    const after = this.sql.exec(`SELECT uuid, balance FROM wallets ORDER BY balance DESC`).toArray()
+      .map((r) => ({ uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance) }));
+    return json(200, { rows: after.length, all, overrides, before, after });
+  }
+
+  private async adminSetWallet(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const balance = Number(body.balance);
+    let uuid = normalizeUuid(body.uuid);
+    if (!uuid && typeof body.username === "string") {
+      const lname = body.username.trim().toLowerCase();
+      const row = this.sql.exec(`SELECT uuid FROM mc_names WHERE lname = ?`, lname).toArray()[0]
+        ?? this.sql.exec(`SELECT uuid FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
+      if (row) uuid = String(row.uuid);
+    }
+    if (!uuid) throw new HttpError(404, "no account for that uuid or username");
+    const before = this.wallet(uuid).balance;
+    const now = Date.now();
+    if (body.delete === true) {
+      this.state.storage.transactionSync(() => {
+        this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
+        this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
+      });
+      this.wallets.delete(uuid);
+      return json(200, { uuid, username: this.nameOf(uuid), deleted: true, before });
+    }
+    if (!Number.isInteger(balance) || balance < 0) throw new HttpError(400, "balance must be a whole number >= 0");
+    // balance and updated only: rewriting day would re-fire the +100 login bonus and touching play resets the cap
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, balance, now, uuid);
+    });
+    this.reloadWallets();
+    return json(200, { uuid, username: this.nameOf(uuid), before, after: balance });
   }
 
   /**
