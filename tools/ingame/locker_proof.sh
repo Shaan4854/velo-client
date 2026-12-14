@@ -186,8 +186,14 @@ say "STAGE 3 PASS - B is in the world too"
 
 echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
-echo "tp IngameA 0.5 4 0.5 0 0" > "$work/server/cmd"; sleep 2
-echo "tp IngameB 0.5 4 -2.5 0 0" > "$work/server/cmd"; sleep 2
+# Run 49398965204 lost both players to fall damage mid-proof ("IngameA fell from a high place") because they were
+# put at y=4 over open ground, so every frame in it was a death screen. Creative has no fall damage and
+# doImmediateRespawn is already on, so a tp both revives and stages them at ground level: A at the origin, B three
+# blocks north of A and facing it.
+echo "gamemode creative IngameA" > "$work/server/cmd"; sleep 1
+echo "gamemode creative IngameB" > "$work/server/cmd"; sleep 1
+echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 2
+echo "tp IngameB 0.5 -60 -2.5 0 0" > "$work/server/cmd"; sleep 2
 say "SERVER the clients should be on: $BASE"
 for side in a b; do
   f=$(find "$work/app$([ $side = a ] && echo A || echo B)" -name latest.log -type f 2>/dev/null | head -1)
