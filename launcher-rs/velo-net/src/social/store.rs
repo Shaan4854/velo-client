@@ -860,6 +860,7 @@ fn add(list: &mut Wishlist, item: String) {
 #[cfg(test)]
 mod store_ui_tests {
     use super::*;
+    use crate::core::{Hooks, Props};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{OnceLock, Mutex};
