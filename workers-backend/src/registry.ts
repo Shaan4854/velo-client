@@ -328,9 +328,6 @@ export class RegistryDO {
       case "/v1/store/buy":
         need("POST");
         return this.storeBuy(request);
-      case "/v1/account":
-        need("DELETE");
-        return this.deleteAccount(request, url);
       case "/v1/admin/wallets":
         need("GET");
         return this.adminWallets(request, url);
@@ -462,33 +459,6 @@ export class RegistryDO {
       this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, balance, now, uuid);
     });
     return json(200, { uuid, username: this.nameOf(uuid), before, after: this.wallet(uuid).balance });
-  }
-
-  /**
-   * Delete the caller's own account. Needs their session token and ?confirm=yes, because it cannot be undone. It
-   * removes the sessions, the wallet, the owned items, the offline claim on their name and the cached look, so the next
-   * person to claim that name starts from zero (owner's coin review, FM 46).
-   */
-  private async deleteAccount(request: Request, url: URL): Promise<Response> {
-    const uuid = this.authed(request);
-    if (url.searchParams.get("confirm") !== "yes") throw new HttpError(400, "confirm=yes is required to delete an account");
-    const before = this.wallet(uuid).balance;
-    const items = this.ownedItems(uuid).length;
-    this.state.storage.transactionSync(() => {
-      for (const [token, s] of [...this.sessions.entries()]) {
-        if (s.uuid !== uuid) continue;
-        this.sessions.delete(token);
-        this.sql.exec(`DELETE FROM sessions WHERE token = ?`, token);
-      }
-      this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
-      this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
-      this.sql.exec(`DELETE FROM offline_claims WHERE uuid = ?`, uuid);
-      this.sql.exec(`DELETE FROM last_looks WHERE uuid = ?`, uuid);
-    });
-    this.capeOf.delete(uuid);
-    this.skinOf.delete(uuid);
-    this.lastLooks.delete(uuid);
-    return json(200, { ok: true, deleted: true, uuid, balance: before, items });
   }
 
   /**

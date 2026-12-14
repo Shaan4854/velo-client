@@ -1,7 +1,7 @@
 // Group 7 (tests 87-94): claim, auth, isolation and deletion.
 import {
   C, test, notimpl, eq, ne, truthy, falsy, account, claim, wallet, buy, beat, post, get,
-  bearer, rowOf, itemsOf, seed, mkname, uuidOf, catalogFacts, today, newName, del,
+  bearer, rowOf, itemsOf, seed, mkname, uuidOf, catalogFacts, today, newName,
 } from "./lib.mjs";
 
 const G = 7;
@@ -76,31 +76,7 @@ test(92, G, "an offline claim cannot take a Microsoft name's wallet", "FM45", as
   eq((await rowOf(uuid)).row.balance, 15296, "wallet untouched");
 });
 
-test(93, G, "DELETE /v1/account clears wallets, items and sessions", "FM46", async () => {
-  const { cheap } = await catalogFacts();
-  const a = await account("G7i");
-  await seed(a.uuid, { balance: 603, day: today() });
-  await post("/v1/store/buy", { itemId: cheap.id }, bearer(a.token)).catch(() => null);
-  const noConfirm = await del("/v1/account", bearer(a.token));
-  eq(noConfirm.s, 400, "a delete without confirm=yes is refused");
-  truthy((await rowOf(a.uuid)).row, "the wallet is still there after the refused delete");
-  const r = await del("/v1/account?confirm=yes", bearer(a.token));
-  eq(r.s, 200, "delete status");
-  eq((await rowOf(a.uuid)).row, null, "no wallet row");
-  eq((await itemsOf(a.uuid)).length, 0, "no item rows");
-  eq((await wallet(a.token)).s, 401, "the old token is dead");
-  eq((await post("/v1/heartbeat", { sessionToken: a.token })).s, 401, "heartbeat with the old token is dead too");
-});
-
-test(94, G, "a deleted name re-claims with nothing inherited", "FM44 FM46", async () => {
-  const { cheap } = await catalogFacts();
-  const a = await account("G7j");
-  await seed(a.uuid, { balance: 15296, day: today() });
-  await post("/v1/store/buy", { itemId: cheap.id }, bearer(a.token)).catch(() => null);
-  eq((await del("/v1/account?confirm=yes", bearer(a.token))).s, 200, "delete status");
-  const again = await claim(a.name, "game");
-  eq(again.s, 200, "re-claim status");
-  const w = await wallet(again.token);
-  eq(w.j.balance, 600, "fresh 600, nothing inherited");
-  eq((w.j.owned ?? []).length, 0, "nothing owned");
-});
+notimpl(93, G, "DELETE /v1/account cascades to wallets, items and sessions", "FM46",
+  "not applicable: the owner dropped account deletion on 2026-12-14, before this suite was written. The route must not be re-added to satisfy FM 46 - if deletion ever comes back it is a product decision with its own design, and the admin delete path (test 86) is the only deletion that exists today.");
+notimpl(94, G, "re-claiming a deleted name starts fresh", "FM44 FM46",
+  "not applicable: depends on the account-deletion route the owner dropped (see test 93). The equivalent path - admin delete, then re-claim - is asserted in test 86.");
