@@ -3,7 +3,9 @@ name: Release jar (throwaway)
 # Throwaway: builds the 1.21.11 mod jar from the release branch so the release artifact set has the jar
 # next to the installer. Nothing is published, no tag, no release.
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - ci/release-jar
 
 jobs:
   jar:
