@@ -65,6 +65,8 @@ public final class VeloServerClient {
 	private static volatile long lastPollAt;
 	/** The fork backend said it speaks the realtime socket (see {@link VeloRealtime}). */
 	private static volatile boolean realtimeAdvertised;
+	/** Whether the server has a staff route at all. The fork backend says no, and then the client never asks. */
+	private static volatile boolean staffRouteAdvertised = true;
 	/** With the socket open the timer polls are only a safety net. */
 	private static final long POLL_SAFETY_MILLIS = 90_000;
 
@@ -85,6 +87,9 @@ public final class VeloServerClient {
 	private static void applyAdvertisedIntervals(JsonObject response) {
 		if (response != null && response.has("realtime") && response.get("realtime").isJsonPrimitive()) {
 			realtimeAdvertised = response.get("realtime").getAsBoolean();
+		}
+		if (response != null && response.has("staffRoute") && response.get("staffRoute").isJsonPrimitive()) {
+			staffRouteAdvertised = response.get("staffRoute").getAsBoolean();
 		}
 		if (response != null && response.has("heartbeatIntervalSeconds") && response.get("heartbeatIntervalSeconds").isJsonPrimitive()) {
 			long seconds = response.get("heartbeatIntervalSeconds").getAsLong();
@@ -275,6 +280,12 @@ public final class VeloServerClient {
 	public static String serverBaseUrl() {
 		VeloNetworkConfig config = VeloNetworkConfig.load();
 		return config.isConfigured() ? config.normalizedUrl() : null;
+	}
+
+	/** Whether the server has a staff route. The fork backend advertises {@code staffRoute: false} with the session, and
+	 * then {@code SocialClient.staffLevel()} does not ask at all - it used to ask once a minute, 404 every time. */
+	public static boolean staffRoute() {
+		return staffRouteAdvertised;
 	}
 
 	private static void tick() {

@@ -738,7 +738,8 @@ public final class SocialClient {
 
 	private static volatile String staffLevel;
 	private static volatile String staffTeam;
-	private static volatile long staffCheckedAt;
+	/** The session token the staff level was asked for: one check per session, not one a minute. */
+	private static volatile String staffCheckedFor;
 
 	/** Your place on the Velo team ("helper", "mod", "admin") or null - helpers get the clip & world reports too. */
 	public static String staffTeam() {
@@ -764,11 +765,15 @@ public final class SocialClient {
 		return request("/v1/clips/report", body);
 	}
 
-	/** Your Velo Client staff level ("mod", "admin") or null; refreshed in the background at most once a minute. */
+	/** Your Velo Client staff level ("mod", "admin") or null; asked once per session, and not at all when the server
+	 * says it has no staff route (the fork backend answers {@code staffRoute: false} with the session). */
 	public static String staffLevel() {
-		long now = System.currentTimeMillis();
-		if (now - staffCheckedAt > 60_000 && VeloServerClient.sessionToken() != null) {
-			staffCheckedAt = now;
+		if (!VeloServerClient.staffRoute()) {
+			return null;
+		}
+		String token = VeloServerClient.sessionToken();
+		if (token != null && !token.equals(staffCheckedFor)) {
+			staffCheckedFor = token;
 			request("/v1/staff/me", null).thenAccept(r -> {
 				if (r.ok()) {
 					staffLevel = r.json().has("level") && !r.json().get("level").isJsonNull() ? r.json().get("level").getAsString() : null;
