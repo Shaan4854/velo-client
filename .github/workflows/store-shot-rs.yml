@@ -61,16 +61,16 @@ jobs:
           echo "launcher: $exe"
           work=$PWD/shots; mkdir -p "$work"
           cat > "$work/tour.txt" <<'TOUR'
-store | click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:8000;shot:store-featured | 2000
-wings | click:text:Wings;wait:4000;shot:store-wings | 2000
-cloaks | click:text:Cloaks;wait:4000;shot:store-cloaks | 2000
-auras | click:text:Auras;wait:4000;shot:store-auras | 2000
-emotes | click:text:Emotes;wait:4000;shot:store-emotes | 2000
-killfx | click:text:Kill FX;wait:4000;shot:store-killfx | 2000
-pets | click:text:Pets;wait:4000;shot:store-pets | 2000
-shields | click:text:Shields;wait:4000;shot:store-shields | 2000
-bundles | click:text:Bundles;wait:4000;shot:store-bundles | 2000
-TOUR
+          store | click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:8000;shot:store-featured | 2000
+          wings | click:text:Wings;wait:4000;shot:store-wings | 2000
+          cloaks | click:text:Cloaks;wait:4000;shot:store-cloaks | 2000
+          auras | click:text:Auras;wait:4000;shot:store-auras | 2000
+          emotes | click:text:Emotes;wait:4000;shot:store-emotes | 2000
+          killfx | click:text:Kill FX;wait:4000;shot:store-killfx | 2000
+          pets | click:text:Pets;wait:4000;shot:store-pets | 2000
+          shields | click:text:Shields;wait:4000;shot:store-shields | 2000
+          bundles | click:text:Bundles;wait:4000;shot:store-bundles | 2000
+          TOUR
           HOME=$PWD/home VELO_PERF="$work/perf.log" VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true \
             setsid nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/launcher.out" 2>&1 &
           sleep 150
