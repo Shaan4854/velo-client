@@ -87,6 +87,7 @@ public final class VeloServerClient {
 	 */
 	private static final long POLL_BACKOFF_FIRST_MILLIS = 15_000;
 	private static final long POLL_BACKOFF_MAX_MILLIS = 300_000;
+	private static volatile boolean staffRouteAdvertised = true;
 
 	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */
 	static void pollNow() {
@@ -109,6 +110,9 @@ public final class VeloServerClient {
 	private static void applyAdvertisedIntervals(JsonObject response) {
 		if (response != null && response.has("realtime") && response.get("realtime").isJsonPrimitive()) {
 			realtimeAdvertised = response.get("realtime").getAsBoolean();
+		}
+		if (response != null && response.has("staffRoute") && response.get("staffRoute").isJsonPrimitive()) {
+			staffRouteAdvertised = response.get("staffRoute").getAsBoolean();
 		}
 		if (response != null && response.has("heartbeatIntervalSeconds") && response.get("heartbeatIntervalSeconds").isJsonPrimitive()) {
 			long seconds = response.get("heartbeatIntervalSeconds").getAsLong();
@@ -312,6 +316,12 @@ public final class VeloServerClient {
 	public static String serverBaseUrl() {
 		VeloNetworkConfig config = VeloNetworkConfig.load();
 		return config.isConfigured() ? config.normalizedUrl() : null;
+	}
+
+	/** Whether the server has a staff route. The fork backend advertises {@code staffRoute: false} with the session, and
+	 * then {@code SocialClient.staffLevel()} does not ask at all - it used to ask once a minute, 404 every time. */
+	public static boolean staffRoute() {
+		return staffRouteAdvertised;
 	}
 
 	private static void tick() {
