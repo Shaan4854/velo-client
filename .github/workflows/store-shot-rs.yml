@@ -58,8 +58,7 @@ jobs:
           Xvfb :97 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
           sleep 3
           exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
-          echo "launcher: $exe"
-          work=$PWD/shots; mkdir -p "$work"
+          echo "launcher: $exe"          work=$PWD/shots; mkdir -p "$work"
           cat > "$work/tour.txt" <<'TOUR'
           store | click:text:Maybe later;wait:1500;click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:8000;shot:store-featured | 2000
           wings | click:text:Wings;wait:4000;shot:store-wings | 2000
@@ -71,6 +70,11 @@ jobs:
           shields | click:text:Shields;wait:4000;shot:store-shields | 2000
           bundles | click:text:Bundles;wait:4000;shot:store-bundles | 2000
           TOUR
+          # Warm-up start with the same HOME: the launcher offers the setup card on its very first start only, and that
+          # card sits over the store. One short start without a tour makes the next start a normal one.
+          HOME=$PWD/home VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true timeout 25 "$exe" >"$work/warmup.out" 2>&1 || true
+          pkill -f velo-launcher 2>/dev/null || true
+          sleep 3
           HOME=$PWD/home VELO_PERF="$work/perf.log" VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true \
             setsid nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/launcher.out" 2>&1 &
           sleep 150
