@@ -1598,9 +1598,11 @@ export class RegistryDO {
   }
 
   /**
-   * Offline accounts have no Mojang proof. Name claims are OPEN (owner decision 2026-11-29): any device may use
-   * any offline name - the first-come secret check was removed and real email/password auth will replace this.
-   * The first claim row is still recorded for that future account system. Microsoft names stay reserved.
+   * Offline accounts have no Mojang proof. Name claims are OPEN (owner decision 2026-11-29, confirmed again on
+   * 2026-12-14 when he was asked to enforce the secret and said no): any device may use any offline name - the
+   * first-come secret check was removed and real email/password auth will replace this. The first claim row is still
+   * recorded for that future account system. Microsoft names stay reserved. Do not "fix" this by comparing
+   * offline_claims.secret_hash or by adding a recovery-code flow: both were offered and both were declined.
    */
   private async offlineClaim(request: Request): Promise<Response> {
     this.limited(request, "claim");
