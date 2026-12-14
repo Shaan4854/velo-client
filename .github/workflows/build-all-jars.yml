@@ -66,10 +66,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: false
+      # Gradle has to run on 25: fabric-loom 1.18.4 and ploceus 1.18-SNAPSHOT publish only org.gradle.jvm.version=25
+      # variants, so on a 17 build JVM plugin resolution dies with NoCompatibleVariantsFailure. The mod itself still
+      # compiles to Java 17 bytecode (legacy/build.gradle: options.release = 17).
       - uses: actions/setup-java@v4
         with:
           distribution: corretto
-          java-version: "17"
+          java-version: "25"
       - uses: gradle/actions/setup-gradle@v4
       - name: Build legacy 1.8.9
         id: build
