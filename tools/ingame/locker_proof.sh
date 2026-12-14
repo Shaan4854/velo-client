@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# The Locker proof, in one job: for every Locker category, A equips the item by clicking it in the launcher's
+# Locker (never by writing a cosmetics file), and the picture is taken from B's running game window.
+#
+# Two real Minecraft clients on one headless runner (each its own Xvfb display, Mesa llvmpipe), a local vanilla
+# 1.21.11 server, both clients launched by the launcher itself (velo.autoLaunch + quickPlayMultiplayer). The
+# launcher and the game talk to the STAGING Worker (network.json), so the coin grants and Velo+ here never touch
+# production. A's Locker is driven by the launcher's scripted tour (-Dvelo.lagTour): each step clicks the category
+# in the slot rail, clicks the item tile (a left click on a tile equips it), and screenshots the Locker panel.
+#
+# The tour's own `lag_step <name>` line in the perf log is the synchronisation: when it appears, the harness knows
+# the equip just happened, waits a moment for the game's LockerFileSync pull, and photographs B's display.
+#
+# Categories: wings, cloaks, auras, emotes, kill effect, headwear, bodywear, pets, shield, badges, name style.
+# Emotes need the wheel driven (hold B, point, release) and the kill effect needs a real kill, both scripted with
+# xdotool on A's display. Every category is written to proof.txt as PASS (a non-black B frame after the equip) or
+# FAIL/SKIP with the reason; the pictures are uploaded either way.
+set -uo pipefail
+
+BASE=${BASE:?}
+ADMIN=${ADMIN_TOKEN:-}
+say() { echo "$*"; echo "$*" >> "${proof:-/dev/null}"; }
+die() { say "RUN FAIL - $1"; exit 1; }
+
+exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
+[ -n "$exe" ] || die "no launcher binary from the build"
+exe=$(realpath "$exe")
+echo "launcher: $exe"
+echo "backend:  $BASE"
+
+work=$PWD/ingame
+mkdir -p "$work/logs"
+proof=$work/proof.txt
+: > "$proof"
+say "backend: $BASE"
+
+offline_uuid() {
+  python3 -c 'import hashlib,sys;h=bytearray(hashlib.md5(("OfflinePlayer:"+sys.argv[1]).encode()).digest());h[6]=(h[6]&0x0f)|0x30;h[8]=(h[8]&0x3f)|0x80;print(h.hex())' "$1"
+}
+
+# ---- displays: :97 setup only, :99 A's game, :98 B's game
+Xvfb :97 -screen 0 1280x800x24 >/dev/null 2>&1 &
+Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+Xvfb :98 -screen 0 1280x800x24 >/dev/null 2>&1 &
+sleep 3
+say "GL: $(DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 glxinfo -B 2>/dev/null | grep -m1 'OpenGL renderer' || echo 'no GL context')"
+
+# ---- profiles
+prepare() { # name home
+  local name=$1 home=$2
+  mkdir -p "$home"
+  HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
+  local inst
+  inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+  [ -n "$inst" ] || die "no instance under $home/.velo-client/instances"
+  python3 - "$inst" <<'PY'
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1])/"instance.json"
+d=json.loads(p.read_text())
+d["mcVersion"]="1.21.11"
+p.write_text(json.dumps(d,indent=2))
+print("instance",d.get("id"),"-> mcVersion 1.21.11")
+PY
+  # both the launcher and the game read network.json; point them at staging
+  mkdir -p "$home/.velo-client/config" "$inst/config"
+  printf '{"serverUrl":"%s"}' "$BASE" > "$home/.velo-client/config/network.json"
+  printf '{"serverUrl":"%s"}' "$BASE" > "$inst/config/network.json"
+  local keydir="$inst/config/velo-client"
+  mkdir -p "$keydir"
+  local secret
+  secret=$(python3 -c 'import uuid; print(uuid.uuid4().hex + uuid.uuid4().hex)')
+  printf '%s' "$secret" > "$keydir/offline-identity.key"
+  printf '%s' "$secret" > "$home/offline-identity.key"
+  echo "$inst"
+}
+
+post() { # path token json
+  local path=$1 token=$2 body=$3
+  if [ -n "$token" ]; then
+    curl -s -X POST "$BASE$path" -H 'content-type: application/json' -H "Authorization: Bearer $token" -d "$body"
+  else
+    curl -s -X POST "$BASE$path" -H 'content-type: application/json' -d "$body"
+  fi
+}
+admin_post() { curl -s -X POST "$BASE$1" -H 'content-type: application/json' -H "x-admin-token: $ADMIN" -d "$2"; }
+field() { python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get(sys.argv[2],""))' "$1" "$2" 2>/dev/null; }
+
+instA=$(prepare IngameA "$work/appA")
+instB=$(prepare IngameB "$work/appB")
+say "instances: A=$(basename "$instA") B=$(basename "$instB")"
+
+secretA=$(cat "$work/appA/offline-identity.key")
+secretB=$(cat "$work/appB/offline-identity.key")
+uuidA=$(offline_uuid IngameA); uuidB=$(offline_uuid IngameB)
+claimA=$(post /v1/session/offline-claim "" "{\"uuid\":\"$uuidA\",\"username\":\"IngameA\",\"secret\":\"$secretA\",\"kind\":\"game\"}")
+claimB=$(post /v1/session/offline-claim "" "{\"uuid\":\"$uuidB\",\"username\":\"IngameB\",\"secret\":\"$secretB\",\"kind\":\"game\"}")
+tokenA=$(field "$claimA" sessionToken); tokenB=$(field "$claimB" sessionToken)
+[ -n "$tokenA" ] || die "claim A returned no sessionToken: $claimA"
+[ -n "$tokenB" ] || die "claim B returned no sessionToken: $claimB"
+say "STAGE 0 PASS - profiles and both names claimed on staging (A=$uuidA B=$uuidB)"
+
+# ---- what A will wear: bought with coins (a purchase, not the thing under test) so the Locker has tiles to click
+if [ -n "$ADMIN" ]; then
+  say "wallet: $(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")"
+  say "plus:   $(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")"
+  for item in wings_phoenix cape_wildfire aura_orbit emote_wave killfx_shatter wear_top_hat wear_sneakers pet_ember shield_lionheart; do
+    r=$(post /v1/store/buy "$tokenA" "{\"itemId\":\"$item\"}")
+    say "buy $item -> $(echo "$r" | head -c 160)"
+  done
+else
+  say "NO ADMIN TOKEN - A owns nothing and the Locker tiles will be empty"
+fi
+
+# ---- the tour: one line per category, `lag_step <name>` marks it in the perf log
+cat > "$work/tour.txt" <<'TOUR'
+boot | wait:190000 | 300
+wings | click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
+cloaks | click:text:CLOAKS;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
+auras | click:text:AURAS;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
+emotes | click:text:EMOTES;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
+killfx | click:text:KILL EFFECT;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
+headwear | click:text:HEADWEAR;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
+bodywear | click:text:BODYWEAR;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
+pets | click:text:PETS;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
+shield | click:text:SHIELD;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
+badges | click:text:BADGES;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
+namestyle | click:text:NAME STYLE;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
+TOUR
+
+# ---- the server
+say "== server"
+mkdir -p "$work/server"
+cd "$work/server" || die "no server dir"
+serverurl=$(python3 -c 'import json,urllib.request;m=json.load(urllib.request.urlopen("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));u=next(v["url"] for v in m["versions"] if v["id"]=="1.21.11");v=json.load(urllib.request.urlopen(u));print(v["downloads"]["server"]["url"])')
+curl -sL -o server.jar "$serverurl"
+echo "eula=true" > eula.txt
+printf '%s\n' 'online-mode=false' 'enforce-secure-profile=false' 'level-type=minecraft\:flat' 'level-seed=1' \
+  'spawn-protection=0' 'view-distance=6' 'simulation-distance=4' 'max-players=4' 'motd=locker-proof' > server.properties
+mkfifo cmd
+( tail -f cmd | java -Xmx1600M -jar server.jar nogui > server.log 2>&1 ) &
+for i in $(seq 1 60); do grep -q 'Done (' server.log 2>/dev/null && break; sleep 2; done
+grep -q 'Done (' server.log 2>/dev/null || { tail -30 server.log; die "server did not start"; }
+say "STAGE 1 PASS - vanilla 1.21.11 server up: $(grep -m1 'Done (' server.log)"
+sleep 5
+for rule in "gamerule doDaylightCycle false" "gamerule doMobSpawning false" "gamerule doImmediateRespawn true" "difficulty peaceful" "weather clear" "time set noon"; do
+  echo "$rule" > cmd; sleep 1
+done
+cd "$work" || die "no work dir"
+
+# ---- both clients
+launch() { # name home display instance
+  local name=$1 home=$2 disp=$3 inst=$4 id
+  id=$(basename "$inst")
+  HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
+    VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
+    nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+  echo $!
+}
+
+pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
+  VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
+  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
+say "A launcher pid $pidA (tour: $work/tour.txt)"
+for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
+grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
+  tail -30 "$instA"/logs/latest.log 2>/dev/null; tail -25 "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null
+  die "A's client never reached the world"; }
+say "STAGE 2 PASS - A is in the world"
+
+pidB=$(launch IngameB "$work/appB" :98 "$instB")
+say "B launcher pid $pidB"
+for i in $(seq 1 60); do grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
+grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null || {
+  tail -30 "$instB"/logs/latest.log 2>/dev/null; tail -25 "$work/appB/.velo-client/logs/launcher.log" 2>/dev/null
+  die "B's client never reached the world"; }
+say "STAGE 3 PASS - B is in the world too"
+
+echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
+echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
+echo "tp IngameA 0.5 4 0.5 0 0" > "$work/server/cmd"; sleep 2
+echo "tp IngameB 0.5 4 -2.5 0 0" > "$work/server/cmd"; sleep 2
+say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
+winA=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
+if [ -n "$winA" ]; then
+  DISPLAY=:99 xdotool windowactivate --sync "$winA" 2>/dev/null || true
+  DISPLAY=:99 xdotool key F5; sleep 2
+  say "A switched to third person for its own checkpoint"
+else
+  say "A's game window not found: its own checkpoint will be a first-person frame"
+fi
+
+shot() { # name display
+  DISPLAY=$2 import -window root "$work/$1" 2>/dev/null || true
+}
+frame_ok() { # png
+  python3 -c 'import sys;from PIL import Image;im=Image.open(sys.argv[1]).convert("RGB");px=list(im.getdata());m=sum(sum(p) for p in px)/(3*len(px));print("mean=%.1f"%m);sys.exit(0 if m>=8 else 1)' "$1" 2>/dev/null
+}
+
+perf=$work/appA/perf.log
+for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
+  for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
+  if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
+  sleep 6
+  shot "$cat-b.png" :98
+  shot "$cat-a.png" :99
+  if frame_ok "$work/$cat-b.png"; then say "CAT $cat PASS - B's frame captured after the Locker equip"; else say "CAT $cat FAIL - B's frame missing or black"; fi
+  stored=$(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
+try: users=json.load(sys.stdin).get("users",[])
+except Exception: users=[]
+u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
+print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","online")}) if u else "A NOT IN THE ONLINE FEED")
+' 2>/dev/null)
+  say "CAT $cat server-stored: $stored"
+done
+
+# ---- the emote needs the wheel: hold B, point at a slot, release
+echo "== emote wheel on A"
+win=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
+say "A window: ${win:-none}"
+if [ -n "$win" ]; then
+  DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+  DISPLAY=:99 xdotool keydown b; sleep 1
+  DISPLAY=:99 xdotool mousemove 700 300; sleep 1
+  DISPLAY=:99 xdotool keyup b; sleep 1
+  shot "emotes-playing-b.png" :98
+  if frame_ok "$work/emotes-playing-b.png"; then say "CAT emotes-animation PASS - B's frame during the emote"; else say "CAT emotes-animation FAIL - no B frame"; fi
+else
+  say "CAT emotes-animation SKIP - A's game window not found for the wheel"
+fi
+
+# ---- the kill effect needs a real kill: a sword in A's hand, B in front of it, clicks until B dies
+echo "== a kill for the kill effect"
+echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 2
+echo "tp IngameA 0.5 4 0.5 180 0" > "$work/server/cmd"; sleep 1
+echo "tp IngameB 0.5 4 -1.5 0 0" > "$work/server/cmd"; sleep 2
+if [ -n "$win" ]; then
+  DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+  for i in $(seq 1 40); do
+    DISPLAY=:99 xdotool click --window "$win" 1 2>/dev/null || true
+    sleep 0.6
+    grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null && break
+  done
+  shot "killfx-kill-b.png" :98
+  if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
+    say "CAT killfx PASS - A killed B ($(grep -m1 'was slain by IngameA' "$work/server/server.log")) and B's frame was taken"
+  else
+    say "CAT killfx FAIL - no player kill happened (see server.log)"
+  fi
+else
+  say "CAT killfx SKIP - A's game window not found for the attack clicks"
+fi
+
+# ---- what each side logged about cosmetics, and the Worker's own answer
+say "== cosmetics lines in B's game log"
+grep -iE 'cosmetic|wings|aura|pet|badge' "$instB"/logs/latest.log 2>/dev/null | tail -15 >> "$proof" || say "(none)"
+say "== what the Worker says A wears"
+curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" >> "$proof"; echo >> "$proof"
+say "== tour steps the launcher ran"
+grep -E 'lag_step|lag_missing|lag_action' "$perf" 2>/dev/null | tail -40 >> "$proof" || say "(no tour log)"
+
+# ---- collect
+mkdir -p "$work/logs"
+cp "$instA"/logs/latest.log "$work/logs/a-latest.log" 2>/dev/null || true
+cp "$instB"/logs/latest.log "$work/logs/b-latest.log" 2>/dev/null || true
+cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
+cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
+cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
+cp "$perf" "$work/logs/a-perf.log" 2>/dev/null || true
+ls -l "$work"/*.png 2>/dev/null || true
+say "DONE - see proof.txt and the frames"
