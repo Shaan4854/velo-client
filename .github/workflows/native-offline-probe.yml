@@ -371,7 +371,14 @@ jobs:
             "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             $r = Invoke-RestMethod -Method Post -Uri "$base/v1/session/offline-claim" -ContentType "application/json" -Body $body
-            return @{ uuid = $uuid; token = $r.sessionToken }
+            # the field name has moved before; take whichever token the answer carries and say which
+            $tok = $null
+            foreach ($k in @("sessionToken","token","session","session_token")) {
+              $v = $r.PSObject.Properties[$k]
+              if ($v -and $v.Value) { $tok = $v.Value; "  claim token field: $k"; break }
+            }
+            if (-not $tok) { "  claim answer had no token field; fields: $($r.PSObject.Properties.Name -join ',')" }
+            return @{ uuid = $uuid; token = $tok }
           }
           function Call([string]$path, $body, [string]$token) {
             $json = if ($body) { $body | ConvertTo-Json -Compress } else { "{}" }
@@ -420,7 +427,8 @@ jobs:
           # PowerShell variable names are case-insensitive: last time $A (the claim) overwrote $a (the process), so
           # $a.Refresh() threw. Distinct names from here on.
           $claimA = Claim "WingPlayerA" $dirA; $claimB = Claim "WingPlayerB" $dirB
-          if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 0 }
+          if (-not $claimA -or -not $claimB) { "NO CLAIM - stopping before the party steps"; exit 1 }
+          if (-not $claimA.token -or -not $claimB.token) { "CLAIM WITHOUT A TOKEN - the offline-claim answer did not carry one"; exit 1 }
           "A uuid $($claimA.uuid) token $($claimA.token.Substring(0,8))..."
           "B uuid $($claimB.uuid) token $($claimB.token.Substring(0,8))..."
           "== friend request A -> B"; Call "/v1/social/request" @{ target = "WingPlayerB" } $claimA.token
