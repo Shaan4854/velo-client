@@ -79,7 +79,7 @@ jobs:
           set -o pipefail
           # upstream builds it the same way: the legacy project has its own wrapper
           chmod +x ./gradlew
-          ./gradlew build -x test --max-workers=2 2>&1 | tail -40
+          ./gradlew build -x test --max-workers=2 --info --refresh-dependencies 2>&1 | grep -aiE 'resource missing|Could not resolve|SNAPSHOT|FAILURE|repo' | tail -60
       - name: Collect legacy
         if: always() && steps.build.outcome == 'success'
         shell: bash
