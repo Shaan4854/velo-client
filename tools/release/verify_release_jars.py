@@ -16,8 +16,11 @@ Exit 0 when every jar is present and big enough; exit 1 with one ::error:: line 
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
+import zipfile
 
 # launcher/build.gradle:75 gameVersions, plus the legacy 1.8.9 build (update_service.rs:666 for its name).
 VERSIONS = ["1.21.1", "1.21.4", "1.21.10", "1.21.11", "26.1", "26.2", "26.3"]
@@ -25,6 +28,9 @@ LEGACY_SUFFIX = "+mc1.8.9.jar"
 # A real velo-client jar is megabytes. Anything under this is a failed upload, an empty file or a truncated
 # transfer, and it must not be published.
 MIN_JAR_BYTES = 100_000
+# What makes a file a Velo mod jar rather than a file with the right name: a zip that declares its mod metadata.
+# Both loaders are supported (fabric.mod.json for the modern jars, META-INF/mods.toml for the legacy 1.8.9 build).
+MOD_METADATA = ("fabric.mod.json", "META-INF/mods.toml")
 
 
 def suffixes() -> list[str]:
@@ -43,6 +49,33 @@ def release_assets(tag: str, repo: str | None, assets_file: str | None) -> list[
     data = json.loads(out)
     print(f"release {data.get('tagName', tag)} (draft: {data.get('isDraft')})")
     return data["assets"]
+
+
+def jar_integrity(path: str) -> str | None:
+    """None when the file is a readable jar that declares mod metadata, else what is wrong with it."""
+    try:
+        with zipfile.ZipFile(path) as jar:
+            names = jar.namelist()
+            if jar.testzip() is not None:
+                return "the zip is corrupt"
+    except zipfile.BadZipFile:
+        return "not a zip file at all"
+    except OSError as error:
+        return f"could not be read ({error})"
+    if not any(name in names for name in MOD_METADATA):
+        return f"no {' or '.join(MOD_METADATA)} inside"
+    return None
+
+
+def download(tag: str, repo: str | None, name: str, into: str) -> str | None:
+    cmd = ["gh", "release", "download", tag, "--pattern", name, "--dir", into, "--clobber"]
+    if repo:
+        cmd += ["--repo", repo]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    path = os.path.join(into, name)
+    return path if os.path.exists(path) else None
 
 
 def main() -> int:
@@ -78,12 +111,31 @@ def main() -> int:
     for asset in sorted(jars, key=lambda a: str(a["name"])):
         print(f"  {int(asset.get('size', 0)):>10}  {asset['name']}")
 
+    # Size alone cannot tell a jar from a large file with a jar's name, so each jar is fetched and opened: a zip
+    # that declares fabric.mod.json or META-INF/mods.toml, or it is not publishable.
+    with tempfile.TemporaryDirectory() as work:
+        for suffix in suffixes():
+            found = [a for a in jars if str(a["name"]).endswith(suffix)]
+            if not found:
+                continue
+            best = max(found, key=lambda a: int(a.get("size", 0)))
+            if int(best.get("size", 0)) < args.min_bytes:
+                continue
+            path = download(args.tag, args.repo, str(best["name"]), work)
+            if path is None:
+                problems.append(f"the jar for {suffix[1:-4]} ({best['name']}) could not be downloaded to check it")
+                continue
+            wrong = jar_integrity(path)
+            if wrong:
+                problems.append(f"the jar for {suffix[1:-4]} ({best['name']}) is not a mod jar: {wrong}")
+            os.remove(path)
+
     if problems:
         for problem in problems:
             print(f"::error::release {args.tag}: {problem}")
         print(f"NOT PUBLISHABLE: {len(problems)} problem(s)")
         return 1
-    print(f"ok: every supported Minecraft version has a jar on {args.tag}, and none is under {args.min_bytes} bytes")
+    print(f"ok: every supported Minecraft version has a jar on {args.tag}, none is under {args.min_bytes} bytes, and each one opens as a mod jar")
     return 0
 
 

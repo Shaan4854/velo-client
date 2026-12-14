@@ -206,7 +206,10 @@ jobs:
         run: python3 tools/release/verify_release_jars.py --tag "${GITHUB_REF_NAME}"
 
       # Reached only when the check above passed: this step is what makes a jar-less release impossible.
+      # Set the repository variable RELEASE_DRAFT_ONLY=true to run the whole guard on a throwaway tag and leave the
+      # release a draft - the one way to exercise this job end to end without putting a release in front of players.
       - name: Publish the draft
+        if: vars.RELEASE_DRAFT_ONLY != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -219,3 +222,7 @@ jobs:
           else
             echo "${GITHUB_REF_NAME} was already published by hand - the jars checked above are what it carries"
           fi
+
+      - name: Draft-only mode
+        if: vars.RELEASE_DRAFT_ONLY == 'true'
+        run: echo 'RELEASE_DRAFT_ONLY is set - the jar check passed and the draft is left unpublished on purpose'
