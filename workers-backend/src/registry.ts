@@ -581,6 +581,19 @@ export class RegistryDO {
           .map((r) => ({ id: String(r.id), kind: String(r.kind), item: r.item == null ? null : String(r.item), category: r.category == null ? null : String(r.category), percent: r.percent == null ? null : Number(r.percent), flat: r.flat == null ? null : Number(r.flat), starts: Number(r.starts), ends: Number(r.ends), active: Number(r.active) }));
         return json(200, { rows });
       }
+      case "seed-expired": {
+        const item = typeof b.item === "string" ? b.item : "";
+        const count = Number(b.count ?? 0);
+        const ends = Number(b.ends ?? 0);
+        if (!item || !count) throw new HttpError(400, "item and count are required");
+        this.state.storage.transactionSync(() => {
+          for (let i = 0; i < count; i++) {
+            this.sql.exec(`INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, 'sale', ?, NULL, 10, NULL, ?, ?, 'old', 1)`,
+              "expired_" + i + "_" + ends, item, ends - 60_000, ends);
+          }
+        });
+        return json(200, { ok: true, count });
+      }
       case "clear-discounts": {
         this.sql.exec(`DELETE FROM discounts`);
         return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
