@@ -117,17 +117,17 @@ fi
 cat > "$work/tour.txt" <<'TOUR'
 boot | wait:190000 | 300
 open | nav:locker;wait:8000;nodes;shot:locker-open | 4000
-wings | nav:locker;wait:6000;nodes;click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
-cloaks | nav:locker;wait:2500;click:text:CLOAKS;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
-auras | nav:locker;wait:2500;click:text:AURAS;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
-emotes | nav:locker;wait:2500;click:text:EMOTES;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
-killfx | nav:locker;wait:2500;click:text:KILL EFFECT;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
-headwear | nav:locker;wait:2500;click:text:HEADWEAR;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
-bodywear | nav:locker;wait:2500;click:text:BODYWEAR;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
-pets | nav:locker;wait:2500;click:text:PETS;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
-shield | nav:locker;wait:2500;click:text:SHIELD;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
-badges | nav:locker;wait:2500;click:text:BADGES;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
-namestyle | nav:locker;wait:2500;click:text:NAME STYLE;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
+wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
+cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
+auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
+emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
+killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
+headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
+pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
+shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
+badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
 TOUR
 
 # ---- the server
@@ -237,6 +237,10 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   sleep 18
   shot "$cat-b-late.png" :98
   shot "$cat-a.png" :99
+  feed=$(curl -s "$BASE/v1/online")
+  echo "$feed" > "$work/online-$cat.json"
+  entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
+  say "FEED $cat: ${entry:-NO ENTRY FOR A}"
   missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
   if [ "$missed" -gt 0 ]; then
     say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"
