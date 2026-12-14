@@ -992,24 +992,26 @@ mod store_ui_tests {
     /// Test 97: the buy answer itself moves the screen's state - balance and owned - with no follow-up wallet read.
     #[test]
     fn test_97_buy_answer_updates_the_screen() {
-        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
         let store = store();
         stub.reply("/v1/store/wallet", 200, WALLET_600);
         assert_eq!(store.wallet().expect("wallet").get("balance").and_then(json::as_int), Some(600));
         stub.reply("/v1/store/buy", 200, r#"{"ok":true,"itemId":"wear_crown","price":150,"alreadyOwned":false,"balance":450,"owned":["wear_crown"]}"#);
+        let before = stub.seen().len();
         let answer = store.buy("wear_crown").expect("the purchase answers");
         assert_eq!(answer.get("balance").and_then(json::as_int), Some(450));
         assert_eq!(store.balance(), 450, "the screen's balance comes from the buy answer");
         assert!(store.owns("wear_crown"), "the item is owned without asking again");
-        assert_eq!(stub.seen(), vec!["POST /v1/store/buy".to_string()], "one request: the buy, and no extra wallet read");
+        let after: Vec<String> = stub.seen().into_iter().skip(before).collect();
+        assert_eq!(after, vec!["POST /v1/store/buy".to_string()], "the buy sent exactly one request: no follow-up wallet read");
     }
 
     /// Test 98: opening the store asks the server, so a grant that landed while the launcher was elsewhere shows up.
     #[test]
     fn test_98_store_open_picks_up_a_background_grant() {
-        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
         let store = store();
@@ -1025,7 +1027,7 @@ mod store_ui_tests {
     /// Test 99: a second click while the first purchase is in flight never reaches the server.
     #[test]
     fn test_99_double_click_sends_one_purchase() {
-        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
         let store = store();
@@ -1052,7 +1054,7 @@ mod store_ui_tests {
     /// wallet read reconciles the screen - the balance never goes negative.
     #[test]
     fn test_100_refused_purchase_reconciles_without_going_negative() {
-        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
         let store = store();
