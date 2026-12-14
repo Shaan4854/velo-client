@@ -157,13 +157,13 @@ launch() { # name home display instance
   id=$(basename "$inst")
   HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
     VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
-    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
   echo $!
 }
 
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
-  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
+  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
 grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
