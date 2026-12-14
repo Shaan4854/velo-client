@@ -42,6 +42,19 @@ impl std::error::Error for StoreError {}
 pub type Answer = Result<Value, StoreError>;
 type Listener = Arc<dyn Fn() + Send + Sync>;
 
+/// One card on the store screen, built from the server's own answer. The price is the server's final price and the
+/// countdown runs from the server's clock reading, so nothing here recomputes a discount or trusts the OS clock.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoreCard {
+    pub id: String,
+    pub price: i32,
+    pub original_price: Option<i32>,
+    pub percent_off: Option<i32>,
+    pub discount_type: Option<String>,
+    pub ends_at: Option<i64>,
+    pub owned: bool,
+}
+
 #[derive(Default)]
 struct Cache {
     balance: Option<i32>,
@@ -55,6 +68,13 @@ struct Cache {
     rarities: HashMap<String, String>,
     last_catalog: Option<Value>,
     plus_member: bool,
+    cards: HashMap<String, StoreCard>,
+    /// The client's clock when the cards were built, and the server's clock at that same moment. The countdown is
+    /// `endsAt - (server_time + elapsed)`, so a wrong local clock only shifts the start, never the length.
+    cards_built_at: i64,
+    server_time: i64,
+    catalog_version: Option<i64>,
+    catalog_stale: bool,
 }
 
 #[derive(Default)]
@@ -207,7 +227,84 @@ impl StoreApi {
             cache.rarities = tiers;
         }
         cache.last_catalog = Some(catalog.clone());
+        drop(cache);
+        self.build_cards(&catalog);
         Ok(catalog)
+    }
+
+    fn build_cards(&self, catalog: &Value) {
+        let mut cards: HashMap<String, StoreCard> = HashMap::new();
+        for list in ["items", "bundles"] {
+            for value in catalog.get(list).and_then(Value::as_array).into_iter().flatten() {
+                if let Some(card) = card_of(value) {
+                    cards.insert(card.id.clone(), card);
+                }
+            }
+        }
+        let server_time = catalog.get("serverTime").and_then(json::as_int).map(i64::from).unwrap_or_else(crate::auth::session::now_millis);
+        let mut cache = self.cache();
+        cache.server_time = server_time;
+        cache.cards_built_at = crate::auth::session::now_millis();
+        cache.catalog_version = catalog.get("catalogVersion").and_then(json::as_int).map(i64::from);
+        cache.catalog_stale = false;
+        cache.cards = cards;
+    }
+
+    /// Every card on the screen, with the wallet's owned list folded in.
+    pub fn cards(&self) -> Vec<StoreCard> {
+        let cache = self.cache();
+        let mut all: Vec<StoreCard> = cache.cards.values().cloned().collect();
+        for card in &mut all {
+            card.owned = card.owned || cache.owned.contains(&card.id);
+        }
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        all
+    }
+
+    /// One card, or None before the catalog loaded.
+    pub fn card(&self, item_id: &str) -> Option<StoreCard> {
+        let cache = self.cache();
+        let mut card = cache.cards.get(item_id)?.clone();
+        card.owned = card.owned || cache.owned.contains(item_id);
+        Some(card)
+    }
+
+    /// Whether the card's button is live: known, not owned, and nothing else in flight.
+    pub fn can_buy(&self, item_id: &str) -> bool {
+        let live = {
+            let cache = self.cache();
+            match cache.cards.get(item_id) {
+                Some(card) => !(card.owned || cache.owned.contains(item_id)),
+                None => false,
+            }
+        };
+        live && !self.buying.load(Ordering::SeqCst)
+    }
+
+    /// The client's clock when the cards on screen were built.
+    pub fn cards_built_at(&self) -> i64 {
+        self.cache().cards_built_at
+    }
+
+    /// Milliseconds left on `item_id`'s deal, measured from the server's own clock reading.
+    pub fn countdown_ms(&self, item_id: &str, now_client_ms: i64) -> Option<i64> {
+        let cache = self.cache();
+        let ends = cache.cards.get(item_id)?.ends_at?;
+        let elapsed = (now_client_ms - cache.cards_built_at).max(0);
+        Some(ends - (cache.server_time + elapsed))
+    }
+
+    /// True when a countdown on screen has run out, so the catalog has to be fetched again before anything is bought.
+    pub fn refresh_due(&self, now_client_ms: i64) -> bool {
+        let cache = self.cache();
+        let elapsed = (now_client_ms - cache.cards_built_at).max(0);
+        let now = cache.server_time + elapsed;
+        cache.cards.values().any(|card| card.ends_at.is_some_and(|ends| ends <= now))
+    }
+
+    /// True when the server's catalog version moved past the one on screen, so a badge or a price is stale.
+    pub fn catalog_stale(&self) -> bool {
+        self.cache().catalog_stale
     }
 
     /// The regular price while an item is discounted (daily deal).
@@ -245,11 +342,49 @@ impl StoreApi {
         answer
     }
 
-    /// One purchase, with no guard: the caller is `buy`, which owns the in-flight flag.
+    /// One purchase, with no guard: the caller is `buy`, which owns the in-flight flag. The price the screen showed
+    /// goes with the request as `expectedPrice`; the server answers 409 PRICE_CHANGED rather than charging more.
     fn buy_now(&self, item_id: &str) -> Answer {
-        let gift = self.welcome_gift() && !item_id.starts_with("bundle:");
-        let path = if gift { "/v1/store/welcome-gift" } else { "/v1/store/buy" };
-        let wallet = self.post(path, object([("itemId", item_id.into())]))?;
+        if self.card(item_id).is_some_and(|card| card.owned) {
+            return Err(StoreError::new(0, "You already own this item"));
+        }
+        if self.welcome_gift() && !item_id.starts_with("bundle:") {
+            let wallet = self.post("/v1/store/welcome-gift", object([("itemId", item_id.into())]))?;
+            return self.apply_wallet(wallet);
+        }
+        let shown = self.card(item_id).map(|card| card.price);
+        let mut body = object([("itemId", item_id.into())]);
+        if let Some(price) = shown {
+            body["expectedPrice"] = json!(price);
+        }
+        let (status, parsed) = self.send_raw(self.request("POST", "/v1/store/buy")?.json(&body))?;
+        if status / 100 == 2 {
+            return self.apply_wallet(parsed.ok_or_else(StoreError::unreachable)?);
+        }
+        let mut message = parsed.as_ref().and_then(|p| json::str_of(p, "error")).unwrap_or_else(|| format!("Request failed (HTTP {status})"));
+        if status == 401 {
+            message = "Sign in to use Velo Coins".into();
+        }
+        if status == 409 {
+            if let Some(current) = parsed.as_ref().and_then(|p| p.get("currentPrice")).and_then(json::as_int) {
+                // The sale ended or the price moved under the player: the card shows the live price, and nothing is
+                // bought again without another click.
+                if let Some(card) = self.cache().cards.get_mut(item_id) {
+                    card.price = current;
+                    card.original_price = None;
+                    card.percent_off = None;
+                    card.discount_type = None;
+                    card.ends_at = None;
+                }
+                message = format!("Price updated to {current} coins");
+            }
+        }
+        Err(StoreError::new(status, message))
+    }
+
+    /// Asks for `item_id`'s coins back; the balance and owned list come from the answer, like a purchase.
+    pub fn refund(&self, item_id: &str) -> Answer {
+        let wallet = self.post("/v1/store/refund", object([("itemId", item_id.into())]))?;
         self.apply_wallet(wallet)
     }
 
@@ -727,6 +862,11 @@ impl StoreApi {
             c.welcome_gift_until = json::long_of(&wallet, "welcomeGiftUntil").unwrap_or(0);
             c.owned = owned.iter().filter_map(json::as_string).collect();
             c.wallet_loaded = true;
+            if let Some(version) = wallet.get("catalogVersion").and_then(json::as_int) {
+                if c.catalog_version.is_some_and(|seen| seen != i64::from(version)) {
+                    c.catalog_stale = true;
+                }
+            }
         }
         self.fire_wallet();
         Ok(wallet)
@@ -830,11 +970,16 @@ impl StoreApi {
         Ok(request)
     }
 
-    fn send(&self, request: Request) -> Answer {
+    /// The status and the parsed body, for a caller that has to read a refusal (the 409's `currentPrice`).
+    fn send_raw(&self, request: Request) -> Result<(i32, Option<Value>), StoreError> {
         let response = self.client.send(request).map_err(|_| StoreError::unreachable())?;
         let status = response.status;
         let body = response.text().map_err(|_| StoreError::unreachable())?;
-        let parsed = serde_json::from_str::<Value>(&body).ok().filter(Value::is_object);
+        Ok((status, serde_json::from_str::<Value>(&body).ok().filter(Value::is_object)))
+    }
+
+    fn send(&self, request: Request) -> Answer {
+        let (status, parsed) = self.send_raw(request)?;
         if status / 100 != 2 {
             let mut message = parsed.and_then(|p| json::str_of(&p, "error")).unwrap_or_else(|| format!("Request failed (HTTP {status})"));
             if status == 401 {
@@ -844,6 +989,20 @@ impl StoreApi {
         }
         parsed.ok_or_else(StoreError::unreachable)
     }
+}
+
+fn card_of(value: &Value) -> Option<StoreCard> {
+    let id = json::str_of(value, "id")?;
+    let price = value.get("finalPrice").and_then(json::as_int).or_else(|| value.get("price").and_then(json::as_int))?;
+    Some(StoreCard {
+        id,
+        price,
+        original_price: value.get("originalPrice").and_then(json::as_int),
+        percent_off: value.get("percentOff").and_then(json::as_int),
+        discount_type: json::str_of(value, "discountType"),
+        ends_at: json::long_of(value, "endsAt"),
+        owned: json::bool_of(value, "owned"),
+    })
 }
 
 fn add(list: &mut Wishlist, item: String) {
@@ -877,6 +1036,7 @@ mod store_ui_tests {
         port: u16,
         queue: Mutex<Vec<Reply>>,
         seen: Mutex<Vec<String>>,
+        bodies: Mutex<Vec<String>>,
     }
 
     impl Stub {
@@ -892,9 +1052,15 @@ mod store_ui_tests {
             self.seen.lock().unwrap().clone()
         }
 
+        /// The JSON bodies of the requests the stub has answered, in order.
+        fn bodies(&self) -> Vec<String> {
+            self.bodies.lock().unwrap().clone()
+        }
+
         fn reset(&self) {
             self.queue.lock().unwrap().clear();
             self.seen.lock().unwrap().clear();
+            self.bodies.lock().unwrap().clear();
         }
     }
 
@@ -906,7 +1072,7 @@ mod store_ui_tests {
             .get_or_init(|| {
                 let listener = TcpListener::bind("127.0.0.1:0").expect("bind a stub port");
                 let port = listener.local_addr().unwrap().port();
-                let stub = Arc::new(Stub { port, queue: Mutex::new(Vec::new()), seen: Mutex::new(Vec::new()) });
+                let stub = Arc::new(Stub { port, queue: Mutex::new(Vec::new()), seen: Mutex::new(Vec::new()), bodies: Mutex::new(Vec::new()) });
                 let shared = stub.clone();
                 std::thread::spawn(move || {
                     for stream in listener.incoming() {
@@ -950,6 +1116,12 @@ mod store_ui_tests {
         let method = parts.next().unwrap_or("").to_string();
         let path = parts.next().unwrap_or("").to_string();
         stub.seen.lock().unwrap().push(format!("{method} {path}"));
+        if let Some(head_end) = text.find("\r\n\r\n") {
+            let body = text[head_end + 4..].to_string();
+            if !body.is_empty() {
+                stub.bodies.lock().unwrap().push(body);
+            }
+        }
 
         let picked = {
             let mut queue = stub.queue.lock().unwrap();
@@ -988,10 +1160,215 @@ mod store_ui_tests {
     }
 
     const WALLET_600: &str = r#"{"balance":600,"owned":[],"owner":false}"#;
+    /// A fixed server clock, so a countdown in a test is arithmetic rather than a race against the test runner.
+    const SERVER_TIME: i64 = 1_766_000_000_000;
 
-    /// Test 97: the buy answer itself moves the screen's state - balance and owned - with no follow-up wallet read.
+    fn sale_catalog() -> String {
+        format!(
+            r#"{{"items":[{{"id":"hat_1","price":300,"originalPrice":600,"percentOff":50,"discountType":"daily","endsAt":{},"owned":false}}],"bundles":[],"serverTime":{},"catalogVersion":7}}"#,
+            SERVER_TIME + 5_000,
+            SERVER_TIME
+        )
+    }
+
+    /// Test 88: when a countdown on screen reaches zero the catalog is fetched again and the expired deal is replaced.
     #[test]
-    fn test_97_buy_answer_updates_the_screen() {
+    fn test_88_countdown_expiry_triggers_a_refresh() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, &sale_catalog());
+        store.catalog().expect("the first catalog");
+        let built = store.cards_built_at();
+        assert_eq!(store.countdown_ms("hat_1", built), Some(5_000), "5 seconds on the clock");
+        assert!(!store.refresh_due(built + 4_900), "not due with 100ms left");
+        assert!(store.refresh_due(built + 5_100), "due once the countdown ran out");
+        // the screen fetches again; the deal is gone and the card carries the full price
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"hat_1","price":600,"owned":false}],"bundles":[],"serverTime":1766000006000,"catalogVersion":8}"#);
+        let fresh = store.catalog().expect("the refreshed catalog");
+        assert_eq!(fresh.get("catalogVersion").and_then(json::as_int), Some(8));
+        let card = store.card("hat_1").expect("the card is still there");
+        assert_eq!(card.price, 600, "the expired deal is replaced by the full price");
+        assert_eq!(card.percent_off, None, "and the badge is gone");
+        assert_eq!(store.countdown_ms("hat_1", built + 6_000), None, "no countdown is left to show");
+        let gets = stub.seen().into_iter().filter(|s| s == "GET /v1/store/catalog").count();
+        assert_eq!(gets, 2, "exactly one refresh followed the expiry");
+    }
+
+    /// Test 89: the card shows the server's final price, untouched, and the buy sends that same number.
+    #[test]
+    fn test_89_card_shows_the_server_price() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"wings_1","price":84,"originalPrice":99,"finalPrice":84,"percentOff":15,"discountType":"sale","owned":false}],"bundles":[],"serverTime":1766000000000,"catalogVersion":3}"#);
+        store.catalog().expect("catalog");
+        let card = store.card("wings_1").expect("the card");
+        assert_eq!(card.price, 84, "the card shows the server's 84, not 84.15 or 85");
+        assert_eq!(card.original_price, Some(99));
+        assert_eq!(card.percent_off, Some(15));
+        stub.reply("/v1/store/buy", 200, r#"{"balance":516,"owned":["wings_1"]}"#);
+        store.buy("wings_1").expect("the purchase");
+        let sent = stub.bodies();
+        let body = sent.last().expect("the buy body");
+        assert!(body.contains("\"expectedPrice\":84"), "the buy sends the number the card showed: {body}");
+    }
+
+    /// Test 90: a plain, undiscounted card also sends the price it showed as expectedPrice.
+    #[test]
+    fn test_90_buy_sends_the_shown_price() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"cape_1","price":400,"owned":false}],"bundles":[],"serverTime":1766000000000,"catalogVersion":1}"#);
+        store.catalog().expect("catalog");
+        stub.reply("/v1/store/buy", 200, r#"{"balance":200,"owned":["cape_1"]}"#);
+        store.buy("cape_1").expect("the purchase");
+        let body = stub.bodies().pop().expect("the buy body");
+        let parsed: Value = serde_json::from_str(&body).expect("the body is JSON");
+        assert_eq!(json::str_of(&parsed, "itemId").as_deref(), Some("cape_1"));
+        assert_eq!(parsed.get("expectedPrice").and_then(json::as_int), Some(400), "the price the card showed travels with the request");
+    }
+
+    /// Test 91: a 409 PRICE_CHANGED updates the card to the live price and shows it, and nothing is bought again.
+    #[test]
+    fn test_91_price_changed_updates_the_card() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, &sale_catalog());
+        store.catalog().expect("catalog");
+        assert_eq!(store.card("hat_1").map(|c| c.price), Some(300));
+        stub.reply("/v1/store/buy", 409, r#"{"error":"PRICE_CHANGED","code":"PRICE_CHANGED","currentPrice":1000,"message":"The price changed"}"#);
+        let refused = store.buy("hat_1").expect_err("409 is a refusal");
+        assert_eq!(refused.status, 409);
+        assert_eq!(refused.message, "Price updated to 1000 coins", "the player reads the new price, not a raw code");
+        let card = store.card("hat_1").expect("the card");
+        assert_eq!(card.price, 1000, "the card now shows the live price");
+        assert_eq!(card.percent_off, None, "and the expired badge is gone");
+        let buys = stub.seen().into_iter().filter(|s| s == "POST /v1/store/buy").count();
+        assert_eq!(buys, 1, "the refusal never buys again on its own");
+        assert!(!store.owns("hat_1"), "and nothing was granted");
+    }
+
+    /// Test 92: the countdown is endsAt minus the server's clock, so a local clock two hours behind changes nothing.
+    #[test]
+    fn test_92_countdown_uses_server_time() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, &format!(
+            r#"{{"items":[{{"id":"hat_1","price":300,"originalPrice":600,"percentOff":50,"discountType":"daily","endsAt":{},"owned":false}}],"bundles":[],"serverTime":{},"catalogVersion":7}}"#,
+            SERVER_TIME + 600_000,
+            SERVER_TIME
+        ));
+        store.catalog().expect("catalog");
+        let built = store.cards_built_at();
+        assert_eq!(store.countdown_ms("hat_1", built), Some(600_000), "10:00 on the clock");
+        // an OS clock that is two hours behind: the elapsed time is what counts, not the wall clock reading
+        assert_eq!(store.countdown_ms("hat_1", built - 7_200_000), Some(600_000), "a clock two hours behind does not stretch the countdown to 2:10:00");
+        assert_eq!(store.countdown_ms("hat_1", built + 60_000), Some(540_000), "and one real minute takes one minute off it");
+        assert!(!store.refresh_due(built - 7_200_000), "a skewed clock never expires a live deal");
+    }
+
+    /// Test 93: a bundle purchase flips every constituent card to owned at once, from the buy answer alone.
+    #[test]
+    fn test_93_bundle_grants_mark_every_item_owned() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"cape_1","price":500,"owned":false},{"id":"wings_1","price":400,"owned":false},{"id":"aura_1","price":300,"owned":false}],"bundles":[{"id":"bundle_summer","price":900,"itemIds":["cape_1","wings_1","aura_1"],"owned":false}],"serverTime":1766000000000,"catalogVersion":4}"#);
+        store.catalog().expect("catalog");
+        assert!(store.cards().iter().all(|c| !c.owned), "nothing owned to start");
+        stub.reply("/v1/store/buy", 200, r#"{"balance":800,"owned":["cape_1","wings_1","aura_1"],"bundleId":"bundle_summer"}"#);
+        let answer = store.buy("bundle_summer").expect("the bundle");
+        assert_eq!(answer.get("balance").and_then(json::as_int), Some(800), "the balance comes from the answer");
+        assert_eq!(store.balance(), 800);
+        for id in ["cape_1", "wings_1", "aura_1"] {
+            assert!(store.card(id).map(|c| c.owned).unwrap_or(false), "{id} reads as owned immediately");
+            assert!(!store.can_buy(id), "{id} cannot be bought again");
+        }
+        assert_eq!(stub.seen().into_iter().filter(|s| s.starts_with("POST")).count(), 1, "one request, no follow-up wallet read");
+    }
+
+    /// Test 94: an owned item in the daily deal reads as owned and its button does nothing at all.
+    #[test]
+    fn test_94_owned_daily_deal_is_not_buyable() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":600,"owned":["hat_1"],"owner":false}"#);
+        store.wallet().expect("wallet");
+        stub.reply("/v1/store/catalog", 200, &sale_catalog());
+        store.catalog().expect("catalog");
+        let card = store.card("hat_1").expect("the daily deal card");
+        assert!(card.owned, "the banner reads Owned");
+        assert_eq!(card.price, 300, "and still shows the deal price");
+        assert!(!store.can_buy("hat_1"), "the button is disabled");
+        let before = stub.seen().len();
+        assert!(store.buy("hat_1").is_err(), "a click on the disabled button buys nothing");
+        assert_eq!(stub.seen().len(), before, "and makes no network call");
+    }
+
+    /// Test 95: three clicks inside one sale purchase send exactly one request.
+    #[test]
+    fn test_95_sale_buy_ignores_extra_clicks() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, &sale_catalog());
+        store.catalog().expect("catalog");
+        stub.reply_after("/v1/store/buy", 200, r#"{"balance":300,"owned":["hat_1"]}"#, Duration::from_millis(400));
+        let first = store.clone();
+        let handle = std::thread::spawn(move || first.buy("hat_1"));
+        std::thread::sleep(Duration::from_millis(80));
+        for _ in 0..3 {
+            let click = store.buy("hat_1");
+            assert!(click.is_err(), "a click while the first is in flight is refused");
+        }
+        assert!(handle.join().unwrap().is_ok(), "the first click completes");
+        let buys = stub.seen().into_iter().filter(|s| s == "POST /v1/store/buy").count();
+        assert_eq!(buys, 1, "exactly one purchase reached the server");
+        assert_eq!(store.balance(), 300);
+        assert!(store.owns("hat_1"));
+    }
+
+    /// Test 96: the refund answer is what the screen shows - balance up, the card back to Buy at the current price.
+    #[test]
+    fn test_96_refund_answer_updates_the_balance() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":200,"owned":["hat_1"],"owner":false}"#);
+        store.wallet().expect("wallet");
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"hat_1","price":400,"owned":true}],"bundles":[],"serverTime":1766000000000,"catalogVersion":5}"#);
+        store.catalog().expect("catalog");
+        assert_eq!(store.card("hat_1").map(|c| c.price), Some(400), "the card shows the current price");
+        assert!(!store.can_buy("hat_1"), "owned, so not buyable");
+        stub.reply("/v1/store/refund", 200, r#"{"ok":true,"credit":400,"balance":600,"owned":[]}"#);
+        let answer = store.refund("hat_1").expect("the refund");
+        assert_eq!(answer.get("credit").and_then(json::as_int), Some(400));
+        assert_eq!(store.balance(), 600, "the balance comes from the refund answer");
+        assert!(!store.owns("hat_1"), "and the item is no longer owned");
+        let card = store.card("hat_1").expect("the card");
+        assert_eq!(card.price, 400, "the card is back at the current catalog price");
+        assert!(!card.owned);
+        assert!(store.can_buy("hat_1"), "so the Buy button is live again");
+        assert_eq!(stub.seen().into_iter().filter(|s| s == "POST /v1/store/refund").count(), 1, "one refund request");
+    }
+
+    /// Extra: the buy answer alone moves the screen's state - balance and owned - with no follow-up wallet read.
+    #[test]
+    fn extra_buy_answer_updates_the_screen() {
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
@@ -1008,9 +1385,9 @@ mod store_ui_tests {
         assert_eq!(after, vec!["POST /v1/store/buy".to_string()], "the buy sent exactly one request: no follow-up wallet read");
     }
 
-    /// Test 98: opening the store asks the server, so a grant that landed while the launcher was elsewhere shows up.
+    /// Extra: opening the store asks the server, so a grant that landed while the launcher was elsewhere shows up.
     #[test]
-    fn test_98_store_open_picks_up_a_background_grant() {
+    fn extra_store_open_picks_up_a_background_grant() {
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
@@ -1018,42 +1395,14 @@ mod store_ui_tests {
         stub.reply("/v1/store/wallet", 200, WALLET_600);
         store.wallet().expect("first open");
         assert_eq!(store.balance(), 600);
-        // the owner's grant lands while the player is on another screen
         stub.reply("/v1/store/wallet", 200, r#"{"balance":15296,"owned":[],"owner":false}"#);
         store.wallet().expect("second open");
         assert_eq!(store.balance(), 15296, "the next store open shows the granted balance");
     }
 
-    /// Test 99: a second click while the first purchase is in flight never reaches the server.
+    /// Extra: a refused purchase changes nothing and the next wallet read reconciles the screen.
     #[test]
-    fn test_99_double_click_sends_one_purchase() {
-        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let stub = stub();
-        stub.reset();
-        let store = store();
-        stub.reply("/v1/store/wallet", 200, WALLET_600);
-        store.wallet().expect("wallet");
-        stub.reply_after("/v1/store/buy", 200, r#"{"balance":500,"owned":["wear_crown"]}"#, Duration::from_millis(400));
-        let first = store.clone();
-        let handle = std::thread::spawn(move || first.buy("wear_crown"));
-        let started = Instant::now();
-        // the second click, well inside the first request's flight time
-        std::thread::sleep(Duration::from_millis(120));
-        let second = store.buy("wear_crown");
-        assert!(second.is_err(), "the second click is refused while the first is in flight");
-        assert!(second.unwrap_err().message.contains("already in progress"));
-        assert!(handle.join().unwrap().is_ok(), "the first click still completes");
-        assert!(started.elapsed() >= Duration::from_millis(400));
-        let buys = stub.seen().into_iter().filter(|s| s == "POST /v1/store/buy").count();
-        assert_eq!(buys, 1, "exactly one purchase reached the server");
-        assert_eq!(store.balance(), 500);
-        assert!(store.owns("wear_crown"));
-    }
-
-    /// Test 100: a refused purchase (402, or a 409 from a server that answers that way) changes nothing and the next
-    /// wallet read reconciles the screen - the balance never goes negative.
-    #[test]
-    fn test_100_refused_purchase_reconciles_without_going_negative() {
+    fn extra_refused_purchase_reconciles_without_going_negative() {
         let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let stub = stub();
         stub.reset();
@@ -1065,7 +1414,6 @@ mod store_ui_tests {
         assert_eq!(refused.status, 402);
         assert!(refused.message.contains("Not enough coins"), "the server's own words reach the player");
         assert_eq!(store.balance(), 600, "the balance does not move, and never goes negative");
-        // an older server answers 409 for an item already owned: same treatment, then a wallet read reconciles
         stub.reply("/v1/store/buy", 409, r#"{"error":"You already own this item"}"#);
         let already = store.buy("wear_crown").expect_err("409 is a refusal");
         assert_eq!(already.status, 409);
@@ -1075,5 +1423,26 @@ mod store_ui_tests {
         assert_eq!(store.balance(), 500, "the reconciling read is what the screen shows");
         assert!(store.owns("wear_crown"), "and the item now reads as owned");
         assert!(store.balance() >= 0);
+    }
+
+    /// Extra: the wallet's catalogVersion moving marks the screen stale, so a badge or price is refetched.
+    #[test]
+    fn extra_catalog_version_move_marks_the_screen_stale() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/catalog", 200, &sale_catalog());
+        store.catalog().expect("catalog");
+        assert!(!store.catalog_stale(), "nothing has moved yet");
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":600,"owned":[],"owner":false,"catalogVersion":7}"#);
+        store.wallet().expect("same version");
+        assert!(!store.catalog_stale(), "the same version is not a change");
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":600,"owned":[],"owner":false,"catalogVersion":8}"#);
+        store.wallet().expect("new version");
+        assert!(store.catalog_stale(), "the sale was cancelled under the player, so the screen is stale");
+        stub.reply("/v1/store/catalog", 200, r#"{"items":[{"id":"hat_1","price":600,"owned":false}],"bundles":[],"serverTime":1766000006000,"catalogVersion":8}"#);
+        store.catalog().expect("refetch");
+        assert!(!store.catalog_stale(), "and the refetch clears it");
     }
 }

@@ -21,8 +21,9 @@ jobs:
       # dependency's build script, long before any test runs.
       - name: System libraries the launcher's crates link against
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev libudev-dev pkg-config libfreetype6-dev libfontconfig1-dev libseccomp-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev
-      # The four store-UI tests drive the real StoreApi against a stub Velo server on 127.0.0.1, so they need no
-      # window, no GPU and no network. One thread at a time: the stub's URL is a process-wide variable.
+      # The store-UI tests drive the real StoreApi against a stub Velo server on 127.0.0.1, so they need no
+      # window, no GPU and no network. Tests 88-96 are the spec's client-side cases; the extra_* tests keep the
+      # earlier state-machine coverage (buy answer, grant on reopen, refused purchase, version staleness). One thread at a time: the stub's URL is a process-wide variable.
       - name: cargo test -p velo-net store_ui
         working-directory: launcher-rs
         run: cargo test -p velo-net --lib store_ui -- --nocapture --test-threads=1
