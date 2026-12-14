@@ -277,7 +277,12 @@ impl StoreApi {
         let live = {
             let cache = self.cache();
             match cache.cards.get(item_id) {
-                Some(card) => !(card.owned || cache.owned.contains(item_id)),
+                Some(card) => {
+                    // the same rule as card(): once the wallet is loaded it decides ownership, so a refund that just
+                    // came back re-enables the button even though the catalog still says owned
+                    let owned = if cache.wallet_loaded { cache.owned.contains(item_id) } else { card.owned || cache.owned.contains(item_id) };
+                    !owned
+                }
                 None => false,
             }
         };
