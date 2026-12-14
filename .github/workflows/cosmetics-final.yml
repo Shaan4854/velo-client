@@ -101,7 +101,7 @@ jobs:
           prepare() { # name home
             local name=$1 home=$2
             mkdir -p "$home"
-            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
+            HOME="$home" DISPLAY=:97 LIBGL_ALWAYS_SOFTWARE=1 VELO_SERVER_URL="$base" VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" timeout 30s "$exe" >"$work/$name.first.out" 2>&1 || true
             local inst; inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
             [ -n "$inst" ] || { echo "STAGE 0 FAIL - no instance for $name"; exit 1; }
             python3 -c 'import json,sys,pathlib;p=pathlib.Path(sys.argv[1])/"instance.json";d=json.loads(p.read_text());d["mcVersion"]="1.21.11";p.write_text(json.dumps(d,indent=2))' "$inst"
@@ -162,7 +162,7 @@ jobs:
           logA="$instA/logs/latest.log"
           launch() {
             local id; id=$(basename "$4")
-            HOME="$2" DISPLAY="$3" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$1" \
+            HOME="$2" DISPLAY="$3" LIBGL_ALWAYS_SOFTWARE=1 VELO_SERVER_URL="$base" VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$1" \
               JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=http://127.0.0.1:8787 -Dvelo.sweep=1 -Dvelo.sweep.cape=1 -Dvelo.sweep.emote=air_guitar" \
               VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
               setsid nohup "$exe" >"$work/$1.launcher.out" 2>&1 &
