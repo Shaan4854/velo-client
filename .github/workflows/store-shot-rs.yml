@@ -48,7 +48,7 @@ jobs:
         shell: bash
         env:
           GAMEJARS: ${{ github.workspace }}/gamejars
-        run: ./launcher-rs/packaging/package-native.sh 1.6.7-store-shot --java-home "$JAVA_HOME" 2>&1 | tail -20
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-4 --java-home "$JAVA_HOME" 2>&1 | tail -20
 
       - name: Open the Store and screenshot the coin pill
         shell: bash
@@ -61,7 +61,7 @@ jobs:
           echo "launcher: $exe"
           work=$PWD/shots; mkdir -p "$work"
           cat > "$work/tour.txt" <<'TOUR'
-          store | click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:8000;shot:store-featured | 2000
+          store | click:text:Maybe later;wait:1500;click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:8000;shot:store-featured | 2000
           wings | click:text:Wings;wait:4000;shot:store-wings | 2000
           cloaks | click:text:Cloaks;wait:4000;shot:store-cloaks | 2000
           auras | click:text:Auras;wait:4000;shot:store-auras | 2000
