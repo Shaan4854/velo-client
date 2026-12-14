@@ -74,7 +74,9 @@ jobs:
         shell: bash
         env:
           GAMEJARS: ${{ github.workspace }}/gamejars
-        run: ./launcher-rs/packaging/package-native.sh 1.6.7-offline-probe --java-home "$JAVA_HOME" 2>&1 | tail -40
+        # Build the probe launcher NEWER than the newest release. As 1.6.7-offline-probe it opened with an
+        # "UPDATE READY 1.6.7-5" modal that covered the Locker, so the tour clicked through to a picture of a dialog.
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-6 --java-home "$JAVA_HOME" 2>&1 | tail -40
 
       - name: Evidence 1 - first start creates the offline account
         if: always()
