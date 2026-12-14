@@ -101,7 +101,7 @@ interface OnlineUser {
 }
 
 class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public body: Record<string, unknown> = {}) {
     super(message);
   }
 }
@@ -188,6 +188,18 @@ export class RegistryDO {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
       // buy_idem: one row per (uuid, client key), so a replayed buy returns the first answer instead of debiting twice.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS buy_idem (k TEXT PRIMARY KEY, uuid TEXT NOT NULL, item TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL)`);
+      // ---- discounts (owner request 2026-12-14): a daily deal, timed sales, bundle prices. Every price is computed
+      // here and never by a client; every window is epoch ms compared as an integer.
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS store_prices (item TEXT PRIMARY KEY, price INTEGER NOT NULL, updated INTEGER NOT NULL)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS discounts (id TEXT PRIMARY KEY, kind TEXT NOT NULL, item TEXT, category TEXT, percent INTEGER, flat INTEGER, starts INTEGER NOT NULL, ends INTEGER NOT NULL, label TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS bundles (id TEXT PRIMARY KEY, name TEXT NOT NULL, items TEXT NOT NULL, price INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS catalog_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
+      // The purchase ledger: what was actually paid, and which discount or bundle it came from (FM 16).
+      const itemCols = this.sql.exec(`PRAGMA table_info(wallet_items)`).toArray().map((r) => String(r.name));
+      if (!itemCols.includes("paid_price")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN paid_price INTEGER NOT NULL DEFAULT 0`);
+      if (!itemCols.includes("discount_id")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN discount_id TEXT`);
+      if (!itemCols.includes("bundle_id")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN bundle_id TEXT`);
+      if (!itemCols.includes("purchased_at")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN purchased_at INTEGER NOT NULL DEFAULT 0`);
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const s = JSON.parse(row.data as string) as Session;
@@ -206,7 +218,8 @@ export class RegistryDO {
       if (new URL(request.url).pathname === "/v1/ws") return this.openSocket(request);
       return await this.route(request);
     } catch (e) {
-      if (e instanceof HttpError || e instanceof SocialError || e instanceof ReportError) return json(e.status, { error: e.message });
+      if (e instanceof HttpError) return json(e.status, { error: e.message, ...e.body });
+      if (e instanceof SocialError || e instanceof ReportError) return json(e.status, { error: e.message });
       console.error(e);
       return json(500, { error: "Internal server error" });
     } finally {
@@ -325,6 +338,12 @@ export class RegistryDO {
       case "/v1/store/wallet":
         need("GET");
         return this.storeWallet(request);
+      case "/v1/store/catalog":
+        need("GET");
+        return this.storeCatalog(request);
+      case "/v1/store/refund":
+        need("POST");
+        return this.storeRefund(request);
       case "/v1/store/buy":
         need("POST");
         return this.storeBuy(request);
@@ -334,6 +353,21 @@ export class RegistryDO {
       case "/v1/admin/wallet":
         need("POST");
         return this.adminSetWallet(request);
+      case "/v1/admin/discount":
+        need("POST");
+        return this.adminDiscount(request, url);
+      case "/v1/admin/price":
+        need("POST");
+        return this.adminPrice(request);
+      case "/v1/admin/pricing-batch":
+        need("POST");
+        return this.adminPricingBatch(request);
+      case "/v1/admin/bundle":
+        need("POST");
+        return this.adminBundle(request, url);
+      case "/v1/admin/item":
+        need("POST");
+        return this.adminItem(request);
       case "/v1/admin/grant":
         need("POST");
         return this.adminGrant(request);
@@ -526,6 +560,40 @@ export class RegistryDO {
         const u = need();
         return json(200, this.openSession(u, this.nameOf(u) ?? "acct" + u.slice(0, 8), "game"));
       }
+      case "clock": {
+        this.clockOffset = Number(b.offsetMs ?? 0);
+        return json(200, { ok: true, now: this.nowMs(), offsetMs: this.clockOffset });
+      }
+      case "clock-reset": {
+        this.clockOffset = 0;
+        return json(200, { ok: true, now: this.nowMs() });
+      }
+      case "ledger": {
+        const u = need();
+        const rows = this.sql.exec(`SELECT item, paid_price, discount_id, bundle_id, purchased_at FROM wallet_items WHERE uuid = ? ORDER BY item`, u).toArray()
+          .map((r) => ({ item: String(r.item), paidPrice: Number(r.paid_price ?? 0), discountId: r.discount_id == null ? null : String(r.discount_id), bundleId: r.bundle_id == null ? null : String(r.bundle_id), purchasedAt: Number(r.purchased_at ?? 0) }));
+        return json(200, { rows });
+      }
+      case "discounts": {
+        const rows = this.sql.exec(`SELECT id, kind, item, category, percent, flat, starts, ends, active FROM discounts ORDER BY id`).toArray()
+          .map((r) => ({ id: String(r.id), kind: String(r.kind), item: r.item == null ? null : String(r.item), category: r.category == null ? null : String(r.category), percent: r.percent == null ? null : Number(r.percent), flat: r.flat == null ? null : Number(r.flat), starts: Number(r.starts), ends: Number(r.ends), active: Number(r.active) }));
+        return json(200, { rows });
+      }
+      case "clear-discounts": {
+        this.sql.exec(`DELETE FROM discounts`);
+        return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
+      }
+      case "clear-bundles": {
+        this.sql.exec(`DELETE FROM bundles`);
+        return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
+      }
+      case "clear-prices": {
+        this.sql.exec(`DELETE FROM store_prices`);
+        return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
+      }
+      case "catalog-version": {
+        return json(200, { version: this.catalogVersion() });
+      }
       case "counts": {
         const c = (q: string): number => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
         return json(200, {
@@ -539,7 +607,7 @@ export class RegistryDO {
       case "catalog": {
         const prices = new Map<string, number>();
         for (const [k, v] of Object.entries((b.prices ?? {}) as Record<string, unknown>)) prices.set(k, Number(v));
-        this.catalog = { at: Date.now(), ids: [...prices.keys()], prices };
+        this.catalog = { at: Date.now(), ids: [...prices.keys()], prices, raw: { items: [...prices.keys()].map((id) => ({ id, type: "wings", price: prices.get(id) })) } };
         return json(200, { ok: true, size: prices.size });
       }
       case "catalog-clear": {
@@ -587,63 +655,481 @@ export class RegistryDO {
    * Checks the balance, refuses when it is short, deducts the price and puts the item in the wallet. Idempotent: an
    * item you already own is never charged again, so a double tap costs nothing.
    */
+
+  // ---------------------------------------------------------------- prices, discounts, bundles (owner request 2026-12-14)
+  //
+  // One rule decides every price: the best SINGLE discount wins, nothing is ever additive, and the answer is clamped
+  // to [0, base]. A percent discount rounds the discounted price (Math.round), a flat discount is taken off the base
+  // price, and a discount carries one or the other, never both. Ties break on the bigger cut and then on the id, so two
+  // active sales on one item always answer the same price.
+
+  /** Dev-only clock offset (TEST_HOOKS): the discount suite has to sit on a sale boundary without waiting for it. */
+  private clockOffset = 0;
+
+  private nowMs(): number {
+    return Date.now() + (this.env.TEST_HOOKS === "1" ? this.clockOffset : 0);
+  }
+
+  /** The catalog's own price for an item: an admin override, then the coin table, then the server catalog. */
+  private basePriceOf(itemId: string): number | null {
+    const row = this.sql.exec(`SELECT price FROM store_prices WHERE item = ?`, itemId).toArray()[0];
+    if (row) return Number(row.price);
+    const fixed = COINS.prices[itemId];
+    if (fixed !== undefined) return fixed;
+    return this.catalog?.prices.get(itemId) ?? null;
+  }
+
+  private categoryOf(itemId: string): string | null {
+    const items = (this.catalog?.raw.items ?? []) as Array<Record<string, unknown>>;
+    for (const it of items) if (String(it.id) === itemId && typeof it.type === "string") return it.type;
+    return null;
+  }
+
+  private activeDiscounts(now: number): Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }> {
+    return this.sql.exec(
+      `SELECT id, kind, item, category, percent, flat, starts, ends, label FROM discounts WHERE active = 1 AND starts <= ? AND ends > ?`, now, now,
+    ).toArray().map((r) => ({
+      id: String(r.id), kind: String(r.kind),
+      item: r.item == null ? null : String(r.item),
+      category: r.category == null ? null : String(r.category),
+      percent: r.percent == null ? null : Number(r.percent),
+      flat: r.flat == null ? null : Number(r.flat),
+      starts: Number(r.starts), ends: Number(r.ends), label: String(r.label),
+    }));
+  }
+
+  /** A discount applied to a base price, clamped to [0, base]. Never negative, never above the base. */
+  private static priceAfter(base: number, percent: number | null, flat: number | null): number {
+    let price = base;
+    if (percent !== null && percent > 0) price = Math.round((base * (100 - Math.min(100, percent))) / 100);
+    if (flat !== null && flat > 0) price = base - flat;
+    return Math.max(0, Math.min(base, Math.round(price)));
+  }
+
+  private bestPrice(itemId: string, category: string | null, base: number, now: number): { price: number; id: string | null; label: string | null; percent: number | null; endsAt: number | null; kind: string | null } {
+    let best: { price: number; id: string; label: string; percent: number | null; endsAt: number; kind: string; cut: number } | null = null;
+    for (const d of this.activeDiscounts(now)) {
+      const applies = d.item !== null ? d.item === itemId : d.category !== null && category !== null && d.category === category;
+      if (!applies) continue;
+      const price = RegistryDO.priceAfter(base, d.percent, d.flat);
+      const cut = base - price;
+      if (!best || price < best.price || (price === best.price && cut > best.cut) || (price === best.price && cut === best.cut && d.id < best.id)) {
+        best = { price, id: d.id, label: d.label, percent: d.percent, endsAt: d.ends, kind: d.kind, cut };
+      }
+    }
+    return best
+      ? { price: best.price, id: best.id, label: best.label, percent: best.percent, endsAt: best.endsAt, kind: best.kind }
+      : { price: base, id: null, label: null, percent: null, endsAt: null, kind: null };
+  }
+
+  private catalogVersion(): number {
+    const row = this.sql.exec(`SELECT v FROM catalog_meta WHERE k = 'version'`).toArray()[0];
+    return row ? Number(row.v) : 1;
+  }
+
+  /** Any admin write bumps this, so a client holding an old catalog knows to re-fetch (FM 36, FM 37). */
+  private bumpCatalogVersion(): number {
+    const next = this.catalogVersion() + 1;
+    this.sql.exec(`INSERT OR REPLACE INTO catalog_meta (k, v) VALUES ('version', ?)`, String(next));
+    return next;
+  }
+
+  private static readonly DAILY_DEAL_PERCENT = 25;
+
+  /** The UTC day's deal: a pure function of the day and the eligible ids, so a restart cannot change it (FM 39). */
+  private dailyDeal(now: number): { day: string; items: string[]; percent: number; startsAt: number; endsAt: number } {
+    const day = utcDay(now);
+    const startsAt = Date.parse(day + "T00:00:00.000Z");
+    const ids = [...(this.catalog?.ids ?? [])].sort().filter((id) => {
+      const p = this.basePriceOf(id);
+      return p !== null && p > 0;
+    });
+    const picked: string[] = [];
+    let seed = 0;
+    for (const ch of day) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    for (let k = 0; k < Math.min(3, ids.length); k++) {
+      let idx = (seed + k * 7919) % ids.length;
+      let guard = 0;
+      while (picked.includes(ids[idx]) && guard++ < ids.length) idx = (idx + 1) % ids.length;
+      if (!picked.includes(ids[idx])) picked.push(ids[idx]);
+    }
+    return { day, items: picked, percent: RegistryDO.DAILY_DEAL_PERCENT, startsAt, endsAt: startsAt + 86_400_000 };
+  }
+
+  /** Materialises today's deal as ordinary discount rows, so pricing, the ledger and the catalog all see one shape. */
+  private syncDailyDeal(now: number): { day: string; items: string[]; percent: number; endsAt: number } {
+    const deal = this.dailyDeal(now);
+    const firstId = "daily:" + deal.day + ":" + (deal.items[0] ?? "");
+    const have = deal.items.length > 0 && this.sql.exec(`SELECT 1 AS x FROM discounts WHERE id = ?`, firstId).toArray().length > 0;
+    if (!have && deal.items.length) {
+      this.state.storage.transactionSync(() => {
+        this.sql.exec(`UPDATE discounts SET active = 0 WHERE kind = 'daily' AND ends <= ?`, now);
+        for (const item of deal.items) {
+          this.sql.exec(
+            `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, 'daily', ?, NULL, ?, NULL, ?, ?, ?, 1)`,
+            "daily:" + deal.day + ":" + item, item, deal.percent, deal.startsAt, deal.endsAt, "Daily deal",
+          );
+        }
+      });
+    }
+    return { day: deal.day, items: deal.items, percent: deal.percent, endsAt: deal.endsAt };
+  }
+
+  private activeBundles(): Array<{ id: string; name: string; items: string[]; price: number }> {
+    return this.sql.exec(`SELECT id, name, items, price FROM bundles WHERE active = 1 ORDER BY id`).toArray().flatMap((row) => {
+      let items: string[] = [];
+      try {
+        const parsed = JSON.parse(String(row.items)) as unknown;
+        if (Array.isArray(parsed)) items = parsed.filter((i): i is string => typeof i === "string" && i.length > 0);
+      } catch {
+        items = [];
+      }
+      const unique = [...new Set(items)];
+      if (unique.length < 2) return [];
+      return [{ id: String(row.id), name: String(row.name), items: unique, price: Number(row.price) }];
+    });
+  }
+
+  private bundleOf(id: string): { id: string; name: string; items: string[]; price: number } | null {
+    return this.activeBundles().find((b) => b.id === id) ?? null;
+  }
+
+  /**
+   * What this player pays for a bundle right now: the bundle price prorated to the items they do not own yet, capped at
+   * what those items would cost on their own today, so a bundle can never be dearer than buying the rest separately.
+   */
+  private bundleQuote(b: { id: string; items: string[]; price: number }, owned: Set<string>, now: number): { price: number; allOwned: boolean; remaining: string[]; full: number } {
+    const full = this.bestPrice(b.id, null, b.price, now).price;
+    const remaining = b.items.filter((i) => !owned.has(i));
+    if (!remaining.length) return { price: 0, allOwned: true, remaining, full };
+    const standalone = b.items.map((i) => this.basePriceOf(i) ?? 0);
+    const total = standalone.reduce((a, x) => a + x, 0);
+    const left = b.items.reduce((sum, i, k) => sum + (owned.has(i) ? 0 : standalone[k]), 0);
+    const share = total > 0 ? Math.round((full * left) / total) : full;
+    const cap = remaining.reduce((sum, i) => sum + this.bestPrice(i, this.categoryOf(i), this.basePriceOf(i) ?? 0, now).price, 0);
+    return { price: Math.max(0, Math.min(share, cap)), allOwned: false, remaining, full };
+  }
+
+  /** Splits `total` across `weights` so the parts are whole coins and add up to exactly `total` (FM 6, FM 41). */
+  private static allocate(total: number, weights: number[]): number[] {
+    const sum = weights.reduce((a, x) => a + x, 0);
+    if (sum <= 0) return weights.map(() => 0);
+    const exact = weights.map((w) => (total * w) / sum);
+    const out = exact.map((x) => Math.floor(x));
+    let left = total - out.reduce((a, x) => a + x, 0);
+    const order = exact.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac || a.i - b.i);
+    for (let k = 0; left > 0; k = (k + 1) % order.length, left--) out[order[k].i] += 1;
+    return out;
+  }
+
   private async storeBuy(request: Request): Promise<Response> {
     const uuid = this.authed(request);
     await this.seedCatalogOnce();
     const body = await this.body(request);
-    const itemId = typeof body.itemId === "string" ? body.itemId.trim() : "";
-    if (!itemId || !/^[a-z0-9_:.-]{1,80}$/.test(itemId)) throw new HttpError(400, "itemId is required");
     const idem = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
     if (body.idempotencyKey !== undefined && (!idem || idem.length > 120)) throw new HttpError(400, "idempotencyKey must be 1-120 characters");
     if (idem) {
-      // A replay of a request whose answer was lost gets the first answer back, never a second debit.
       const seen = this.sql.exec(`SELECT body FROM buy_idem WHERE k = ?`, uuid + "|" + idem).toArray()[0];
       if (seen) return json(200, JSON.parse(String(seen.body)) as unknown, { "cache-control": "no-store" });
     }
-    const catalog = await this.catalogData();
-    const price = COINS.prices[itemId] ?? catalog?.prices.get(itemId);
-    if (price === undefined) {
-      // An unknown id while the catalog is unreachable is not a missing item: answer 503 so the client retries instead
-      // of telling the player the item does not exist.
+    const now = this.nowMs();
+    this.syncDailyDeal(now);
+    const rawItem = typeof body.itemId === "string" ? body.itemId.trim() : "";
+    const rawBundle = typeof body.bundleId === "string" ? body.bundleId.trim() : "";
+    if (!rawItem && !rawBundle) throw new HttpError(400, "itemId or bundleId is required");
+    if (rawItem && !/^[a-z0-9_:.-]{1,80}$/.test(rawItem)) throw new HttpError(400, "itemId is required");
+    const seenPrice = body.expectedPrice === undefined || body.expectedPrice === null ? null : Number(body.expectedPrice);
+    if (seenPrice !== null && (!Number.isSafeInteger(seenPrice) || seenPrice < 0)) throw new HttpError(400, "expectedPrice must be a whole number >= 0");
+    const owned = new Set(this.ownedItems(uuid));
+    const at = Date.now();
+
+    if (rawBundle) {
+      const b = this.bundleOf(rawBundle);
+      if (!b) throw new HttpError(404, "No such bundle in the store");
+      for (const item of b.items) {
+        if (this.basePriceOf(item) === null) throw new HttpError(409, `That bundle contains an item the store no longer carries (${item})`);
+      }
+      const quote = this.bundleQuote(b, owned, now);
+      if (quote.allOwned) throw new HttpError(409, "ALREADY_OWNED: you own every item in this bundle", { code: "ALREADY_OWNED" });
+      const price = quote.price;
+      if (seenPrice !== null && seenPrice !== price) {
+        throw new HttpError(409, "PRICE_CHANGED: the bundle price changed while you were looking", { code: "PRICE_CHANGED", currentPrice: price });
+      }
+      const weights = quote.remaining.map((item) => this.basePriceOf(item) ?? 0);
+      const allocations = RegistryDO.allocate(price, weights);
+      this.wallet(uuid);
+      this.state.storage.transactionSync(() => {
+        const debit = this.sql.exec(`UPDATE wallets SET balance = balance - ?, updated = ? WHERE uuid = ? AND balance >= ?`, price, at, uuid, price) as { rowsWritten?: number };
+        if (Number(debit?.rowsWritten ?? 0) !== 1) {
+          const have = Number(this.sql.exec(`SELECT balance FROM wallets WHERE uuid = ?`, uuid).toArray()[0]?.balance ?? 0);
+          throw new HttpError(402, `Not enough coins: ${b.name} costs ${price}, the wallet has ${have}`, { currentPrice: price, balance: have });
+        }
+        quote.remaining.forEach((item, k) => {
+          if (this.sql.exec(`SELECT 1 AS x FROM wallet_items WHERE uuid = ? AND item = ?`, uuid, item).toArray().length) {
+            throw new HttpError(409, `ALREADY_OWNED: you already own ${item}`, { code: "ALREADY_OWNED" });
+          }
+          this.sql.exec(
+            `INSERT INTO wallet_items (uuid, item, at, paid_price, discount_id, bundle_id, purchased_at) VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+            uuid, item, at, allocations[k], b.id, now,
+          );
+        });
+      });
+      const answer = { ok: true, bundleId: b.id, price, paidPrice: price, alreadyOwned: false, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid), granted: quote.remaining };
+      if (idem) this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`, uuid + "|" + idem, uuid, b.id, JSON.stringify(answer), at);
+      return json(200, answer, { "cache-control": "no-store" });
+    }
+
+    const itemId = rawItem;
+    const base = this.basePriceOf(itemId);
+    if (base === null) {
       if (this.catalogDown) throw new HttpError(503, "The store is unavailable right now - try again");
       throw new HttpError(404, "No such item in the store");
     }
-    // A price is only usable if it is a whole, non-negative, exactly representable number. A bad catalog value is
-    // refused here, before it can reach the relative UPDATE.
+    const best = this.bestPrice(itemId, this.categoryOf(itemId), base, now);
+    const price = best.price;
     if (!Number.isSafeInteger(price) || price < 0) throw new HttpError(400, "That item has no usable price");
-    if (this.ownedItems(uuid).includes(itemId)) return this.bought(uuid, itemId, price, true);
-    this.wallet(uuid); // the row must exist for the UPDATE to have something to hit
-    const now = Date.now();
+    // While an item is discounted its price can move under the player, so the request has to carry the price they were
+    // shown. Without a discount there is nothing to go stale, and older clients that never send it keep working.
+    if (seenPrice === null && best.id !== null) throw new HttpError(400, "expectedPrice is required while this item is discounted");
+    if (seenPrice !== null && seenPrice !== price) {
+      throw new HttpError(409, "PRICE_CHANGED: the price changed while you were looking", { code: "PRICE_CHANGED", currentPrice: price });
+    }
+    if (owned.has(itemId)) return this.bought(uuid, itemId, price, true);
+    this.wallet(uuid);
     let alreadyOwned = false;
     this.state.storage.transactionSync(() => {
-      // The claim is the guard: whoever inserts the (uuid, item) row first owns the purchase. A second request finds
-      // rowsWritten === 0 and does not debit at all, which is what makes a double click or a replay free even when both
-      // requests passed the check above before either of them wrote.
-      // The ownership test is the SELECT plus the INSERT beside it, both inside this transaction: whoever gets there
-      // first owns the purchase, and a second request sees the row and never debits. (INSERT OR IGNORE's rowsWritten
-      // is not reported back by this runtime, so the check is a real read rather than a counter.)
       if (this.sql.exec(`SELECT 1 AS x FROM wallet_items WHERE uuid = ? AND item = ?`, uuid, itemId).toArray().length) {
         alreadyOwned = true;
         return;
       }
-      this.sql.exec(`INSERT INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, uuid, itemId, now);
-      const res = this.sql.exec(
-        `UPDATE wallets SET balance = balance - ?, updated = ? WHERE uuid = ? AND balance >= ?`,
-        price, now, uuid, price,
-      ) as { rowsWritten?: number };
+      const res = this.sql.exec(`UPDATE wallets SET balance = balance - ?, updated = ? WHERE uuid = ? AND balance >= ?`, price, at, uuid, price) as { rowsWritten?: number };
       if (Number(res?.rowsWritten ?? 0) !== 1) {
-        // Roll the claim back with the debit: nothing about this purchase survives a refused payment.
         const have = Number(this.sql.exec(`SELECT balance FROM wallets WHERE uuid = ?`, uuid).toArray()[0]?.balance ?? 0);
-        throw new HttpError(402, `Not enough coins: ${itemId} costs ${price}, the wallet has ${have}`);
+        throw new HttpError(402, `Not enough coins: ${itemId} costs ${price}, the wallet has ${have}`, { currentPrice: price, balance: have });
       }
+      this.sql.exec(
+        `INSERT INTO wallet_items (uuid, item, at, paid_price, discount_id, bundle_id, purchased_at) VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+        uuid, itemId, at, price, best.id, now,
+      );
       if (idem) {
         const bal = Number(this.sql.exec(`SELECT balance FROM wallets WHERE uuid = ?`, uuid).toArray()[0]?.balance ?? 0);
-        const answer = { ok: true, itemId, price, alreadyOwned: false, balance: bal, owned: this.ownedItems(uuid) };
-        this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`,
-          uuid + "|" + idem, uuid, itemId, JSON.stringify(answer), now);
+        const answer = { ok: true, itemId, price, paidPrice: price, discountId: best.id, alreadyOwned: false, balance: bal, owned: this.ownedItems(uuid), granted: [itemId] };
+        this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`, uuid + "|" + idem, uuid, itemId, JSON.stringify(answer), at);
       }
     });
     return this.bought(uuid, itemId, price, alreadyOwned);
+  }
+
+  private static readonly REFUND_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+  /**
+   * Refunds what was actually paid, never the current price (FM 25), inside the 24 h window, and only for a purchase
+   * that is still there: the DELETE is the guard, so two refunds at once credit once (FM 26). A bundle is refunded as
+   * a whole, because a single item out of it was never priced on its own (FM 28).
+   */
+  private async storeRefund(request: Request): Promise<Response> {
+    const uuid = this.authed(request);
+    const body = await this.body(request);
+    const now = this.nowMs();
+    const itemId = typeof body.itemId === "string" ? body.itemId.trim() : "";
+    const bundleId = typeof body.bundleId === "string" ? body.bundleId.trim() : "";
+    if (!itemId && !bundleId) throw new HttpError(400, "itemId or bundleId is required");
+    const rows = this.sql.exec(`SELECT item, paid_price, discount_id, bundle_id, purchased_at FROM wallet_items WHERE uuid = ?`, uuid).toArray()
+      .map((r) => ({ item: String(r.item), paid: Number(r.paid_price ?? 0), discountId: r.discount_id == null ? null : String(r.discount_id), bundleId: r.bundle_id == null ? null : String(r.bundle_id), purchasedAt: Number(r.purchased_at ?? 0) }));
+
+    if (bundleId) {
+      const mine = rows.filter((r) => r.bundleId === bundleId);
+      if (!mine.length) throw new HttpError(404, "You do not own that bundle");
+      const boughtAt = mine.reduce((min, r) => Math.min(min, r.purchasedAt), Number.MAX_SAFE_INTEGER);
+      if (now - boughtAt > RegistryDO.REFUND_WINDOW_MS) throw new HttpError(400, "The refund window for this bundle has passed");
+      const credit = mine.reduce((a, r) => a + r.paid, 0);
+      this.state.storage.transactionSync(() => {
+        let removed = 0;
+        for (const r of mine) {
+          const res = this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ? AND item = ? AND bundle_id = ?`, uuid, r.item, bundleId) as { rowsWritten?: number };
+          removed += Number(res?.rowsWritten ?? 0);
+        }
+        if (removed === 0) throw new HttpError(409, "That bundle was already refunded");
+        this.sql.exec(`UPDATE wallets SET balance = balance + ?, updated = ? WHERE uuid = ?`, credit, Date.now(), uuid);
+      });
+      return json(200, { ok: true, bundleId, refunded: mine.map((r) => r.item), credit, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid) }, { "cache-control": "no-store" });
+    }
+
+    const row = rows.find((r) => r.item === itemId);
+    if (!row) throw new HttpError(404, "You do not own that item");
+    if (row.bundleId) throw new HttpError(400, "That item came from a bundle - refund the whole bundle");
+    if (!(row.paid > 0)) throw new HttpError(400, "That item was not paid for, so there is nothing to refund");
+    if (now - row.purchasedAt > RegistryDO.REFUND_WINDOW_MS) throw new HttpError(400, "The refund window for this item has passed");
+    this.state.storage.transactionSync(() => {
+      const res = this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ? AND item = ? AND bundle_id IS NULL`, uuid, itemId) as { rowsWritten?: number };
+      if (Number(res?.rowsWritten ?? 0) !== 1) throw new HttpError(409, "That item was already refunded");
+      this.sql.exec(`UPDATE wallets SET balance = balance + ?, updated = ? WHERE uuid = ?`, row.paid, Date.now(), uuid);
+    });
+    return json(200, { ok: true, itemId, refunded: [itemId], credit: row.paid, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid) }, { "cache-control": "no-store" });
+  }
+
+  /**
+   * The store catalog, served from here instead of the 10-minute edge cache, so a price an admin just changed and a
+   * sale that just ended are visible on the next request (FM 15, FM 36). Prices are always this server's; a client only
+   * ever reads them. An authenticated read carries `owned` and this player's prorated bundle prices, so it is no-store.
+   */
+  private async storeCatalog(request: Request): Promise<Response> {
+    const now = this.nowMs();
+    const catalog = await this.catalogData();
+    if (!catalog) throw new HttpError(503, "The store is unavailable right now - try again");
+    this.syncDailyDeal(now);
+    const token = this.bearer(request);
+    const session = token ? this.session(token) : null;
+    const owned = session ? new Set(this.ownedItems(session.uuid)) : new Set<string>();
+    const items = ((catalog.raw.items ?? []) as Array<Record<string, unknown>>).map((raw) => {
+      const id = String(raw.id ?? "");
+      const base = this.basePriceOf(id) ?? Number(raw.price ?? 0);
+      const best = this.bestPrice(id, this.categoryOf(id), base, now);
+      return {
+        ...raw,
+        price: best.price,
+        originalPrice: base,
+        finalPrice: best.price,
+        discountType: best.id === null ? null : best.percent !== null ? "percent" : "flat",
+        discountId: best.id,
+        discountLabel: best.label,
+        percentOff: base > 0 ? Math.round(((base - best.price) / base) * 100) : 0,
+        endsAt: best.endsAt,
+        owned: owned.has(id),
+      };
+    });
+    const bundles = this.activeBundles().map((b) => {
+      const quote = this.bundleQuote(b, owned, now);
+      return {
+        id: b.id, name: b.name, items: b.items, price: quote.price, originalPrice: b.price, finalPrice: quote.price,
+        allOwned: quote.allOwned, remaining: quote.remaining, owned: quote.allOwned,
+      };
+    });
+    const deal = this.dailyDeal(now);
+    const dailyDeal = {
+      day: deal.day, percent: deal.percent, startsAt: deal.startsAt, endsAt: deal.endsAt,
+      items: deal.items.map((id) => {
+        const base = this.basePriceOf(id) ?? 0;
+        return { id, originalPrice: base, price: this.bestPrice(id, this.categoryOf(id), base, now).price, owned: owned.has(id) };
+      }),
+    };
+    return json(200, { ...catalog.raw, items, bundles, dailyDeal, serverTime: now, catalogVersion: this.catalogVersion() }, { "cache-control": "private, no-store" });
+  }
+
+  // ---------------------------------------------------------------- admin: prices, discounts, bundles
+  // Every write validates the whole payload before it touches a row, then applies inside one transactionSync, then
+  // bumps the catalog version so a client holding an old catalog knows to re-fetch (FM 34-37).
+
+  private async adminDiscount(request: Request, url: URL): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : "dsc_" + randomHex(6);
+    if (body.delete === true || url.searchParams.get("delete") === "1") {
+      const res = this.sql.exec(`UPDATE discounts SET active = 0 WHERE id = ?`, id) as { rowsWritten?: number };
+      if (Number(res?.rowsWritten ?? 0) === 0) throw new HttpError(404, "No such discount");
+      return json(200, { ok: true, deleted: id, catalogVersion: this.bumpCatalogVersion() });
+    }
+    const item = typeof body.item === "string" && body.item.trim() ? body.item.trim() : null;
+    const category = typeof body.category === "string" && body.category.trim() ? body.category.trim() : null;
+    if (!item === !category) throw new HttpError(400, "give exactly one of item or category");
+    const percent = body.percent === undefined || body.percent === null ? null : Number(body.percent);
+    const flat = body.flat === undefined || body.flat === null ? null : Number(body.flat);
+    if ((percent === null) === (flat === null)) throw new HttpError(400, "give exactly one of percent or flat");
+    if (percent !== null && (!Number.isSafeInteger(percent) || percent <= 0 || percent > 100)) throw new HttpError(400, "percent must be a whole number from 1 to 100");
+    if (flat !== null && (!Number.isSafeInteger(flat) || flat <= 0)) throw new HttpError(400, "flat must be a whole number of coins above 0");
+    const starts = Number(body.starts);
+    const ends = Number(body.ends);
+    if (!Number.isSafeInteger(starts) || !Number.isSafeInteger(ends) || starts >= ends) throw new HttpError(400, "starts and ends must be whole epoch ms with starts < ends");
+    if (item && this.basePriceOf(item) === null && this.bundleOf(item) === null) throw new HttpError(404, "no such item or bundle to discount");
+    this.sql.exec(
+      `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+      id, typeof body.kind === "string" ? body.kind : "sale", item, category, percent, flat, starts, ends, typeof body.label === "string" ? body.label : "Sale",
+    );
+    return json(200, { ok: true, id, percent, flat, starts, ends, item, category, catalogVersion: this.bumpCatalogVersion() });
+  }
+
+  private async adminPrice(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const item = typeof body.item === "string" ? body.item.trim() : "";
+    const price = Number(body.price);
+    if (!item) throw new HttpError(400, "item is required");
+    if (!Number.isSafeInteger(price) || price < 0) throw new HttpError(400, "price must be a whole number of coins >= 0");
+    this.sql.exec(`INSERT OR REPLACE INTO store_prices (item, price, updated) VALUES (?, ?, ?)`, item, price, Date.now());
+    return json(200, { ok: true, item, price, catalogVersion: this.bumpCatalogVersion() });
+  }
+
+  /** A bulk price + discount update: every entry is validated first, then all of it lands or none of it does. */
+  private async adminPricingBatch(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const prices = Array.isArray(body.prices) ? (body.prices as Array<Record<string, unknown>>) : [];
+    const discounts = Array.isArray(body.discounts) ? (body.discounts as Array<Record<string, unknown>>) : [];
+    const checkedPrices: Array<{ item: string; price: number }> = [];
+    for (const p of prices) {
+      const item = typeof p?.item === "string" ? p.item.trim() : "";
+      const price = Number(p?.price);
+      if (!item || !Number.isSafeInteger(price) || price < 0) throw new HttpError(400, `bad price entry for ${item || "?"}`);
+      checkedPrices.push({ item, price });
+    }
+    const checkedDiscounts: Array<{ id: string; item: string | null; percent: number | null; flat: number | null; starts: number; ends: number }> = [];
+    for (const d of discounts) {
+      const percent = d?.percent === undefined || d?.percent === null ? null : Number(d.percent);
+      const flat = d?.flat === undefined || d?.flat === null ? null : Number(d.flat);
+      const starts = Number(d?.starts);
+      const ends = Number(d?.ends);
+      const item = typeof d?.item === "string" ? d.item.trim() : null;
+      if ((percent === null) === (flat === null)) throw new HttpError(400, "a discount takes one of percent or flat");
+      if (percent !== null && (!Number.isSafeInteger(percent) || percent <= 0 || percent > 100)) throw new HttpError(400, "percent must be 1-100");
+      if (flat !== null && (!Number.isSafeInteger(flat) || flat <= 0)) throw new HttpError(400, "flat must be above 0");
+      if (!Number.isSafeInteger(starts) || !Number.isSafeInteger(ends) || starts >= ends) throw new HttpError(400, "starts and ends must be whole epoch ms with starts < ends");
+      checkedDiscounts.push({ id: typeof d?.id === "string" && d.id.trim() ? d.id.trim() : "dsc_" + randomHex(6), item, percent, flat, starts, ends });
+    }
+    if (!checkedPrices.length && !checkedDiscounts.length) throw new HttpError(400, "nothing to apply");
+    this.state.storage.transactionSync(() => {
+      for (const p of checkedPrices) this.sql.exec(`INSERT OR REPLACE INTO store_prices (item, price, updated) VALUES (?, ?, ?)`, p.item, p.price, Date.now());
+      for (const d of checkedDiscounts) {
+        this.sql.exec(
+          `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, 'sale', ?, NULL, ?, ?, ?, ?, 'Sale', 1)`,
+          d.id, d.item, d.percent, d.flat, d.starts, d.ends,
+        );
+      }
+    });
+    return json(200, { ok: true, prices: checkedPrices.length, discounts: checkedDiscounts.length, catalogVersion: this.bumpCatalogVersion() });
+  }
+
+  private async adminBundle(request: Request, url: URL): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : "bnd_" + randomHex(6);
+    if (body.delete === true || url.searchParams.get("delete") === "1") {
+      const res = this.sql.exec(`UPDATE bundles SET active = 0 WHERE id = ?`, id) as { rowsWritten?: number };
+      if (Number(res?.rowsWritten ?? 0) === 0) throw new HttpError(404, "No such bundle");
+      return json(200, { ok: true, deleted: id, catalogVersion: this.bumpCatalogVersion() });
+    }
+    const items = Array.isArray(body.items) ? (body.items as unknown[]).filter((i): i is string => typeof i === "string" && i.length > 0) : [];
+    const unique = [...new Set(items)];
+    if (unique.length !== items.length) throw new HttpError(400, "a bundle cannot list the same item twice");
+    if (unique.length < 2) throw new HttpError(400, "a bundle needs at least two items");
+    const price = Number(body.price);
+    if (!Number.isSafeInteger(price) || price < 0) throw new HttpError(400, "price must be a whole number of coins >= 0");
+    for (const item of unique) if (this.basePriceOf(item) === null) throw new HttpError(404, `no such item to bundle: ${item}`);
+    this.sql.exec(`INSERT OR REPLACE INTO bundles (id, name, items, price, active) VALUES (?, ?, ?, ?, 1)`,
+      id, typeof body.name === "string" ? body.name : id, JSON.stringify(unique), price);
+    return json(200, { ok: true, id, items: unique, price, catalogVersion: this.bumpCatalogVersion() });
+  }
+
+  /** Deleting an item that an active bundle still sells would break that bundle for everyone, so it is refused. */
+  private async adminItem(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const item = typeof body.item === "string" ? body.item.trim() : "";
+    if (!item) throw new HttpError(400, "item is required");
+    const holder = this.activeBundles().find((b) => b.items.includes(item));
+    if (holder) throw new HttpError(409, `Item in active bundle ${holder.id}`);
+    this.sql.exec(`DELETE FROM store_prices WHERE item = ?`, item);
+    this.sql.exec(`UPDATE discounts SET active = 0 WHERE item = ?`, item);
+    return json(200, { ok: true, item, catalogVersion: this.bumpCatalogVersion() });
   }
 
   private bought(uuid: string, itemId: string, price: number, alreadyOwned: boolean): Response {
@@ -658,14 +1144,14 @@ export class RegistryDO {
   }
 
   /** The server catalog: the ids the one-time seed grants, and the price of anything COINS.prices does not name. */
-  private catalog: { at: number; ids: string[]; prices: Map<string, number> } | null = null;
+  private catalog: { at: number; ids: string[]; prices: Map<string, number>; raw: Record<string, unknown> } | null = null;
   /** Set when the last upstream catalog fetch failed, so a buy can tell an outage from an unknown item. */
   private catalogDown = false;
   /** Dev-only (TEST_HOOKS): pretend every upstream catalog fetch fails, so the outage path can be tested. */
   private catalogForceFail = false;
   private catalogFetch: Promise<void> | null = null;
 
-  private async catalogData(): Promise<{ ids: string[]; prices: Map<string, number> } | null> {
+  private async catalogData(): Promise<{ ids: string[]; prices: Map<string, number>; raw: Record<string, unknown> } | null> {
     if (this.catalogForceFail) {
       this.catalogDown = true;
       return this.catalog;
@@ -682,7 +1168,7 @@ export class RegistryDO {
       try {
         const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
         if (res.ok) {
-          const data = (await res.json()) as { items?: { id?: unknown; type?: unknown; price?: unknown }[] };
+          const data = (await res.json()) as { items?: { id?: unknown; type?: unknown; price?: unknown }[] } & Record<string, unknown>;
           const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
           const ids: string[] = [];
           const prices = new Map<string, number>();
@@ -694,7 +1180,7 @@ export class RegistryDO {
             if (typeof i.type !== "string" || !types.has(i.type)) continue;
             ids.push(i.id);
           }
-          if (ids.length) this.catalog = { at: Date.now(), ids, prices };
+          if (ids.length) this.catalog = { at: Date.now(), ids, prices, raw: data as Record<string, unknown> };
         }
       } catch {
         // keep what we had; the seed simply waits for the next request. The flag tells a buy that an unknown price may
