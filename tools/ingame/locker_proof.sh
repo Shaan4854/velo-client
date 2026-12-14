@@ -195,6 +195,19 @@ for side in a b; do
 done
 say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
 
+# ---- GATE: the whole run is worthless if the clients are not on $BASE. Check before spending 20 more minutes.
+sleep 20
+gate=$(curl -s "$BASE/v1/online")
+hasA=$(echo "$gate" | jq -r --arg u "$uuidA" '[.users[]? | select((.uuid|gsub("-";""))==$u)] | length' 2>/dev/null)
+hasB=$(echo "$gate" | jq -r --arg u "$uuidB" '[.users[]? | select((.uuid|gsub("-";""))==$u)] | length' 2>/dev/null)
+prodnames=$(curl -s https://velo-fork.shaaanansari786.workers.dev/v1/online | jq -r '[.users[]? | select((.username|ascii_downcase)=="ingamea" or (.username|ascii_downcase)=="ingameb")] | length' 2>/dev/null)
+say "GATE staging has A=$hasA B=$hasB | production has $prodnames of our test names"
+if [ "$hasA" != "1" ] || [ "$hasB" != "1" ]; then
+  say "GATE FAIL - the clients are not on $BASE, so the rest of this run would prove nothing. Stopping here."
+  exit 1
+fi
+[ "$prodnames" != "0" ] && say "GATE WARN - $prodnames of our test names are on PRODUCTION"
+
 # ---- TRACK 1: the same files the Locker writes, written directly, no clicks. Deterministic: it answers whether the
 # publish chain and B's renderer work at all, separately from whether the tour can find the right labels.
 wings_file=$(grep -o 'wings-file=[^ ]*' "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null | head -1 | sed 's/^wings-file=//')
