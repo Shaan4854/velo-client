@@ -296,6 +296,26 @@ for side in A B; do
 done
 cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
+
+# ---- the one line that settles whether the game reads the file the launcher wrote
+say "== resolved cosmetics paths (game reads / launcher writes)"
+for side in A B; do
+  f=$work/logs/$(echo "$side" | tr 'AB' 'ab')-latest.log
+  [ -f "$f" ] && grep -m2 "Velo paths:" "$f" >> "$proof" || say "paths $side: no game log"
+done
+for side in A B; do
+  f=$work/logs/$(echo "$side" | tr 'AB' 'ab')-launcher.log
+  [ -f "$f" ] && grep -m2 "Velo paths:" "$f" >> "$proof" || say "paths $side: no launcher log"
+done
+ga=$(grep -m1 -o 'wings-file=.*' "$work/logs/a-latest.log" 2>/dev/null | sed 's/wings-file=//')
+la2=$(grep -m1 -o 'wings-file=.*' "$work/logs/a-launcher.log" 2>/dev/null | sed 's/wings-file=//')
+if [ -z "$ga" ] || [ -z "$la2" ]; then
+  say "PATHS FAIL - no resolved path line (game='${ga}' launcher='${la2}'); the instrumentation did not reach the log"
+elif [ "$ga" = "$la2" ]; then
+  say "PATHS MATCH - game and launcher both use $ga"
+else
+  say "PATHS MISMATCH - game reads '$ga' but launcher writes '$la2' -> root cause of every category failing"
+fi
 cp "$work/server/server.log" "$work/logs/server.log" 2>/dev/null || true
 cp "$perf" "$work/logs/a-perf.log" 2>/dev/null || true
 ls -l "$work"/*.png 2>/dev/null || true

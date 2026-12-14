@@ -308,6 +308,15 @@ fn build_command(env: &Env, instance: &Instance, id: &str, session: &Session, se
     options::legacy(env, id, &version, &env.mods_dir(id));
     jvm.push("-Dfabric.noGui=true".into());
     jvm.push(format!("-Dvelo.account={}", session.uuid.replace('-', "")));
+    // Proof line: the account folder the launcher writes cosmetics into, beside the flag the game gets. The game logs
+    // the same file it reads (LockerFileSync), so a mismatch shows up as two different paths in one diff.
+    log::info(format!(
+        "Velo paths: account-flag={} launcher-account={} root={} wings-file={}",
+        session.uuid.replace('-', ""),
+        crate::data::velo_paths::account().unwrap_or_else(|| "-".to_string()),
+        env.root.display(),
+        crate::data::velo_paths::account_config(env, "cosmetics-wings.json").display()
+    ));
     let ai = opts.ai.filter(|_| !opts.parked);
     if let Some(ai) = ai {
         jvm.push(format!("-Dvelo.aiApi={}", ai.resolved_port));

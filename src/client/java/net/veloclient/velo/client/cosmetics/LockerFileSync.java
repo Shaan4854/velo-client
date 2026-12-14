@@ -63,6 +63,11 @@ public final class LockerFileSync {
 			boolean switched = started;
 			started = true;
 			account = now;
+			// Proof line: the exact folder this game reads cosmetics from, next to the two JVM flags the launcher set.
+			// The launcher logs the same file from its own side (launch.rs), so a mismatch is visible in one diff.
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo paths: account={} account-flag={} home={} wings-file={}",
+					now, System.getProperty("velo.account"), System.getProperty("velo.home"),
+					VeloPaths.accountConfig("cosmetics-wings.json"));
 			STATE.clear();
 			for (String name : FILES.keySet()) {
 				STATE.baseline(VeloPaths.accountConfig(name));
