@@ -45,6 +45,11 @@ public final class SweepPreview {
 		if (++ticks < 200) { // ~10 s in the world
 			return;
 		}
+		if (ticks % 40 == 0) {
+			var p = client.player.getPos();
+			VeloClient.LOGGER.warn("Velo pos: {} {} {}", (int) Math.floor(p.x), (int) Math.floor(p.y),
+					(int) Math.floor(p.z));
+		}
 		if (cape && !listed) {
 			listed = true;
 			StringBuilder all = new StringBuilder();
