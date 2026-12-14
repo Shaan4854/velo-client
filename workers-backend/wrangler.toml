@@ -18,3 +18,8 @@ new_sqlite_classes = ["RegistryDO"]
 
 [vars]
 UPSTREAM_BASE = "https://api.velo-client.com"
+
+# Workers Logs: keeps the 404 line the Worker prints (method, path, user agent) so a path a client keeps
+# asking for can be named. Only 404s log, so the volume is tiny.
+[observability]
+enabled = true

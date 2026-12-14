@@ -1,6 +1,5 @@
 // Velo fork backend: stateless router in front of one Durable Object (RegistryDO).
 // Free-plan note: every client request = 1 Worker request + 1 DO request, so keep it lean.
-import { FORK_COIN_BALANCE } from "./registry";
 export { RegistryDO } from "./registry";
 
 export interface Env {
@@ -69,11 +68,24 @@ const REWARDS_STUB = JSON.stringify({
   resetsInSeconds: 86_400,
   weeklyBonus: 0,
   weeklyBonusToday: false,
-  balance: FORK_COIN_BALANCE,
+  // No balance here on purpose: the balance is per player and lives in the wallet (RegistryDO), and the client takes
+  // this field as the truth when it is present. Leaving it out keeps the wallet's number.
 });
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const res = await handle(request, env);
+    // 404s only, three fields only: enough to name the path a client keeps asking for, silent the rest of the time.
+    if (res.status === 404) {
+      const path = new URL(request.url).pathname;
+      const ua = (request.headers.get("user-agent") ?? "-").replace(/[\r\n]/g, " ").slice(0, 120);
+      console.log(`404 ${request.method} ${path} ${ua}`);
+    }
+    return res;
+  },
+};
+
+async function handle(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(request.url);
     if (MAINTENANCE && url.pathname !== "/v1/health" && url.pathname !== "/v1/update-policy") {
@@ -110,8 +122,7 @@ export default {
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
     return out;
-  },
-};
+}
 
 // The client adds its session token to catalog/item/file reads, and to art it has not cached yet. These are public,
 // and we never forward the header upstream (the upstream request below is anonymous), so the token is simply ignored

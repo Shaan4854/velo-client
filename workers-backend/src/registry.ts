@@ -19,8 +19,34 @@ const MAX_SKIN_BYTES = 1_000_000;
 const CUSTOM_PREFIX = "custom:";
 const REDACTED = "cape_redacted";
 
-/** Every fork player's displayed coin balance (owner request 2026-12-13). Display only: nothing is purchasable. */
-export const FORK_COIN_BALANCE = 51_345;
+/**
+ * Coins (owner request 2026-12-14: "no fixed value, use the database"). Every player has their own balance, kept in
+ * this Durable Object's SQLite next to their account. Change the numbers here; nothing else needs touching.
+ */
+export const COINS = {
+  /** What a player starts with the first time we see them - also the one-time migration for players who predate this. */
+  startingBalance: 500,
+  /** Paid once per UTC day, on the player's first request of that day. */
+  dailyLoginBonus: 100,
+  /** Paid per heartbeat. The client sends one every 60 s of play, so this is coins per minute played. */
+  playtimePerHeartbeat: 1,
+  /** Most playtime coins a player can earn in one UTC day (0 = no cap). */
+  playtimeDailyCap: 240,
+};
+
+/** The UTC day a coin credit belongs to, as YYYY-MM-DD. */
+function utcDay(now = Date.now()): string {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/** One player's wallet, cached in memory and written through to SQLite. */
+interface Wallet {
+  balance: number;
+  /** The UTC day of the last login bonus, "" until the first one. */
+  day: string;
+  /** Playtime credits given today, against COINS.playtimeDailyCap. */
+  play: number;
+}
 
 type Kind = "game" | "launcher";
 
@@ -109,6 +135,7 @@ export class RegistryDO {
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
   private capeOf = new Map<string, string>(); // uuid -> hash
+  private wallets = new Map<string, Wallet>(); // uuid -> coins (write-through to the wallets table)
   private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
   private rate = new Map<string, number[]>();
   private seenToday = new Set<string>();
@@ -143,6 +170,9 @@ export class RegistryDO {
       this.sql.exec(`CREATE TABLE IF NOT EXISTS skins (uuid TEXT PRIMARY KEY, hash TEXT NOT NULL, slim INTEGER NOT NULL, bytes BLOB NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS last_looks (uuid TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS catalog_cache (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, ids TEXT NOT NULL)`);
+      // wallets: one row per player, the balance the client shows. wallet_items: what that player owns.
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS wallets (uuid TEXT PRIMARY KEY, balance INTEGER NOT NULL, day TEXT NOT NULL, play INTEGER NOT NULL, updated INTEGER NOT NULL)`);
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS wallet_items (uuid TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uuid, item))`);
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const s = JSON.parse(row.data as string) as Session;
@@ -151,9 +181,8 @@ export class RegistryDO {
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
       for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
       for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
-      for (const row of this.sql.exec(`SELECT at, ids FROM catalog_cache WHERE id = 1`)) {
-        const ids = JSON.parse(row.ids as string) as string[];
-        if (ids.length) this.catalogCache = { at: Number(row.at), ids };
+      for (const row of this.sql.exec(`SELECT uuid, balance, day, play FROM wallets`)) {
+        this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play) });
       }
     });
   }
@@ -294,67 +323,72 @@ export class RegistryDO {
   }
 
   /**
-   * The fork's own wallet (owner request 2026-12-13): every fork player shows the same coin balance, purely as a
-   * display. Nothing is owned here and nothing can be bought here - purchases stay upstream, where fork accounts
-   * have no balance, so this route never claims an item the player did not get from us.
+   * The player's wallet: their own stored balance and their own owned list (owner request 2026-12-14). No fixed
+   * number and no "everyone owns everything" shortcut - what comes back is what is in the database for this uuid.
    */
   private async storeWallet(request: Request): Promise<Response> {
-    this.authed(request);
+    const uuid = this.authed(request);
+    const balance = this.creditLogin(uuid);
     return json(200, {
-      balance: FORK_COIN_BALANCE,
+      balance,
       owner: false,
       plus: false,
       plusUntil: 0,
       welcomeGift: false,
       welcomeGiftUntil: 0,
-      owned: await this.everyCosmetic(),
+      owned: this.ownedItems(uuid),
     }, { "cache-control": "no-store" });
   }
 
-  /** Ten minutes of catalog, so a wallet call does not fetch the catalog for every player. */
-  private catalogCache: { at: number; ids: string[] } | null = null;
-  private catalogRefresh: Promise<string[]> | null = null;
-  private catalogFailedAt = 0;
+  /** What this player owns. The fork has no purchase route yet, so this grows only when something grants an item. */
+  private ownedItems(uuid: string): string[] {
+    return this.sql.exec(`SELECT item FROM wallet_items WHERE uuid = ? ORDER BY item`, uuid).toArray().map((row) => String(row.item));
+  }
 
   /**
-   * Every cosmetic id this server carries, in the form the client checks ownership with: the catalog's own id,
-   * which already carries its type prefix ("wings_amethyst"), exactly what StoreClient.owns() asks about.
-   * Built from the live catalog rather than a hand-typed list, and cached for ten minutes.
+   * The player's wallet row. The first time we see a uuid the row is created with COINS.startingBalance - that is also
+   * the one-time migration for players who existed before the wallet, so nobody drops to 0 and thinks it broke.
    */
-  private async everyCosmetic(): Promise<string[]> {
-    const now = Date.now();
-    if (this.catalogCache && now - this.catalogCache.at < 600_000) return this.catalogCache.ids;
-    if (this.catalogFailedAt && now - this.catalogFailedAt < 30_000) return this.catalogCache?.ids ?? [];
-    if (this.catalogRefresh) return this.catalogRefresh;
-    const base = (this.env.UPSTREAM_BASE ?? "").replace(/\/$/, "");
-    if (!base) return this.catalogCache?.ids ?? [];
-    this.catalogRefresh = (async () => {
-      try {
-        const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
-        if (res.ok) {
-          const data = (await res.json()) as { items?: { id?: unknown; type?: unknown }[] };
-          const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
-          const ids = (data.items ?? [])
-            .filter((i) => typeof i.id === "string" && typeof i.type === "string" && types.has(i.type as string))
-            .map((i) => i.id as string);
-          if (ids.length) {
-            const at = Date.now();
-            this.catalogCache = { at, ids };
-            this.catalogFailedAt = 0;
-            this.sql.exec(`INSERT OR REPLACE INTO catalog_cache (id, at, ids) VALUES (1, ?, ?)`, at, JSON.stringify(ids));
-            return ids;
-          }
-        }
-        this.catalogFailedAt = Date.now();
-      } catch {
-        // keep whatever we had; an empty list would silently take everyone's cosmetics away again
-        this.catalogFailedAt = Date.now();
-      } finally {
-        this.catalogRefresh = null;
-      }
-      return this.catalogCache?.ids ?? [];
-    })();
-    return this.catalogRefresh;
+  private wallet(uuid: string): Wallet {
+    const cached = this.wallets.get(uuid);
+    if (cached) return cached;
+    const row = this.sql.exec(`SELECT balance, day, play FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
+    const w: Wallet = row
+      ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play) }
+      : { balance: COINS.startingBalance, day: "", play: 0 };
+    this.wallets.set(uuid, w);
+    if (!row) this.saveWallet(uuid, w);
+    return w;
+  }
+
+  private saveWallet(uuid: string, w: Wallet): void {
+    this.sql.exec(
+      `INSERT INTO wallets (uuid, balance, day, play, updated) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(uuid) DO UPDATE SET balance = excluded.balance, day = excluded.day, play = excluded.play, updated = excluded.updated`,
+      uuid, w.balance, w.day, w.play, Date.now(),
+    );
+  }
+
+  /** The daily login bonus: once per UTC day, on the player's first request of that day. Returns the balance. */
+  private creditLogin(uuid: string): number {
+    const w = this.wallet(uuid);
+    const today = utcDay();
+    if (w.day !== today) {
+      w.day = today;
+      w.play = 0;
+      w.balance += COINS.dailyLoginBonus;
+      this.saveWallet(uuid, w);
+    }
+    return w.balance;
+  }
+
+  /** One heartbeat is one minute of play: credit it, up to COINS.playtimeDailyCap a day. */
+  private creditPlaytime(uuid: string): void {
+    const w = this.wallet(uuid);
+    if (COINS.playtimePerHeartbeat <= 0 || w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;
+    w.play += 1;
+    w.balance += COINS.playtimePerHeartbeat;
+    this.saveWallet(uuid, w);
   }
 
   // ---------------------------------------------------------------- social
@@ -676,6 +710,9 @@ export class RegistryDO {
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
     this.touch(token, s);
     this.seenToday.add(s.uuid);
+    // Coins: the day's first request pays the login bonus, and a game heartbeat is a minute of play.
+    this.creditLogin(s.uuid);
+    if (s.kind === "game") this.creditPlaytime(s.uuid);
     let capeId = cleanId(b.capeId, 80);
     if (capeId && capeId.startsWith(CUSTOM_PREFIX)) {
       const mine = this.capeOf.get(s.uuid);
