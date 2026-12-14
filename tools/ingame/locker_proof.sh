@@ -171,6 +171,11 @@ grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
   die "A's client never reached the world"; }
 say "STAGE 2 PASS - A is in the world"
 
+# Which jar is the game actually running? The CI builds gamejars/1.21.11.jar from this commit, but the launcher may
+# download or keep a release jar in the instance instead - that would explain a client line that never appears.
+say "JARS gamejars: $(ls -l "$GAMEJARS"/1.21.11.jar 2>/dev/null | awk '{print $5}') bytes md5=$(md5sum "$GAMEJARS"/1.21.11.jar 2>/dev/null | cut -d' ' -f1)"
+for j in "$instA"/mods/*.jar; do [ -f "$j" ] && say "JARS instance A: $(basename "$j") $(stat -c%s "$j") bytes md5=$(md5sum "$j" | cut -d' ' -f1)"; done
+
 pidB=$(launch IngameB "$work/appB" :98 "$instB")
 say "B launcher pid $pidB"
 for i in $(seq 1 60); do grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
