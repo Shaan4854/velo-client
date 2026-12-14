@@ -975,7 +975,7 @@ impl StoreApi {
         let response = self.client.send(request).map_err(|_| StoreError::unreachable())?;
         let status = response.status;
         let body = response.text().map_err(|_| StoreError::unreachable())?;
-        Ok((status, serde_json::from_str::<Value>(&body).ok().filter(Value::is_object)))
+        Ok((i32::from(status), serde_json::from_str::<Value>(&body).ok().filter(Value::is_object)))
     }
 
     fn send(&self, request: Request) -> Answer {
@@ -1023,7 +1023,7 @@ mod store_ui_tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{OnceLock, Mutex};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     struct Reply {
         path: String,
