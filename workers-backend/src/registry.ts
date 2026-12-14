@@ -650,7 +650,7 @@ export class RegistryDO {
     this.persist(token, s);
     this.seenToday.add(uuid);
     this.social.onAuthenticated(uuid, username);
-    return { sessionToken: token, heartbeatIntervalSeconds: HEARTBEAT_INTERVAL_S, sessionTtlSeconds: SESSION_TTL_MS / 1000, realtime: true };
+    return { sessionToken: token, heartbeatIntervalSeconds: HEARTBEAT_INTERVAL_S, sessionTtlSeconds: SESSION_TTL_MS / 1000, realtime: true, staffRoute: false };
   }
 
   private lastPersist = new Map<string, number>();

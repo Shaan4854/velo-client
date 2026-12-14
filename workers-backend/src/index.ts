@@ -53,6 +53,11 @@ function compareVersions(a: string, b: string): number {
   return 0;
 }
 
+// The fork has no staff system. The client asks /v1/staff/me once a minute while it has a session (SocialClient.staffLevel),
+// and the blocked-prefix 404 it used to get was the fork's busiest 404 - about 1,440 a day per running client. Answer the
+// question instead of refusing it: no level, no team. Same shape the client reads, so it caches "no staff" and moves on.
+const STAFF_STUB = JSON.stringify({ level: null, team: null });
+
 // Minimal /v1/rewards stub (no DO hop): StoreClient.refresh() fetches this unwrapped after the wallet.
 const REWARDS_STUB = JSON.stringify({
   onlineMinutes: 0,
@@ -108,6 +113,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
     }
     if (url.pathname === "/v1/rewards" && request.method === "GET") {
       return new Response(REWARDS_STUB, {
+        status: 200,
+        headers: { "content-type": "application/json", "cache-control": "no-store", ...CORS },
+      });
+    }
+    if (url.pathname === "/v1/staff/me" && request.method === "GET") {
+      return new Response(STAFF_STUB, {
         status: 200,
         headers: { "content-type": "application/json", "cache-control": "no-store", ...CORS },
       });
