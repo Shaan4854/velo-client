@@ -17,6 +17,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: launcher-rs
+      # velo-net pulls the launcher's audio stack in (alsa-sys needs libasound2-dev); without it the build dies in a
+      # dependency's build script, long before any test runs.
+      - name: System libraries the launcher's crates link against
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev libudev-dev pkg-config
       # The four store-UI tests drive the real StoreApi against a stub Velo server on 127.0.0.1, so they need no
       # window, no GPU and no network. One thread at a time: the stub's URL is a process-wide variable.
       - name: cargo test -p velo-net store_ui
