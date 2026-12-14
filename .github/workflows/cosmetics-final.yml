@@ -178,14 +178,18 @@ jobs:
           # A player client keeps its own rotation, so a server-side yaw change does not stick and the caret
           # vector follows the console's rotation, not B's. So walk A around B in eight steps instead, at B's own
           # height via execute at, and let the frame that shows A in the middle be the one that gets used.
-          # A is never teleported: its client spawns at the world spawn set above and stays there. B is aimed
-          # at an invisible marker armor stand spawned at A, so whatever way B faces, A is in the middle.
+          # A is never teleported (its client ignores server teleports): it logs in at the world spawn and stays.
+          # B accepts teleports, so B is moved to 2.5 blocks from A's own logged position and then turned to face
+          # an invisible marker armor stand at A's chest.
           apos() { grep -a 'Velo pos' "$logA" | tail -1 | sed 's/.*Velo pos: //'; }
           bpass() { # tag
-            local tag=$1 i
-            echo "  $tag: A's own log says it is at $(apos)"
+            local tag=$1 i ax ay az bx bz
+            set -- $(apos); ax=${1:-0}; ay=${2:--60}; az=${3:-0}
+            set -- $(python3 -c "print(round($ax+2.5,2), round($az+0.0,2))"); bx=$1; bz=$2
+            echo "  $tag: A's own log says $ax $ay $az; putting B at $bx $ay $bz"
             for i in 1 2; do
               echo "execute in minecraft:overworld run time set noon" > cmd; sleep 1
+              echo "tp IngameB $bx $ay $bz 0 0" > cmd; sleep 2
               echo "execute at IngameA run summon armor_stand ~ ~1 ~ {Tags:[\"aim\"],Invisible:1b,NoGravity:1b,Marker:1b}" > cmd
               sleep 1
               echo "execute at IngameB run tp IngameB ~ ~ ~ facing entity @e[tag=aim,limit=1,sort=nearest] eyes" > cmd
@@ -193,7 +197,7 @@ jobs:
               echo "kill @e[tag=aim]" > cmd
               sleep 1
               shootB "$widB" "b-${tag}-$i"
-              echo "  $tag shot $i: B aimed at A at $(apos)"
+              echo "  $tag shot $i: B at $bx $ay $bz facing A at $ax $ay $az"
             done
           }
 
