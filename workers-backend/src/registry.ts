@@ -670,6 +670,7 @@ export class RegistryDO {
       plusUntil: 0,
       welcomeGift: false,
       welcomeGiftUntil: 0,
+      catalogVersion: this.catalogVersion(),
       owned: this.ownedItems(uuid),
     }, { "cache-control": "no-store" });
   }
@@ -816,8 +817,29 @@ export class RegistryDO {
     });
   }
 
+  /** The bundles the upstream store already sells (id, name, items, price), normalised and de-duplicated. */
+  private upstreamBundles(): Array<{ id: string; name: string; items: string[]; price: number; description?: string }> {
+    const raw = this.storeRaw?.body?.bundles;
+    if (!Array.isArray(raw)) return [];
+    return raw.flatMap((entry) => {
+      const b = entry as Record<string, unknown>;
+      const id = typeof b?.id === "string" ? b.id : "";
+      const items = Array.isArray(b?.items) ? (b.items as unknown[]).filter((i): i is string => typeof i === "string") : [];
+      const price = Number(b?.price ?? 0);
+      if (!id || items.length < 2 || !Number.isSafeInteger(price) || price < 0) return [];
+      return [{ id, name: typeof b.name === "string" ? b.name : id, items: [...new Set(items)], price, description: typeof b.description === "string" ? b.description : undefined }];
+    });
+  }
+
+  /** Every bundle the store sells: the server's own, then admin-created ones (an admin id overrides the server's). */
+  private allBundles(): Array<{ id: string; name: string; items: string[]; price: number; description?: string }> {
+    const admin = this.activeBundles();
+    const adminIds = new Set(admin.map((b) => b.id));
+    return [...this.upstreamBundles().filter((b) => !adminIds.has(b.id)), ...admin];
+  }
+
   private bundleOf(id: string): { id: string; name: string; items: string[]; price: number } | null {
-    return this.activeBundles().find((b) => b.id === id) ?? null;
+    return this.allBundles().find((b) => b.id === id) ?? null;
   }
 
   /**
@@ -870,6 +892,7 @@ export class RegistryDO {
     const at = Date.now();
 
     if (rawBundle) {
+      await this.storeCatalogBody(); // the server's own bundles live in the store catalog
       const b = this.bundleOf(rawBundle);
       if (!b) throw new HttpError(404, "No such bundle in the store");
       for (const item of b.items) {
@@ -1001,15 +1024,40 @@ export class RegistryDO {
    * sale that just ended are visible on the next request (FM 15, FM 36). Prices are always this server's; a client only
    * ever reads them. An authenticated read carries `owned` and this player's prorated bundle prices, so it is no-store.
    */
+  /** The upstream STORE catalog: the body clients already parse (featured, collections, items). Prices and
+   * categories come from `catalogData` (the cosmetics catalog), so the two never disagree. */
+  private storeRaw: { at: number; body: Record<string, unknown> } | null = null;
+
+  private async storeCatalogBody(): Promise<Record<string, unknown> | null> {
+    const at = Date.now();
+    if (this.storeRaw && at - this.storeRaw.at < 60_000) return this.storeRaw.body;
+    const base = (this.env.UPSTREAM_BASE ?? "").replace(/\/$/, "");
+    if (!base) return this.storeRaw?.body ?? null;
+    try {
+      const res = await fetch(base + "/v1/store/catalog", { headers: { accept: "application/json" } });
+      if (res.ok) {
+        const body = (await res.json()) as Record<string, unknown>;
+        if (Array.isArray(body.items)) {
+          this.storeRaw = { at, body };
+          return body;
+        }
+      }
+    } catch {
+      // keep the last body: a catalog outage must not empty the store
+    }
+    return this.storeRaw?.body ?? null;
+  }
+
   private async storeCatalog(request: Request): Promise<Response> {
     const now = this.nowMs();
     const catalog = await this.catalogData();
-    if (!catalog) throw new HttpError(503, "The store is unavailable right now - try again");
+    const store = (await this.storeCatalogBody()) ?? { items: [] };
+    if (!catalog && !store) throw new HttpError(503, "The store is unavailable right now - try again");
     this.syncDailyDeal(now);
     const token = this.bearer(request);
     const session = token ? this.session(token) : null;
     const owned = session ? new Set(this.ownedItems(session.uuid)) : new Set<string>();
-    const items = ((catalog.raw.items ?? []) as Array<Record<string, unknown>>).map((raw) => {
+    const items = ((store.items ?? []) as Array<Record<string, unknown>>).map((raw) => {
       const id = String(raw.id ?? "");
       const base = this.basePriceOf(id) ?? Number(raw.price ?? 0);
       const best = this.bestPrice(id, this.categoryOf(id), base, now);
@@ -1026,10 +1074,11 @@ export class RegistryDO {
         owned: owned.has(id),
       };
     });
-    const bundles = this.activeBundles().map((b) => {
+    const bundles = this.allBundles().map((b) => {
       const quote = this.bundleQuote(b, owned, now);
       return {
-        id: b.id, name: b.name, items: b.items, price: quote.price, originalPrice: b.price, finalPrice: quote.price,
+        id: b.id, name: b.name, description: b.description ?? "", items: b.items,
+        price: quote.price, originalPrice: b.price, finalPrice: quote.price,
         allOwned: quote.allOwned, remaining: quote.remaining, owned: quote.allOwned,
       };
     });
@@ -1041,7 +1090,7 @@ export class RegistryDO {
         return { id, originalPrice: base, price: this.bestPrice(id, this.categoryOf(id), base, now).price, owned: owned.has(id) };
       }),
     };
-    return json(200, { ...catalog.raw, items, bundles, dailyDeal, serverTime: now, catalogVersion: this.catalogVersion() }, { "cache-control": "private, no-store" });
+    return json(200, { ...store, items, bundles, dailyDeal, serverTime: now, catalogVersion: this.catalogVersion() }, { "cache-control": "private, no-store" });
   }
 
   // ---------------------------------------------------------------- admin: prices, discounts, bundles
@@ -1153,7 +1202,8 @@ export class RegistryDO {
     const body = await this.body(request);
     const item = typeof body.item === "string" ? body.item.trim() : "";
     if (!item) throw new HttpError(400, "item is required");
-    const holder = this.activeBundles().find((b) => b.items.includes(item));
+    await this.storeCatalogBody();
+    const holder = this.allBundles().find((b) => b.items.includes(item));
     if (holder) throw new HttpError(409, `Item in active bundle ${holder.id}`);
     this.sql.exec(`DELETE FROM store_prices WHERE item = ?`, item);
     this.sql.exec(`UPDATE discounts SET active = 0 WHERE item = ?`, item);
@@ -1276,7 +1326,7 @@ export class RegistryDO {
 
   /** The daily login bonus: once per UTC day, on the player's first request of that day. Returns the balance. */
   private creditLogin(uuid: string): number {
-    const today = utcDay();
+    const today = utcDay(this.nowMs()); // one clock for every time decision, so a test can move it
     const w = this.wallet(uuid);
     if (w.day === today) return w.balance;
     // Relative, and the day guard lives in the WHERE clause: a second request for the same day updates nothing.
@@ -1289,7 +1339,7 @@ export class RegistryDO {
     return this.wallet(uuid).balance;
   }
 
-  private creditPlaytime(uuid: string, now = Date.now()): void {
+  private creditPlaytime(uuid: string, now = this.nowMs()): void {
     if (COINS.playtimePerHeartbeat <= 0) return;
     const w = this.wallet(uuid);
     if (w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;

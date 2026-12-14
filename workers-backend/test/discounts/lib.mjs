@@ -9,6 +9,8 @@ export const C = { starting: 500, daily: 100, perBeat: 1, cap: 240, minGap: 55_0
 const tests = [];
 export const test = (n, group, title, fm, fn) => tests.push({ n, group, title, fm, fn });
 export const notimpl = (n, group, title, fm, reason) => tests.push({ n, group, title, fm, notimpl: reason });
+// Implemented in another suite (the Rust store harness); named here instead of duplicated.
+export const moved = (n, group, title, fm, where) => tests.push({ n, group, title, fm, moved: where });
 export const all = () => tests.slice().sort((a, b) => a.n - b.n);
 
 export class Fail extends Error {}
