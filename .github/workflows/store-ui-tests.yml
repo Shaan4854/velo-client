@@ -1,0 +1,24 @@
+name: Store UI state machine (throwaway)
+
+on:
+  push:
+    branches: [ci/store-ui-tests]
+  workflow_dispatch:
+
+jobs:
+  store-ui:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+      # The four store-UI tests drive the real StoreApi against a stub Velo server on 127.0.0.1, so they need no
+      # window, no GPU and no network. One thread at a time: the stub's URL is a process-wide variable.
+      - name: cargo test -p velo-net store_ui
+        working-directory: launcher-rs
+        run: cargo test -p velo-net --lib store_ui -- --nocapture --test-threads=1

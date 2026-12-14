@@ -73,6 +73,9 @@ pub struct StoreApi {
     wallet_listeners: Mutex<Vec<Listener>>,
     plus_listeners: Mutex<Vec<Listener>>,
     plus_refreshing: AtomicBool,
+    /// A purchase is in flight. The store view disables its button, but a double click can reach the API before the
+    /// view repaints, so the guard lives here too and the second click is refused instead of being sent.
+    buying: AtomicBool,
 }
 
 fn run_all(listeners: &Mutex<Vec<Listener>>) {
@@ -92,6 +95,7 @@ impl StoreApi {
             wallet_listeners: Mutex::default(),
             plus_listeners: Mutex::default(),
             plus_refreshing: AtomicBool::new(false),
+            buying: AtomicBool::new(false),
         };
         let member = store.plus_flag().exists();
         store.cache().plus_member = member;
@@ -233,6 +237,16 @@ impl StoreApi {
 
     /// Buys `item_id` - or, while the account still has its 1.0 welcome gift, takes a single item as that.
     pub fn buy(&self, item_id: &str) -> Answer {
+        if self.buying.swap(true, Ordering::SeqCst) {
+            return Err(StoreError::new(0, "A purchase is already in progress"));
+        }
+        let answer = self.buy_now(item_id);
+        self.buying.store(false, Ordering::SeqCst);
+        answer
+    }
+
+    /// One purchase, with no guard: the caller is `buy`, which owns the in-flight flag.
+    fn buy_now(&self, item_id: &str) -> Answer {
         let gift = self.welcome_gift() && !item_id.starts_with("bundle:");
         let path = if gift { "/v1/store/welcome-gift" } else { "/v1/store/buy" };
         let wallet = self.post(path, object([("itemId", item_id.into())]))?;
@@ -839,4 +853,224 @@ fn add(list: &mut Wishlist, item: String) {
         table *= 2;
     }
     list.table = table;
+}
+
+/// The store screen's state machine, driven without a window: a stub Velo server answers the real `StoreApi`, so the
+/// buy click, the in-flight guard, the state update from the answer and the reconciliation read are the shipped code.
+#[cfg(test)]
+mod store_ui_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{OnceLock, Mutex};
+    use std::time::{Duration, Instant};
+
+    struct Reply {
+        path: String,
+        status: u16,
+        body: String,
+        delay: Duration,
+    }
+
+    struct Stub {
+        port: u16,
+        queue: Mutex<Vec<Reply>>,
+        seen: Mutex<Vec<String>>,
+    }
+
+    impl Stub {
+        fn reply(&self, path: &str, status: u16, body: &str) {
+            self.reply_after(path, status, body, Duration::from_millis(0));
+        }
+
+        fn reply_after(&self, path: &str, status: u16, body: &str, delay: Duration) {
+            self.queue.lock().unwrap().push(Reply { path: path.to_string(), status, body: body.to_string(), delay });
+        }
+
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn reset(&self) {
+            self.queue.lock().unwrap().clear();
+            self.seen.lock().unwrap().clear();
+        }
+    }
+
+    static SERVER: OnceLock<Arc<Stub>> = OnceLock::new();
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn stub() -> Arc<Stub> {
+        SERVER
+            .get_or_init(|| {
+                let listener = TcpListener::bind("127.0.0.1:0").expect("bind a stub port");
+                let port = listener.local_addr().unwrap().port();
+                let stub = Arc::new(Stub { port, queue: Mutex::new(Vec::new()), seen: Mutex::new(Vec::new()) });
+                let shared = stub.clone();
+                std::thread::spawn(move || {
+                    for stream in listener.incoming() {
+                        let Ok(stream) = stream else { continue };
+                        let shared = shared.clone();
+                        std::thread::spawn(move || serve(shared, stream));
+                    }
+                });
+                std::env::set_var("VELO_SERVER_URL", format!("http://127.0.0.1:{port}"));
+                stub
+            })
+            .clone()
+    }
+
+    fn serve(stub: Arc<Stub>, mut stream: TcpStream) {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 2048];
+        loop {
+            let n = stream.read(&mut chunk).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&raw).to_string();
+            if let Some(head_end) = text.find("\r\n\r\n") {
+                let len = text[..head_end]
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") { v.trim().parse::<usize>().ok() } else { None }
+                    })
+                    .unwrap_or(0);
+                if raw.len() >= head_end + 4 + len {
+                    break;
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(&raw).to_string();
+        let line = text.lines().next().unwrap_or("").to_string();
+        let mut parts = line.split(' ');
+        let method = parts.next().unwrap_or("").to_string();
+        let path = parts.next().unwrap_or("").to_string();
+        stub.seen.lock().unwrap().push(format!("{method} {path}"));
+
+        let picked = {
+            let mut queue = stub.queue.lock().unwrap();
+            queue.iter().position(|r| r.path == path).map(|i| queue.remove(i))
+        };
+        let (status, body, delay) = match picked {
+            Some(r) => (r.status, r.body, r.delay),
+            None => (404, "{\"error\":\"no scripted answer\"}".to_string(), Duration::from_millis(0)),
+        };
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
+        let response = format!(
+            "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    }
+
+    struct NoHooks;
+    impl Hooks for NoHooks {
+        fn run_later(&self, job: Box<dyn FnOnce() + Send>) {
+            job();
+        }
+    }
+
+    fn store() -> Arc<StoreApi> {
+        let stub = stub();
+        let root = std::env::temp_dir().join(format!("velo-store-ui-test-{}", stub.port));
+        let _ = std::fs::create_dir_all(&root);
+        let env = Arc::new(velo_core::env::Env::new("1.6.7-5".to_string(), false, root.clone(), root));
+        let core = Core::new(env, Props::default(), Arc::new(NoHooks));
+        core.set_session_token(Some("test-session".to_string()));
+        StoreApi::new(core)
+    }
+
+    const WALLET_600: &str = r#"{"balance":600,"owned":[],"owner":false}"#;
+
+    /// Test 97: the buy answer itself moves the screen's state - balance and owned - with no follow-up wallet read.
+    #[test]
+    fn test_97_buy_answer_updates_the_screen() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, WALLET_600);
+        assert_eq!(store.wallet().expect("wallet").get("balance").and_then(json::as_int), Some(600));
+        stub.reply("/v1/store/buy", 200, r#"{"ok":true,"itemId":"wear_crown","price":150,"alreadyOwned":false,"balance":450,"owned":["wear_crown"]}"#);
+        let answer = store.buy("wear_crown").expect("the purchase answers");
+        assert_eq!(answer.get("balance").and_then(json::as_int), Some(450));
+        assert_eq!(store.balance(), 450, "the screen's balance comes from the buy answer");
+        assert!(store.owns("wear_crown"), "the item is owned without asking again");
+        assert_eq!(stub.seen(), vec!["POST /v1/store/buy".to_string()], "one request: the buy, and no extra wallet read");
+    }
+
+    /// Test 98: opening the store asks the server, so a grant that landed while the launcher was elsewhere shows up.
+    #[test]
+    fn test_98_store_open_picks_up_a_background_grant() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, WALLET_600);
+        store.wallet().expect("first open");
+        assert_eq!(store.balance(), 600);
+        // the owner's grant lands while the player is on another screen
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":15296,"owned":[],"owner":false}"#);
+        store.wallet().expect("second open");
+        assert_eq!(store.balance(), 15296, "the next store open shows the granted balance");
+    }
+
+    /// Test 99: a second click while the first purchase is in flight never reaches the server.
+    #[test]
+    fn test_99_double_click_sends_one_purchase() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, WALLET_600);
+        store.wallet().expect("wallet");
+        stub.reply_after("/v1/store/buy", 200, r#"{"balance":500,"owned":["wear_crown"]}"#, Duration::from_millis(400));
+        let first = store.clone();
+        let handle = std::thread::spawn(move || first.buy("wear_crown"));
+        let started = Instant::now();
+        // the second click, well inside the first request's flight time
+        std::thread::sleep(Duration::from_millis(120));
+        let second = store.buy("wear_crown");
+        assert!(second.is_err(), "the second click is refused while the first is in flight");
+        assert!(second.unwrap_err().message.contains("already in progress"));
+        assert!(handle.join().unwrap().is_ok(), "the first click still completes");
+        assert!(started.elapsed() >= Duration::from_millis(400));
+        let buys = stub.seen().into_iter().filter(|s| s == "POST /v1/store/buy").count();
+        assert_eq!(buys, 1, "exactly one purchase reached the server");
+        assert_eq!(store.balance(), 500);
+        assert!(store.owns("wear_crown"));
+    }
+
+    /// Test 100: a refused purchase (402, or a 409 from a server that answers that way) changes nothing and the next
+    /// wallet read reconciles the screen - the balance never goes negative.
+    #[test]
+    fn test_100_refused_purchase_reconciles_without_going_negative() {
+        let _guard = ONE_AT_A_TIME.lock().unwrap();
+        let stub = stub();
+        stub.reset();
+        let store = store();
+        stub.reply("/v1/store/wallet", 200, WALLET_600);
+        store.wallet().expect("wallet");
+        stub.reply("/v1/store/buy", 402, r#"{"error":"Not enough coins: shield_velo costs 3000, the wallet has 600"}"#);
+        let refused = store.buy("shield_velo").expect_err("402 is a refusal");
+        assert_eq!(refused.status, 402);
+        assert!(refused.message.contains("Not enough coins"), "the server's own words reach the player");
+        assert_eq!(store.balance(), 600, "the balance does not move, and never goes negative");
+        // an older server answers 409 for an item already owned: same treatment, then a wallet read reconciles
+        stub.reply("/v1/store/buy", 409, r#"{"error":"You already own this item"}"#);
+        let already = store.buy("wear_crown").expect_err("409 is a refusal");
+        assert_eq!(already.status, 409);
+        assert_eq!(store.balance(), 600, "still 600 after the 409");
+        stub.reply("/v1/store/wallet", 200, r#"{"balance":500,"owned":["wear_crown"],"owner":false}"#);
+        store.wallet().expect("reconcile");
+        assert_eq!(store.balance(), 500, "the reconciling read is what the screen shows");
+        assert!(store.owns("wear_crown"), "and the item now reads as owned");
+        assert!(store.balance() >= 0);
+    }
 }
