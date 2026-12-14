@@ -585,6 +585,15 @@ export class RegistryDO {
         this.sql.exec(`DELETE FROM discounts`);
         return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
       }
+      case "bundle-raw": {
+        // Writes a bundle row exactly as given, duplicates and all: the legacy-data case an old admin could have left.
+        const id = typeof b.id === "string" ? b.id : "";
+        const items = Array.isArray(b.items) ? (b.items as unknown[]).filter((i): i is string => typeof i === "string") : [];
+        if (!id || !items.length) throw new HttpError(400, "id and items are required");
+        this.sql.exec(`INSERT OR REPLACE INTO bundles (id, name, items, price, active) VALUES (?, ?, ?, ?, 1)`,
+          id, typeof b.name === "string" ? b.name : id, JSON.stringify(items), Number(b.price ?? 0));
+        return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });
+      }
       case "clear-bundles": {
         this.sql.exec(`DELETE FROM bundles`);
         return json(200, { ok: true, catalogVersion: this.bumpCatalogVersion() });

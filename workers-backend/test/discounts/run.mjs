@@ -2,6 +2,7 @@
 import { all, resetClock, clearDiscounts, clearBundles, clearPrices } from "./lib.mjs";
 import "./g1.mjs";
 import "./g2.mjs";
+import "./g3.mjs";
 
 const groupName = (g) => (g === 9 ? "extras" : "group " + g);
 const tally = new Map();
