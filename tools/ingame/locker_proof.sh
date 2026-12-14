@@ -252,6 +252,11 @@ else
 fi
 
 shot() { # name display
+  # The launcher window is fullscreen on top of the game, so a root capture is the LAUNCHER, not the world
+  # (run 49403158516's frames were the launcher with its "Welcome to Velo" dialog). Raise the game window first.
+  local w
+  w=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
+  if [ -n "$w" ]; then DISPLAY=$2 xdotool windowactivate --sync "$w" 2>/dev/null || true; sleep 1; fi
   DISPLAY=$2 import -window root "$work/$1" 2>/dev/null || true
 }
 frame_ok() { # png
