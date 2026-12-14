@@ -1,0 +1,146 @@
+name: Perf compare (throwaway)
+
+on:
+  push:
+    branches: [ci/perf-compare]
+  workflow_dispatch:
+
+jobs:
+  perf:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: CMake (libopus for voice chat)
+        shell: bash
+        run: |
+          if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
+
+      - name: Build our 1.21.11 jar
+        shell: bash
+        run: |
+          ./gradlew :1.21.11:build :26.2:build -x test --max-workers=2 2>&1 | tail -25
+          mkdir -p gamejars
+          for v in 1.21.11 26.2; do
+            jar=$(ls -t versions/$v/build/libs/velo-client-*.jar | grep -v -- '-sources' | grep -v -- '-dev+' | head -1)
+            echo "our $v jar: $jar"
+            test -n "$jar"
+            cp "$jar" gamejars/$v.jar
+            python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/$v.vulkan || echo "no vulkan mixins"
+          done
+          true
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+
+      - name: Build our launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7.5 --java-home "$JAVA_HOME" 2>&1 | tail -30
+
+      - name: Fetch and build upstream Velo
+        id: upstream
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -x
+          cd "$RUNNER_TEMP"
+          git clone --depth 1 https://github.com/velo345/velo-client upstream
+          cd upstream
+          git log -1 --format='upstream commit %H %ci'
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -25
+          mkdir -p gamejars
+          for v in 1.21.11; do
+            jar=$(ls -t versions/$v/build/libs/velo-client-*.jar 2>/dev/null | grep -v -- '-sources' | grep -v -- '-dev+' | head -1 || true)
+            if [ -z "$jar" ]; then jar=$(find . -path ./gradle -prune -o -name "velo-client-*+$v.jar" -print | head -1); fi
+            echo "upstream $v jar: $jar"
+            test -n "$jar"
+            cp "$jar" gamejars/$v.jar
+            python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/$v.vulkan || echo "no vulkan mixins"
+          done
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+          GAMEJARS="$PWD/gamejars" ./launcher-rs/packaging/package-native.sh 1.6.7.5 --java-home "$JAVA_HOME" 2>&1 | tail -30
+          echo "upstream_ok=1" >> "$GITHUB_OUTPUT"
+
+      - name: Measure both builds
+        if: always()
+        shell: pwsh
+        run: |
+          $out = "$PWD\perf"; New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $report = @()
+          function Measure-Build($label, $exe) {
+            if (-not $exe) { return [pscustomobject]@{ build=$label; result="no exe built" } }
+            $root = "$env:APPDATA\VeloClient"
+            Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+            $env:VELO_OFFLINE_ACCOUNT = "PerfProbe"
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath $exe.FullName -PassThru
+            $startup = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 1
+              $p.Refresh()
+              $log = "$root\logs\launcher.log"
+              if (Test-Path $log) {
+                $hit = Select-String -Path $log -Pattern "Signed in|signed in|offline" -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { $startup = $sw.Elapsed.TotalSeconds; break }
+              }
+            }
+            if (-not $startup) { $startup = -1 }
+            "startup to signed-in (${label}): $startup s"
+            Start-Sleep -Seconds 5
+            $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+            Start-Sleep -Seconds 3
+            if (-not $inst) { return [pscustomobject]@{ build=$label; startup_s=$startup; result="no instance created" } }
+            $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
+            # both builds measured on the same Minecraft version, explicitly
+            $j | Add-Member -NotePropertyName mc_version -NotePropertyValue "1.21.11" -Force
+            $j | ConvertTo-Json -Depth 10 | Set-Content -Path $inst.FullName -Encoding utf8
+            $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
+            $env:VELO_OFFLINE_ACCOUNT = "PerfProbe"
+            $sw2 = [Diagnostics.Stopwatch]::StartNew()
+            $g = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target","-Dvelo.perfReportTest=20" -PassThru
+            $rss = @()
+            foreach ($t in 60,120,180,240,300) {
+              while ($sw2.Elapsed.TotalSeconds -lt $t) { Start-Sleep -Seconds 5 }
+              $java = Get-Process java,javaw -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 1
+              if ($java) { $rss += [pscustomobject]@{ t=$t; rss_mb=[math]::Round($java.WorkingSet64/1MB,1) } }
+            }
+            Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+            $b = New-Object Drawing.Bitmap 1280,800; $gr = [Drawing.Graphics]::FromImage($b); $gr.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$out\$label-world.png")
+            $logs = @(Get-ChildItem $root -Recurse -Include latest.log -ErrorAction SilentlyContinue)
+            $perfLines = @()
+            foreach ($l in $logs) { $perfLines += (Select-String -Path $l.FullName -Pattern "\[Velo\] test report|\[Velo\] perf A/B" | ForEach-Object { $_.Line }) }
+            $perfLines | Out-File "$out\$label-perf.txt"
+            if ($logs.Count -gt 0) { Copy-Item $logs[0].FullName "$out\$label-latest.log" -ErrorAction SilentlyContinue } else { "no game log for $label - the game did not start" }
+            if (-not $g.HasExited) { Stop-Process -Id $g.Id -Force }
+            Get-Process java,javaw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            $started = ($logs.Count -gt 0) -and ($rss.Count -gt 0)
+            [pscustomobject]@{ build=$label; startup_s=$startup; rss_60s=$(if($rss.Count){$rss[0].rss_mb}else{$null}); rss_300s=$(($rss | Where-Object t -eq 300).rss_mb); perf_lines=($perfLines -join " || "); result=$(if($started){"ok"}else{"GAME DID NOT START - numbers not valid"}) }
+          }
+          $ours = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          $report += Measure-Build "ours" $ours
+          $up = Get-ChildItem -Recurse "$env:RUNNER_TEMP\upstream\launcher-rs\target\native-dist" -Filter velo-launcher.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($up) { $report += Measure-Build "upstream" $up } else { $report += [pscustomobject]@{ build="upstream"; result="not built here" } }
+          $report | Format-List | Out-String | Write-Output
+          $report | ConvertTo-Json -Depth 4 | Out-File "$out\report.json"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-report
+          path: perf/**
+          retention-days: 7
