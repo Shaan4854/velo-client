@@ -1,0 +1,91 @@
+name: Build every game jar (throwaway)
+
+on:
+  push:
+    branches: [ci/build-all-jars]
+  workflow_dispatch:
+
+jobs:
+  jars:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mc: "1.21.1"
+            java: "21"
+          - mc: "1.21.4"
+            java: "21"
+          - mc: "1.21.10"
+            java: "21"
+          - mc: "1.21.11"
+            java: "21"
+          - mc: "26.1"
+            java: "25"
+          - mc: "26.2"
+            java: "25"
+          - mc: "26.3"
+            java: "25"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build ${{ matrix.mc }}
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew :${{ matrix.mc }}:build -x test --max-workers=2 2>&1 | tail -40
+      - name: Collect ${{ matrix.mc }}
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          jar=$(ls -t versions/${{ matrix.mc }}/build/libs/velo-client-*.jar | grep -v -- '-sources' | grep -v -- '-dev+' | head -1)
+          echo "jar: $jar"
+          mkdir -p out && cp "$jar" "out/velo-client-${GITHUB_REF_NAME#v}+${{ matrix.mc }}.jar"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: jar-${{ matrix.mc }}
+          path: out/*.jar
+          retention-days: 7
+
+  legacy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build legacy 1.8.9
+        id: build
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew -p legacy build -x test --max-workers=2 2>&1 | tail -40
+      - name: Collect legacy
+        if: always() && steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          jar=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar | grep -v -- '-sources' | head -1)
+          echo "legacy jar: $jar"
+          mkdir -p out && cp "$jar" "out/velo-client-${GITHUB_REF_NAME#v}+mc1.8.9.jar"
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: jar-1.8.9
+          path: out/*.jar
+          retention-days: 7
