@@ -2,7 +2,7 @@ name: Compile check (throwaway)
 
 on:
   push:
-    branches: [fix/lazy-cosmetics-prefetch]
+    branches: [fix/lazy-cosmetics-prefetch, release/1.6.7.5]
   workflow_dispatch:
 
 permissions:
