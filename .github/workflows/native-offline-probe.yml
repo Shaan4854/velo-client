@@ -374,7 +374,13 @@ jobs:
           function Claim([string]$name, [string]$dir) {
             $uuid = OfflineUuid $name
             $secret = SecretFor $dir
-            if (-not $secret -or $secret.Length -lt 32) { Write-Host "  no offline-identity.key under $dir - skipping the claim for $name"; return $null }
+            if (-not $secret -or $secret.Length -lt 32) {
+              # offline-identity.key is written by the GAME on its first run (OfflineIdentity.java), and the game has
+              # not run yet at this point. The claim is open - the server does not check the secret (FM 45) - so a
+              # fresh one claims the name and gets a token, and the launcher's own claim is unaffected.
+              $secret = -join ((48..57) + (97..122) | Get-Random -Count 40 | ForEach-Object { [char]$_ })
+              Write-Host "  no offline-identity.key under $dir - claiming with a fresh random secret"
+            }
             Write-Host "claiming $name with the game's own secret ($($secret.Substring(0,8))...)"
             $body = @{ uuid = $uuid; username = $name; secret = $secret; kind = "game" } | ConvertTo-Json -Compress
             try {
