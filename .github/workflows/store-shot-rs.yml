@@ -1,0 +1,79 @@
+name: Store shot native (throwaway)
+
+# Throwaway: build the Rust launcher, sign in an offline account, open the Store page through its tour hook
+# (-Dvelo.lagTour) and screenshot the coin pill. The wallet is real now: a fresh account reads 500 starting + 100
+# daily login = 600. No deploy, no release change.
+on:
+  push:
+    branches:
+      - ci/store-shot-rs
+
+jobs:
+  shot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Build the 1.21.11 mod jar
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :1.21.11:build -x test --max-workers=2 2>&1 | tail -10
+          mkdir -p gamejars
+          jar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
+          cp "$jar" gamejars/1.21.11.jar
+          echo "builtAt=$(date +%s)000" > gamejars/build.properties
+
+      - name: Linux build deps for the launcher
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev libasound2-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libssl-dev pkg-config dpkg-dev cmake xvfb imagemagick xdotool
+
+      - name: Build the launcher
+        shell: bash
+        env:
+          GAMEJARS: ${{ github.workspace }}/gamejars
+        run: ./launcher-rs/packaging/package-native.sh 1.6.7-store-shot --java-home "$JAVA_HOME" 2>&1 | tail -20
+
+      - name: Open the Store and screenshot the coin pill
+        shell: bash
+        run: |
+          set +e
+          export DISPLAY=:97
+          Xvfb :97 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          sleep 3
+          exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
+          echo "launcher: $exe"
+          work=$PWD/shots; mkdir -p "$work"
+          printf '%s\n' 'store | click:text:Skip setup;wait:2500;click:text:Skip setup;wait:2500;nav:store;wait:9000;shot:store | 2000' > "$work/tour.txt"
+          HOME=$PWD/home VELO_PERF="$work/perf.log" VELO_OFFLINE_ACCOUNT=CoinShot VELO_NO_APP_UPDATE=true \
+            setsid nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/launcher.out" 2>&1 &
+          sleep 75
+          import -window root "$work/shot-root.png" 2>/dev/null || true
+          echo "== windows:"; xdotool search --name "." getwindowname %@ 2>/dev/null | head
+          echo "== tour steps:"; grep -a "lag_step" "$work/perf.log" 2>/dev/null | tail -20
+          echo "== pictures:"; ls -la "$work" | head -20
+          echo "== launcher out:"; tail -20 "$work/launcher.out"
+          pkill -f velo-launcher 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: store-shot-native
+          path: |
+            shots/
