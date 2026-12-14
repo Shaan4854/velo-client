@@ -155,3 +155,33 @@ jobs:
           test -s files.txt
           grep -c -- '-native-' files.txt | grep -qx 4 || { echo "::error::expected the four native zips"; exit 1; }
           xargs -a files.txt gh release upload "${GITHUB_REF_NAME}" --clobber
+
+  # HARD REQUIREMENT (owner, 2026-12-14): every release carries a jar for every supported Minecraft version. The
+  # launcher's ensure() (launcher-rs/velo-system/src/game_jars.rs:24) downloads the jar from the release itself, so a
+  # missing asset is a version nobody can launch - and it fails the run instead of waiting for someone to notice.
+  verify-jars:
+    needs: [decide, package, native, attach-native]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every supported Minecraft version has its jar on the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1.8.9 is its own build with its own version: velo-client-1.2.0+mc1.8.9.jar (update_service.rs:666)
+          required="+1.21.1.jar +1.21.4.jar +1.21.10.jar +1.21.11.jar +26.1.jar +26.2.jar +26.3.jar +mc1.8.9.jar"
+          gh release view "${GITHUB_REF_NAME}" --json assets -q '.assets[].name' > assets.txt
+          echo "release ${GITHUB_REF_NAME} carries:"
+          cat assets.txt
+          missing=""
+          for suffix in $required; do
+            awk -v s="$suffix" 'index($0, "velo-client-") == 1 && substr($0, length($0) - length(s) + 1) == s { found = 1 } END { exit found ? 0 : 1 }' assets.txt \
+              || missing="$missing $suffix"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::release ${GITHUB_REF_NAME} is missing a velo-client jar for:${missing}"
+            exit 1
+          fi
+          echo "ok: every supported Minecraft version has a jar on ${GITHUB_REF_NAME}"
