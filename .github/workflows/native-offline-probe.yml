@@ -4,7 +4,7 @@ name: Native launcher offline account (throwaway)
 # every piece of runtime evidence with `if: always()` so one failure cannot hide the rest, and the unit tests last.
 on:
   push:
-    branches: [ci/native-offline]
+    branches: [ci/native-offline, ci/probe-1.6.7.5]
   workflow_dispatch:
 
 permissions:
@@ -55,15 +55,18 @@ jobs:
         run: |
           if ! command -v cmake >/dev/null 2>&1; then choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y; echo "C:\\Program Files\\CMake\\bin" >> "$GITHUB_PATH"; fi
 
-      - name: Build the 26.2 mod jar (Gradle)
+      - name: Build the 1.21.11 and 26.2 mod jars (Gradle)
         shell: bash
         run: |
-          ./gradlew :26.2:build -x test --max-workers=2 2>&1 | tail -30
+          ./gradlew :1.21.11:build :26.2:build -x test --max-workers=2 2>&1 | tail -30
           mkdir -p gamejars
-          jar=$(ls -t versions/26.2/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
-          echo "built jar: $jar"
-          cp "$jar" gamejars/26.2.jar
-          python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/26.2.vulkan || echo "no vulkan mixins in this jar"
+          for v in 1.21.11 26.2; do
+            jar=$(ls -t versions/$v/build/libs/velo-client-*.jar | grep -v -- '-sources' | grep -v -- '-dev+' | head -1)
+            echo "built jar $v: $jar"
+            test -n "$jar"
+            cp "$jar" gamejars/$v.jar
+            python3 -c 'import sys,zipfile; sys.exit(0 if "velo-vulkan.mixins.json" in zipfile.ZipFile(sys.argv[1]).namelist() else 1)' "$jar" && echo velo > gamejars/$v.vulkan || echo "no vulkan mixins in $v"
+          done
           echo "builtAt=$(date +%s)000" > gamejars/build.properties
           ls -l gamejars
 
@@ -93,41 +96,73 @@ jobs:
           "== instance.json"; Get-ChildItem "$root\instances" -Recurse -Filter instance.json | ForEach-Object { Get-Content $_.FullName }
           "== launcher.log (offline, session, server lines)"; Select-String -Path "$root\logs\launcher.log" -Pattern "Offline|offline|session|Signed in|signed in|Worker|velo-fork" | Select-Object -Last 20 | ForEach-Object { $_.Line }
 
-      - name: Evidence 2 - the game launches with that account
+      - name: Evidence 2 - the game launches on 1.21.11
         if: always()
         shell: pwsh
         run: |
           $root = "$env:APPDATA\VeloClient"
-          $inst = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $inst) { "NO INSTANCE - evidence 1 did not get that far"; exit 0 }
+          $files = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue
+          if (-not $files) { "NO INSTANCE - evidence 1 did not get that far"; exit 1 }
+          foreach ($f in $files) {
+            $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+            $j | Add-Member -NotePropertyName mc_version -NotePropertyValue "1.21.11" -Force
+            $j | ConvertTo-Json -Depth 10 | Set-Content -Path $f.FullName -Encoding utf8
+            "instance $($f.Directory.Name): mc_version -> 1.21.11"
+          }
+          $inst = $files | Select-Object -First 1
           $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
-          # the id, not the name: Start-Process joins ArgumentList with spaces and a name like "Velo Client" splits
           $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
-          "autoLaunch target: $target"
           $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
           $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
           $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target" -PassThru
-          foreach ($t in 15,30,45,60,90,120,150,180,210,240) {
-            Start-Sleep -Seconds 15
+          $maxJava = 0
+          foreach ($t in 20,40,60,90,120,150,180,210,240) {
+            Start-Sleep -Seconds 20
             $p.Refresh()
-            $java = Get-Process java -ErrorAction SilentlyContinue
-            "after ${t}s: launcher alive=$(-not $p.HasExited), java processes=$(($java | Measure-Object).Count)"
-          }
-          # bring the game to the front first: last time the runner's console window was in front and the picture
-          # showed the console instead of the game
-          $java = Get-Process java,javaw -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($java) {
-            $ws = New-Object -ComObject WScript.Shell
-            "activated: $($ws.AppActivate($java.Id))"
-            Start-Sleep -Seconds 3
+            $n = (Get-Process java,javaw -ErrorAction SilentlyContinue | Measure-Object).Count
+            if ($n -gt $maxJava) { $maxJava = $n }
+            "after ${t}s: launcher alive=$(-not $p.HasExited), game processes=$n"
           }
           Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
-          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\second.png")
-          "screenshot: $((Get-Item second.png).Length) bytes"
-          "== launcher.log tail"; Get-Content "$root\logs\launcher.log" -Tail 40
-          "== game logs"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
-          "== velo lines in the game log"; Get-ChildItem "$root" -Recurse -Include latest.log -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { Select-String -Path $_.FullName -Pattern "Velo Network|offline claim|Offline account|Setting user|session|wings" | Select-Object -Last 30 | ForEach-Object { $_.Line } }
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\spawn-1.21.11.png")
+          "== launcher log"; Get-Content "$root\logs\launcher.log" -Tail 30
+          Get-Process java,javaw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          if ($maxJava -lt 1) { "FAIL: no game process on 1.21.11, nothing spawned"; exit 1 }
+
+      - name: Evidence 2b - the game launches on 26.2
+        if: always()
+        shell: pwsh
+        run: |
+          $root = "$env:APPDATA\VeloClient"
+          $files = Get-ChildItem "$root\instances" -Recurse -Filter instance.json -ErrorAction SilentlyContinue
+          if (-not $files) { "NO INSTANCE"; exit 1 }
+          foreach ($f in $files) {
+            $j = Get-Content $f.FullName -Raw | ConvertFrom-Json
+            $j | Add-Member -NotePropertyName mc_version -NotePropertyValue "26.2" -Force
+            $j | ConvertTo-Json -Depth 10 | Set-Content -Path $f.FullName -Encoding utf8
+            "instance $($f.Directory.Name): mc_version -> 26.2"
+          }
+          $inst = $files | Select-Object -First 1
+          $j = Get-Content $inst.FullName -Raw | ConvertFrom-Json
+          $target = $j.id; if (-not $target) { $target = $inst.Directory.Name }
+          $exe = Get-ChildItem -Recurse launcher-rs/target/native-dist -Filter velo-launcher.exe | Select-Object -First 1
+          $env:VELO_OFFLINE_ACCOUNT = "OfflineProbe"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList "-Dvelo.autoLaunch=$target" -PassThru
+          $maxJava = 0
+          foreach ($t in 20,40,60,90,120,150,180,210,240) {
+            Start-Sleep -Seconds 20
+            $p.Refresh()
+            $n = (Get-Process java,javaw -ErrorAction SilentlyContinue | Measure-Object).Count
+            if ($n -gt $maxJava) { $maxJava = $n }
+            "after ${t}s: launcher alive=$(-not $p.HasExited), game processes=$n"
+          }
+          Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing
+          $b = New-Object Drawing.Bitmap 1280,800; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$PWD\spawn-26.2.png")
+          "== launcher log"; Get-Content "$root\logs\launcher.log" -Tail 30
+          Get-Process java,javaw -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
+          if ($maxJava -lt 1) { "FAIL: no game process on 26.2, nothing spawned"; exit 1 }
 
       - name: Evidence 3 - the Locker with the offline account
         if: always()
@@ -443,6 +478,7 @@ jobs:
         with:
           name: two-player-shots
           path: |
+            spawn-*.png
             appA/**/*.png
             appB/**/*.png
             appA/perf.log
