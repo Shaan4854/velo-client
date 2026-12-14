@@ -200,7 +200,7 @@ perf=$work/appA/perf.log
 for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
-  sleep 6
+  sleep 26
   shot "$cat-b.png" :98
   shot "$cat-a.png" :99
   if frame_ok "$work/$cat-b.png"; then say "CAT $cat PASS - B's frame captured after the Locker equip"; else say "CAT $cat FAIL - B's frame missing or black"; fi
@@ -221,7 +221,7 @@ if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
   DISPLAY=:99 xdotool keydown b; sleep 1
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
-  DISPLAY=:99 xdotool keyup b; sleep 1
+  DISPLAY=:99 xdotool keyup b; sleep 3
   shot "emotes-playing-b.png" :98
   if frame_ok "$work/emotes-playing-b.png"; then say "CAT emotes-animation PASS - B's frame during the emote"; else say "CAT emotes-animation FAIL - no B frame"; fi
 else
@@ -240,6 +240,7 @@ if [ -n "$win" ]; then
     sleep 0.6
     grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null && break
   done
+  sleep 3
   shot "killfx-kill-b.png" :98
   if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
     say "CAT killfx PASS - A killed B ($(grep -m1 'was slain by IngameA' "$work/server/server.log")) and B's frame was taken"
