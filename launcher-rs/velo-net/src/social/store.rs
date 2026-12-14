@@ -241,7 +241,9 @@ impl StoreApi {
                 }
             }
         }
-        let server_time = catalog.get("serverTime").and_then(json::as_int).map(i64::from).unwrap_or_else(crate::auth::session::now_millis);
+        // Epoch millis, so this has to be read as a long: an int reader would drop it and the countdown would then
+        // measure from the client's own clock, which is the exact bug this field exists to avoid.
+        let server_time = json::long_of(catalog, "serverTime").unwrap_or_else(crate::auth::session::now_millis);
         let mut cache = self.cache();
         cache.server_time = server_time;
         cache.cards_built_at = crate::auth::session::now_millis();
@@ -255,17 +257,18 @@ impl StoreApi {
         let cache = self.cache();
         let mut all: Vec<StoreCard> = cache.cards.values().cloned().collect();
         for card in &mut all {
-            card.owned = card.owned || cache.owned.contains(&card.id);
+            card.owned = if cache.wallet_loaded { cache.owned.contains(&card.id) } else { card.owned || cache.owned.contains(&card.id) };
         }
         all.sort_by(|a, b| a.id.cmp(&b.id));
         all
     }
 
-    /// One card, or None before the catalog loaded.
+    /// One card, or None before the catalog loaded. Once the wallet is loaded it is the truth about ownership, so a
+    /// refund that came back in a wallet answer un-owns the card; before that the catalog's own flag is used.
     pub fn card(&self, item_id: &str) -> Option<StoreCard> {
         let cache = self.cache();
         let mut card = cache.cards.get(item_id)?.clone();
-        card.owned = card.owned || cache.owned.contains(item_id);
+        card.owned = if cache.wallet_loaded { cache.owned.contains(item_id) } else { card.owned || cache.owned.contains(item_id) };
         Some(card)
     }
 
