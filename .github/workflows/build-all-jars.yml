@@ -48,7 +48,10 @@ jobs:
         run: |
           jar=$(ls -t versions/${{ matrix.mc }}/build/libs/velo-client-*.jar | grep -v -- '-sources' | grep -v -- '-dev+' | head -1)
           echo "jar: $jar"
-          mkdir -p out && cp "$jar" "out/velo-client-${GITHUB_REF_NAME#v}+${{ matrix.mc }}.jar"
+          V=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)
+          [ -n "$V" ] || V=$(grep -E '^mod\.version' gradle.properties | head -1 | cut -d= -f2 | tr -d ' ')
+          echo "release version: $V"
+          mkdir -p out && cp "$jar" "out/velo-client-${V}+${{ matrix.mc }}.jar"
           ls -l out
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
@@ -81,7 +84,9 @@ jobs:
         run: |
           jar=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar | grep -v -- '-sources' | head -1)
           echo "legacy jar: $jar"
-          mkdir -p out && cp "$jar" "out/velo-client-${GITHUB_REF_NAME#v}+mc1.8.9.jar"
+          V=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)
+          [ -n "$V" ] || V=$(grep -E '^mod\.version' gradle.properties | head -1 | cut -d= -f2 | tr -d ' ')
+          mkdir -p out && cp "$jar" "out/velo-client-${V}+mc1.8.9.jar"
           ls -l out
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
