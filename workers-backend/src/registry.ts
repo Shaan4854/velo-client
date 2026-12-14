@@ -37,6 +37,8 @@ interface Session {
   wear: string | null;
   pet: string | null;
   petAct: string | null;
+  /** The shield skin another player has equipped (ShieldCosmetics publishes it as `shield` in the heartbeat). */
+  shield: string | null;
   og: boolean;
   expires: number;
 }
@@ -63,6 +65,8 @@ interface OnlineUser {
   pet: string | null;
   og: boolean;
   petAct: string | null;
+  /** Set by the game client's ShieldCosmetics heartbeat extra; absent on sessions written before it existed. */
+  shield?: string | null;
 }
 
 class HttpError extends Error {
@@ -107,7 +111,7 @@ export class RegistryDO {
   private reports: Reports;
   private sessions = new Map<string, Session>();
   private challenges = new Map<string, Challenge>();
-  private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
+  private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null; shield?: string | null }>();
   private capeOf = new Map<string, string>(); // uuid -> hash
   private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
   private rate = new Map<string, number[]>();
@@ -558,7 +562,7 @@ export class RegistryDO {
     const token = randomHex(24);
     for (const [t, old] of this.sessions) if (old.uuid === uuid && old.kind === kind) this.endSession(t);
     const s: Session = {
-      uuid, username, kind, capeId: null, wingsId: null, auraId: null, nameStyle: null,
+      uuid, username, kind, capeId: null, wingsId: null, auraId: null, nameStyle: null, shield: null,
       emote: null, wear: null, pet: null, petAct: null, og: false, expires: Date.now() + SESSION_TTL_MS,
     };
     this.sessions.set(token, s);
@@ -630,7 +634,7 @@ export class RegistryDO {
       const mine = this.capeOf.get(s.uuid);
       if (!mine || capeId !== CUSTOM_PREFIX + mine) capeId = null;
     }
-    const before = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct]);
+    const before = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct, s.shield]);
     s.capeId = capeId;
     if (s.kind === "game") {
       s.wingsId = cleanId(b.wingsId);
@@ -642,9 +646,13 @@ export class RegistryDO {
       s.wear = typeof b.wear === "string" && b.wear.length <= 400 && /^[a-z0-9_:,-]*$/.test(b.wear) ? b.wear || null : null;
       s.pet = typeof b.pet === "string" && /^[a-z0-9_]{1,40}$/.test(b.pet) ? b.pet : null;
       s.petAct = typeof b.petAct === "string" && /^[01];(trick|cheer|none);[0-9]{1,5}$/.test(b.petAct) ? b.petAct : null;
+      // The shield skin is a client-side heartbeat extra (dev/shields/ShieldCosmetics.java), so it arrives as a plain
+      // id and has to be carried here like the other looks: the fork used to drop it, which is why a shield worn in
+      // the Locker never appeared on anyone else's screen.
+      s.shield = typeof b.shield === "string" && /^[a-z0-9_-]{1,40}$/.test(b.shield) ? b.shield : null;
       s.og = false;
     }
-    const after = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct]);
+    const after = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct, s.shield]);
     if (before !== after) {
       this.persist(token, s);
       if (s.kind === "game") this.recordLook(s);
@@ -653,8 +661,8 @@ export class RegistryDO {
   }
 
   private recordLook(s: Session): void {
-    const look = { capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, wear: s.wear, pet: s.pet };
-    if (!look.capeId && !look.wingsId && !look.auraId && !look.wear && !look.pet) return;
+    const look = { capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, wear: s.wear, pet: s.pet, shield: s.shield ?? null };
+    if (!look.capeId && !look.wingsId && !look.auraId && !look.wear && !look.pet && !look.shield) return;
     this.lastLooks.set(s.uuid, look);
     this.sql.exec(`INSERT OR REPLACE INTO last_looks (uuid, data) VALUES (?, ?)`, s.uuid, JSON.stringify(look));
   }
@@ -668,6 +676,7 @@ export class RegistryDO {
         uuid: s.uuid, username: s.username, capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, plus: false,
         nameStyle: s.nameStyle, emote: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emote : null,
         emoteAtMillis: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emoteAt : undefined, wear: s.wear, pet: s.pet, og: false, petAct: s.petAct,
+        shield: s.shield ?? null,
       });
     }
     return [...out.values()];
@@ -726,8 +735,8 @@ export class RegistryDO {
       if (!uuid) continue;
       const now = online.get(uuid);
       if (now) {
-        if (includeOnline && (now.capeId || now.wingsId || now.auraId || now.wear || now.pet)) {
-          users.push({ uuid, capeId: now.capeId, wingsId: now.wingsId, auraId: now.auraId, wear: now.wear, pet: now.pet });
+        if (includeOnline && (now.capeId || now.wingsId || now.auraId || now.wear || now.pet || now.shield)) {
+          users.push({ uuid, capeId: now.capeId, wingsId: now.wingsId, auraId: now.auraId, wear: now.wear, pet: now.pet, shield: now.shield ?? null });
         }
         continue;
       }
