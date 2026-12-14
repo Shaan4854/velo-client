@@ -32,6 +32,11 @@ export const COINS = {
   playtimePerHeartbeat: 1,
   /** Most playtime coins a player can earn in one UTC day (0 = no cap). */
   playtimeDailyCap: 240,
+  /**
+   * What an item costs, in coins. Anything not listed here uses the price in the server catalog, so the Velo items
+   * keep their own numbers and an imported item gets an explicit price here.
+   */
+  prices: {} as Record<string, number>,
 };
 
 /** The UTC day a coin credit belongs to, as YYYY-MM-DD. */
@@ -173,6 +178,8 @@ export class RegistryDO {
       // wallets: one row per player, the balance the client shows. wallet_items: what that player owns.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallets (uuid TEXT PRIMARY KEY, balance INTEGER NOT NULL, day TEXT NOT NULL, play INTEGER NOT NULL, updated INTEGER NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallet_items (uuid TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uuid, item))`);
+      // meta: one-off flags, so a migration runs exactly once.
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const s = JSON.parse(row.data as string) as Session;
@@ -313,6 +320,9 @@ export class RegistryDO {
       case "/v1/store/wallet":
         need("GET");
         return this.storeWallet(request);
+      case "/v1/store/buy":
+        need("POST");
+        return this.storeBuy(request);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
@@ -328,6 +338,7 @@ export class RegistryDO {
    */
   private async storeWallet(request: Request): Promise<Response> {
     const uuid = this.authed(request);
+    await this.seedCatalogOnce();
     const balance = this.creditLogin(uuid);
     return json(200, {
       balance,
@@ -338,6 +349,104 @@ export class RegistryDO {
       welcomeGiftUntil: 0,
       owned: this.ownedItems(uuid),
     }, { "cache-control": "no-store" });
+  }
+
+  /**
+   * Buying with coins (owner request 2026-12-14: paid means paid with the coins the daily bonus and playtime earn).
+   * Checks the balance, refuses when it is short, deducts the price and puts the item in the wallet. Idempotent: an
+   * item you already own is never charged again, so a double tap costs nothing.
+   */
+  private async storeBuy(request: Request): Promise<Response> {
+    const uuid = this.authed(request);
+    await this.seedCatalogOnce();
+    const body = await this.body(request);
+    const itemId = typeof body.itemId === "string" ? body.itemId.trim() : "";
+    if (!itemId || !/^[a-z0-9_:.-]{1,80}$/.test(itemId)) throw new HttpError(400, "itemId is required");
+    const catalog = await this.catalogData();
+    const price = COINS.prices[itemId] ?? catalog?.prices.get(itemId);
+    if (price === undefined) throw new HttpError(404, "No such item in the store");
+    // Everything below runs without an await, so two taps cannot both pass the balance check.
+    if (this.ownedItems(uuid).includes(itemId)) return this.bought(uuid, itemId, price, true);
+    const w = this.wallet(uuid);
+    if (w.balance < price) {
+      throw new HttpError(402, `Not enough coins: ${itemId} costs ${price}, the wallet has ${w.balance}`);
+    }
+    w.balance -= price;
+    this.saveWallet(uuid, w);
+    this.sql.exec(`INSERT OR IGNORE INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, uuid, itemId, Date.now());
+    return this.bought(uuid, itemId, price, false);
+  }
+
+  private bought(uuid: string, itemId: string, price: number, alreadyOwned: boolean): Response {
+    return json(200, {
+      ok: true,
+      itemId,
+      price,
+      alreadyOwned,
+      balance: this.wallet(uuid).balance,
+      owned: this.ownedItems(uuid),
+    }, { "cache-control": "no-store" });
+  }
+
+  /** The server catalog: the ids the one-time seed grants, and the price of anything COINS.prices does not name. */
+  private catalog: { at: number; ids: string[]; prices: Map<string, number> } | null = null;
+  private catalogFetch: Promise<void> | null = null;
+
+  private async catalogData(): Promise<{ ids: string[]; prices: Map<string, number> } | null> {
+    const now = Date.now();
+    if (this.catalog && now - this.catalog.at < 600_000) return this.catalog;
+    if (this.catalogFetch) {
+      await this.catalogFetch;
+      return this.catalog;
+    }
+    const base = (this.env.UPSTREAM_BASE ?? "").replace(/\/$/, "");
+    if (!base) return this.catalog;
+    this.catalogFetch = (async () => {
+      try {
+        const res = await fetch(base + "/v1/cosmetics/catalog", { headers: { accept: "application/json" } });
+        if (res.ok) {
+          const data = (await res.json()) as { items?: { id?: unknown; type?: unknown; price?: unknown }[] };
+          const types = new Set(["wings", "cape", "wear", "aura", "pet", "emote", "killfx"]);
+          const ids: string[] = [];
+          const prices = new Map<string, number>();
+          for (const i of data.items ?? []) {
+            if (typeof i.id !== "string") continue;
+            // Every catalog item is purchasable, whatever its type; only the seed below is limited to the kinds the
+            // old wallet claimed (wings, capes, wear, auras, pets, emotes, kill effects).
+            if (typeof i.price === "number" && i.price >= 0) prices.set(i.id, Math.round(i.price));
+            if (typeof i.type !== "string" || !types.has(i.type)) continue;
+            ids.push(i.id);
+          }
+          if (ids.length) this.catalog = { at: Date.now(), ids, prices };
+        }
+      } catch {
+        // keep what we had; the seed simply waits for the next request
+      } finally {
+        this.catalogFetch = null;
+      }
+    })();
+    await this.catalogFetch;
+    return this.catalog;
+  }
+
+  private static readonly SEED_KEY = "seed_velo_catalog_v1";
+
+  /**
+   * One-time migration (owner request 2026-12-14): every account that existed before the wallet gets the Velo catalog
+   * items, so nobody loses what they could use before. Imported items are not in the server catalog, so they stay
+   * buyable only. Runs once (meta flag) and is idempotent anyway (INSERT OR IGNORE).
+   */
+  private async seedCatalogOnce(): Promise<void> {
+    if (this.sql.exec(`SELECT v FROM meta WHERE k = ?`, RegistryDO.SEED_KEY).toArray().length) return;
+    const catalog = await this.catalogData();
+    if (!catalog || !catalog.ids.length) return;
+    const uuids = new Set<string>();
+    for (const q of ["SELECT uuid FROM offline_claims", "SELECT uuid FROM cape_owners", "SELECT uuid FROM skins", "SELECT uuid FROM last_looks", "SELECT uuid FROM wallets"]) {
+      for (const row of this.sql.exec(q)) uuids.add(String(row.uuid));
+    }
+    const at = Date.now();
+    for (const u of uuids) for (const id of catalog.ids) this.sql.exec(`INSERT OR IGNORE INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, u, id, at);
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)`, RegistryDO.SEED_KEY, String(at));
   }
 
   /** What this player owns. The fork has no purchase route yet, so this grows only when something grants an item. */
@@ -634,6 +743,12 @@ export class RegistryDO {
     const existing = this.sql.exec(`SELECT secret_hash FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
     if (!existing) {
       this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
+    } else if (String(existing.secret_hash) !== secretHash) {
+      // The name was claimed by another install before (offline claims are open). The wallet belongs to the identity,
+      // not to the name: clear it so a later claimant cannot inherit someone else's coins or items.
+      this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
+      this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
+      this.wallets.delete(uuid);
     }
     const kind: Kind = b.kind === "launcher" ? "launcher" : "game";
     return json(200, this.openSession(uuid, username, kind));

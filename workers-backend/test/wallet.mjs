@@ -1,0 +1,93 @@
+// Wallet tests against `wrangler dev` (BASE env, default http://localhost:8787). Offline claims only.
+// Covers the three things the owner asked to be proven: the one-time catalog seed, buying with coins, and a
+// re-claimed offline name never inheriting another install's wallet.
+import { createHash, randomBytes } from "node:crypto";
+const BASE = process.env.BASE ?? "http://localhost:8787";
+let fails = 0;
+const ok = (c, m, extra = "") => { console.log((c ? "PASS " : "FAIL ") + m + (extra ? "  [" + extra + "]" : "")); if (!c) fails++; };
+const post = async (p, b, h = {}) => {
+  const r = await fetch(BASE + p, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(b) });
+  let j = null; try { j = await r.json(); } catch {}
+  return { s: r.status, j };
+};
+const wallet = async (token) => {
+  const r = await fetch(BASE + "/v1/store/wallet", { headers: { authorization: "Bearer " + token } });
+  return { s: r.status, j: await r.json().catch(() => null) };
+};
+const offUuid = (n) => { const m = createHash("md5").update("OfflinePlayer:" + n).digest(); m[6] = (m[6] & 0x0f) | 0x30; m[8] = (m[8] & 0x3f) | 0x80; return m.toString("hex"); };
+const claim = async (name, secret) => {
+  const r = await post("/v1/session/offline-claim", { uuid: offUuid(name), username: name, secret, kind: "game" });
+  return { status: r.s, token: r.j?.sessionToken, body: r.j };
+};
+const name = (p) => p + Math.floor(Math.random() * 1e6).toString().slice(0, 6);
+
+// ---- the catalog: the prices the buy route uses come from here (or from COINS.prices)
+const catalog = await (await fetch(BASE + "/v1/cosmetics/catalog")).json();
+const items = (catalog.items ?? []).filter((i) => typeof i.price === "number");
+const cheapest = items.slice().sort((a, b) => a.price - b.price)[0];
+const dearest = items.slice().sort((a, b) => b.price - a.price)[0];
+ok(!!cheapest && !!dearest, "catalog has priced items", `cheapest ${cheapest?.id} @${cheapest?.price}, dearest ${dearest?.id} @${dearest?.price}`);
+
+// ---- 1. seed: the first wallet call runs the one-time grant, so accounts that already existed keep the catalog
+const aName = name("SeedA");
+const aSecret = randomBytes(24).toString("hex");
+const a = await claim(aName, aSecret);
+ok(a.status === 200 && !!a.token, "seed: account A claims a session");
+let w = await wallet(a.token);
+ok(w.s === 200 && w.j.balance === 600, "seed: A reads 600 (500 starting + 100 daily login)", `status ${w.s} balance ${w.j?.balance}`);
+const seeded = (w.j.owned ?? []).length;
+ok(seeded > 0, "seed: the one-time grant gave A the catalog items", `owned ${seeded}`);
+ok((w.j.owned ?? []).includes(cheapest.id), "seed: A owns the cheapest catalog item");
+
+// a second read must not grant anything again
+w = await wallet(a.token);
+ok((w.j.owned ?? []).length === seeded, "seed: a second read does not grant twice", `owned ${(w.j.owned ?? []).length}`);
+
+// ---- 2. a new account after the seed starts clean (no grant, buyable only)
+const bName = name("BuyB");
+const bSecret = randomBytes(24).toString("hex");
+const b = await claim(bName, bSecret);
+w = await wallet(b.token);
+ok(w.s === 200 && w.j.balance === 600, "buy: new account B reads 600", `balance ${w.j?.balance}`);
+ok((w.j.owned ?? []).length === 0, "buy: new account B owns nothing (the seed already ran)", `owned ${(w.j.owned ?? []).length}`);
+
+// too expensive: refuse, do not charge
+let r = await post("/v1/store/buy", { itemId: dearest.id }, { authorization: "Bearer " + b.token });
+ok(r.s === 402 && /Not enough coins/.test(r.j?.error ?? ""), "buy: refuses an item above the balance with a clear error", `status ${r.s} error ${r.j?.error}`);
+w = await wallet(b.token);
+ok(w.j.balance === 600 && !(w.j.owned ?? []).includes(dearest.id), "buy: the refused buy charged nothing", `balance ${w.j?.balance}`);
+
+// affordable: charge, grant, answer with the new balance
+const price = cheapest.price;
+r = await post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + b.token });
+ok(r.s === 200 && r.j?.alreadyOwned === false && r.j.balance === 600 - price, "buy: charges the price and returns the new balance", `status ${r.s} balance ${r.j?.balance} price ${price}`);
+ok((r.j.owned ?? []).includes(cheapest.id), "buy: the item is in the owned list");
+const afterBuy = r.j.balance;
+
+// double tap: same item again, no second charge
+r = await post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + b.token });
+ok(r.s === 200 && r.j?.alreadyOwned === true && r.j.balance === afterBuy, "buy: a second tap is idempotent and free", `status ${r.s} balance ${r.j?.balance}`);
+w = await wallet(b.token);
+ok(w.j.balance === afterBuy && (w.j.owned ?? []).filter((i) => i === cheapest.id).length === 1, "buy: one charge, one owned entry", `balance ${w.j?.balance}`);
+
+// unknown item
+r = await post("/v1/store/buy", { itemId: "no_such_item" }, { authorization: "Bearer " + b.token });
+ok(r.s === 404, "buy: an item the store does not carry is refused", `status ${r.s}`);
+
+// ---- 3. a re-claimed offline name does not inherit the wallet
+const cName = name("ClaimC");
+const cFirst = randomBytes(24).toString("hex");
+const c = await claim(cName, cFirst);
+w = await wallet(c.token);
+const cStart = w.j.balance;
+r = await post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + c.token });
+ok(r.s === 200 && r.j.alreadyOwned === false, "claim: C buys an item first", `status ${r.s}`);
+const cOther = randomBytes(24).toString("hex");
+const cSecond = await claim(cName, cOther);
+ok(cSecond.status === 200, "claim: another install claims the same name with a different secret");
+w = await wallet(cSecond.token);
+ok(w.j.balance === cStart, "claim: the new install starts at the starting balance, not C's balance", `balance ${w.j?.balance} vs ${cStart}`);
+ok((w.j.owned ?? []).length === 0, "claim: the new install does not inherit C's items", `owned ${(w.j.owned ?? []).length}`);
+
+console.log(fails === 0 ? "ALL WALLET TESTS PASSED" : `${fails} WALLET TEST(S) FAILED`);
+process.exit(fails === 0 ? 0 : 1);
