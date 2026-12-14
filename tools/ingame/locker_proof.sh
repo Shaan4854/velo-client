@@ -103,8 +103,10 @@ say "STAGE 0 PASS - profiles and both names claimed on staging (A=$uuidA B=$uuid
 if [ -n "$ADMIN" ]; then
   say "wallet: $(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")"
   say "plus:   $(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")"
+  curl -s "$BASE/v1/store/catalog" -o "$work/catalog.json"
   for item in wings_phoenix cape_wildfire aura_orbit emote_wave killfx_shatter wear_top_hat wear_sneakers pet_ember shield_lionheart; do
-    r=$(post /v1/store/buy "$tokenA" "{\"itemId\":\"$item\"}")
+    price=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(next((i["price"] for i in d["items"] if i["id"]==sys.argv[2]), 0))' "$work/catalog.json" "$item" 2>/dev/null || echo 0)
+    r=$(post /v1/store/buy "$tokenA" "{\"itemId\":\"$item\",\"expectedPrice\":$price}")
     say "buy $item -> $(echo "$r" | head -c 160)"
   done
 else
@@ -114,17 +116,18 @@ fi
 # ---- the tour: one line per category, `lag_step <name>` marks it in the perf log
 cat > "$work/tour.txt" <<'TOUR'
 boot | wait:190000 | 300
-wings | click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
-cloaks | click:text:CLOAKS;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
-auras | click:text:AURAS;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
-emotes | click:text:EMOTES;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
-killfx | click:text:KILL EFFECT;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
-headwear | click:text:HEADWEAR;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
-bodywear | click:text:BODYWEAR;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
-pets | click:text:PETS;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
-shield | click:text:SHIELD;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
-badges | click:text:BADGES;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
-namestyle | click:text:NAME STYLE;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
+open | nav:locker;wait:6000;shot:locker-open | 4000
+wings | nav:locker;wait:2500;click:text:WINGS;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
+cloaks | nav:locker;wait:2500;click:text:CLOAKS;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
+auras | nav:locker;wait:2500;click:text:AURAS;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
+emotes | nav:locker;wait:2500;click:text:EMOTES;wait:2500;click:text:Wave;wait:3000;shot:locker-emotes | 4000
+killfx | nav:locker;wait:2500;click:text:KILL EFFECT;wait:2500;click:text:Shatter;wait:3000;shot:locker-killfx | 4000
+headwear | nav:locker;wait:2500;click:text:HEADWEAR;wait:2500;click:text:Top Hat;wait:3000;shot:locker-headwear | 4000
+bodywear | nav:locker;wait:2500;click:text:BODYWEAR;wait:2500;click:text:High-Tops;wait:3000;shot:locker-bodywear | 4000
+pets | nav:locker;wait:2500;click:text:PETS;wait:2500;click:text:Ember Drake;wait:3000;shot:locker-pets | 4000
+shield | nav:locker;wait:2500;click:text:SHIELD;wait:2500;click:text:Lionheart;wait:3000;shot:locker-shield | 4000
+badges | nav:locker;wait:2500;click:text:BADGES;wait:2500;click:text:Velo;wait:3000;shot:locker-badges | 4000
+namestyle | nav:locker;wait:2500;click:text:NAME STYLE;wait:2500;click:text:Rainbow;wait:3000;shot:locker-namestyle | 4000
 TOUR
 
 # ---- the server
@@ -200,10 +203,18 @@ perf=$work/appA/perf.log
 for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
+  missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0)
   sleep 26
   shot "$cat-b.png" :98
   shot "$cat-a.png" :99
-  if frame_ok "$work/$cat-b.png"; then say "CAT $cat PASS - B's frame captured after the Locker equip"; else say "CAT $cat FAIL - B's frame missing or black"; fi
+  missed=$(( $(grep -c "lag_missing" "$perf" 2>/dev/null || echo 0) - missed_before ))
+  if [ "$missed" -gt 0 ]; then
+    say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"
+  elif frame_ok "$work/$cat-b.png"; then
+    say "CAT $cat PASS - clicked in the Locker, B's frame captured"
+  else
+    say "CAT $cat FAIL - B's frame missing or black"
+  fi
   stored=$(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
 try: users=json.load(sys.stdin).get("users",[])
 except Exception: users=[]
@@ -211,6 +222,12 @@ u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
 print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","online")}) if u else "A NOT IN THE ONLINE FEED")
 ' 2>/dev/null)
   say "CAT $cat server-stored: $stored"
+  if [ "$cat" = "wings" ]; then
+    say "online feed at the wings step: $(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
+try: users=json.load(sys.stdin).get("users",[])
+except Exception: users=[]
+print(", ".join(sorted(u.get("username","?") for u in users)) or "EMPTY")')"
+  fi
 done
 
 # ---- the emote needs the wheel: hold B, point at a slot, release
