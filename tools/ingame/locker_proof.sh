@@ -157,13 +157,13 @@ launch() { # name home display instance
   id=$(basename "$inst")
   HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
     VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
-    nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
   echo $!
 }
 
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
-  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
+  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
 grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
@@ -188,6 +188,11 @@ echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 4 0.5 0 0" > "$work/server/cmd"; sleep 2
 echo "tp IngameB 0.5 4 -2.5 0 0" > "$work/server/cmd"; sleep 2
+say "SERVER the clients should be on: $BASE"
+for side in a b; do
+  f=$(find "$work/app$([ $side = a ] && echo A || echo B)" -name latest.log -type f 2>/dev/null | head -1)
+  [ -n "$f" ] && say "SERVER $side: $(grep -oE 'https?://[a-z0-9.-]*workers\.dev|https://api\.velo-client\.com' "$f" 2>/dev/null | sort -u | tr '\n' ' ')"
+done
 say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
 
 # ---- TRACK 1: the same files the Locker writes, written directly, no clicks. Deterministic: it answers whether the
