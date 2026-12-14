@@ -213,6 +213,12 @@ export class RegistryDO {
 
   async fetch(request: Request): Promise<Response> {
     const seqBefore = this.social.currentSeq();
+    // A test may pin the clock for one request; the header is inert outside TEST_HOOKS, which no deploy sets.
+    this.testNow = null;
+    if (this.env.TEST_HOOKS === "1") {
+      const raw = request.headers.get("x-test-now");
+      if (raw && /^\d{1,16}$/.test(raw)) this.testNow = Number(raw);
+    }
     try {
       this.sweep();
       if (new URL(request.url).pathname === "/v1/ws") return this.openSocket(request);
@@ -690,10 +696,15 @@ export class RegistryDO {
 
   /** Dev-only clock (TEST_HOOKS): the discount suite has to sit exactly on a sale boundary without waiting for it. */
   private clockOffset = 0;
+  /** Set per request from `x-test-now` under TEST_HOOKS only; null means "use the instance clock". */
+  private testNow: number | null = null;
   private clockFrozen: number | null = null;
 
   private nowMs(): number {
     if (this.env.TEST_HOOKS !== "1") return Date.now();
+    // A request may carry its own clock (`x-test-now`), which is what makes a time-travel test survive on a deployed
+    // Worker: a Durable Object can be evicted between requests, so an offset held in memory is not dependable there.
+    if (this.testNow !== null) return this.testNow;
     return this.clockFrozen ?? Date.now() + this.clockOffset;
   }
 
@@ -1298,17 +1309,18 @@ export class RegistryDO {
    * items, so nobody loses what they could use before. Imported items are not in the server catalog, so they stay
    * buyable only. Runs once (meta flag) and is idempotent anyway (INSERT OR IGNORE).
    */
+  /**
+   * The one-time catalog seed. It used to grant every catalog item to every wallet that existed when it first ran - a
+   * migration for players who predated the wallet - which on a brand-new database meant the first account to reach the
+   * store owned all 300-odd items. It now only records that the catalog was seen: items are earned through the store,
+   * and a new environment starts every player owning nothing. The marker keeps it a single run, and production already
+   * has it, so existing data is never touched by this.
+   */
   private async seedCatalogOnce(): Promise<void> {
     if (this.sql.exec(`SELECT v FROM meta WHERE k = ?`, RegistryDO.SEED_KEY).toArray().length) return;
     const catalog = await this.catalogData();
     if (!catalog || !catalog.ids.length) return;
-    const uuids = new Set<string>();
-    for (const q of ["SELECT uuid FROM offline_claims", "SELECT uuid FROM cape_owners", "SELECT uuid FROM skins", "SELECT uuid FROM last_looks", "SELECT uuid FROM wallets"]) {
-      for (const row of this.sql.exec(q)) uuids.add(String(row.uuid));
-    }
-    const at = Date.now();
-    for (const u of uuids) for (const id of catalog.ids) this.sql.exec(`INSERT OR IGNORE INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, u, id, at);
-    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)`, RegistryDO.SEED_KEY, String(at));
+    this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)`, RegistryDO.SEED_KEY, String(Date.now()));
   }
 
   /** What this player owns. The fork has no purchase route yet, so this grows only when something grants an item. */

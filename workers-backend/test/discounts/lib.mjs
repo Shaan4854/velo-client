@@ -28,6 +28,7 @@ async function req(method, path, body, headers = {}) {
     init.headers["content-type"] = "application/json";
     init.body = typeof body === "string" ? body : JSON.stringify(body);
   }
+  init.headers = { ...init.headers, ...clockHeaders() };
   const r = await fetch(BASE + path, init);
   const text = await r.text();
   let j = null; try { j = JSON.parse(text); } catch { j = null; }
@@ -74,11 +75,20 @@ export async function hook(op, extra = {}) {
 export const seed = (uuid, fields) => hook("seed", { uuid, ...fields });
 export const ledger = async (uuid) => (await hook("ledger", { uuid })).rows;
 export const discounts = async () => (await hook("discounts")).rows;
-export const setClock = async (offsetMs) => (await hook("clock", { offsetMs })).now;
+// The clock travels with every request as `x-test-now`, not only in the hook: a deployed Durable Object can be
+// evicted between two calls, which silently dropped a frozen clock and made a time-travel test fail on staging.
+export let pinnedNow = null;
+export let pinnedOffset = null;
+const clockHeaders = () => {
+  if (pinnedNow !== null) return { "x-test-now": String(pinnedNow) };
+  if (pinnedOffset !== null) return { "x-test-now": String(Date.now() + pinnedOffset) };
+  return {};
+};
+export const setClock = async (offsetMs) => { pinnedOffset = offsetMs; pinnedNow = null; return (await hook("clock", { offsetMs })).now; };
 // Freeze the server clock exactly at an instant: the only way to sit on a millisecond boundary.
-export const freezeClock = async (atMs) => (await hook("clock", { at: atMs })).now;
+export const freezeClock = async (atMs) => { pinnedNow = atMs; pinnedOffset = null; return atMs; };
 export const clockNow = () => hook("clock", {});
-export const resetClock = () => hook("clock-reset", {});
+export const resetClock = async () => { pinnedNow = null; pinnedOffset = null; return hook("clock-reset", {}); };
 export const clearDiscounts = () => hook("clear-discounts", {});
 export const clearBundles = () => hook("clear-bundles", {});
 export const clearPrices = () => hook("clear-prices", {});
