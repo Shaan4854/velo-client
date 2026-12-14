@@ -106,5 +106,53 @@ for (let i = 0; i < 20; i++) await post("/v1/heartbeat", { sessionToken: d.token
 w = await wallet(d.token);
 ok(w.j.balance - dBefore === 1, "playtime: a burst cannot take the daily cap", `gain ${w.j.balance - dBefore}`);
 
+
+// ---- 5. the coin writes are relative and guarded: a double tap, a grant during a heartbeat, and a refusal
+const eName = name("RaceE");
+const e = await claim(eName, randomBytes(24).toString("hex"));
+w = await wallet(e.token);
+const eBefore = w.j.balance;
+// (a) two taps at the same moment: one charge, one owned entry
+const taps = await Promise.all([
+  post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + e.token }),
+  post("/v1/store/buy", { itemId: cheapest.id }, { authorization: "Bearer " + e.token }),
+]);
+w = await wallet(e.token);
+const charged = eBefore - w.j.balance;
+ok(charged === cheapest.price, "race: two simultaneous taps charge the price once", `charged ${charged} for ${cheapest.price}`);
+ok((w.j.owned ?? []).filter((i) => i === cheapest.id).length === 1, "race: two simultaneous taps leave one owned entry", `owned ${(w.j.owned ?? []).filter((i) => i === cheapest.id).length}`);
+
+// (b) a grant landing while a heartbeat is in flight is not overwritten by it
+const fName = name("RaceF");
+const f = await claim(fName, randomBytes(24).toString("hex"));
+await wallet(f.token);
+const ADMIN = process.env.ADMIN_TOKEN ?? "";
+if (ADMIN) {
+  const grantTo = 4242;
+  const [hb] = await Promise.all([
+    post("/v1/heartbeat", { sessionToken: f.token }),
+    post("/v1/admin/wallet", { username: fName, balance: grantTo }, { "x-admin-token": ADMIN }),
+  ]);
+  void hb;
+  w = await wallet(f.token);
+  // the grant is absolute and lands either just before or just after the credit; either way the balance must be the
+  // grant value plus at most the one minute the heartbeat earned - never the pre-grant number.
+  ok(w.j.balance === grantTo || w.j.balance === grantTo + 1, "race: a grant during a heartbeat is not overwritten", `balance ${w.j.balance} vs grant ${grantTo}`);
+} else {
+  console.log("SKIP race: a grant during a heartbeat (ADMIN_TOKEN not set)");
+  fails++;
+}
+
+// (c) a buy the balance cannot cover writes nothing at all
+const gName = name("RaceG");
+const g = await claim(gName, randomBytes(24).toString("hex"));
+w = await wallet(g.token);
+const gBefore = w.j.balance;
+const denied = await post("/v1/store/buy", { itemId: dearest.id }, { authorization: "Bearer " + g.token });
+w = await wallet(g.token);
+ok(denied.s === 402, "guard: an unaffordable buy is refused with 402", `status ${denied.s}`);
+ok(w.j.balance === gBefore, "guard: an unaffordable buy leaves the balance untouched", `balance ${w.j.balance} vs ${gBefore}`);
+ok(!(w.j.owned ?? []).includes(dearest.id), "guard: an unaffordable buy grants nothing");
+
 console.log(fails === 0 ? "ALL WALLET TESTS PASSED" : `${fails} WALLET TEST(S) FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -144,7 +144,6 @@ export class RegistryDO {
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
   private capeOf = new Map<string, string>(); // uuid -> hash
-  private wallets = new Map<string, Wallet>(); // uuid -> coins (write-through to the wallets table)
   private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
   private rate = new Map<string, number[]>();
   private seenToday = new Set<string>();
@@ -195,9 +194,6 @@ export class RegistryDO {
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
       for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
       for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
-      for (const row of this.sql.exec(`SELECT uuid, balance, day, play, beat FROM wallets`)) {
-        this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) });
-      }
     });
   }
 
@@ -392,14 +388,6 @@ export class RegistryDO {
     return json(200, { count: known.length, totalWallets: accounts.length, accounts: known });
   }
 
-  /** The cache is write-through, so a raw UPDATE has to be followed by a reload or connected players keep the old number. */
-  private reloadWallets(): void {
-    this.wallets.clear();
-    for (const row of this.sql.exec(`SELECT uuid, balance, day, play, beat FROM wallets`)) {
-      this.wallets.set(String(row.uuid), { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) });
-    }
-  }
-
   /**
    * One atomic pass: every wallet to `all`, then the overrides, inside a single synchronous transaction so nothing
    * else in the Durable Object can observe a half-applied state. Every override is resolved and validated before the
@@ -426,7 +414,6 @@ export class RegistryDO {
       this.sql.exec(`UPDATE wallets SET balance = ?, updated = ?`, all, now);
       for (const o of overrides) this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, o.balance, now, o.uuid);
     });
-    this.reloadWallets();
     const after = this.sql.exec(`SELECT uuid, balance FROM wallets ORDER BY balance DESC`).toArray()
       .map((r) => ({ uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance) }));
     return json(200, { rows: after.length, all, overrides, before, after });
@@ -451,7 +438,6 @@ export class RegistryDO {
         this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
         this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
       });
-      this.wallets.delete(uuid);
       return json(200, { uuid, username: this.nameOf(uuid), deleted: true, before });
     }
     if (!Number.isInteger(balance) || balance < 0) throw new HttpError(400, "balance must be a whole number >= 0");
@@ -459,8 +445,7 @@ export class RegistryDO {
     this.state.storage.transactionSync(() => {
       this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, balance, now, uuid);
     });
-    this.reloadWallets();
-    return json(200, { uuid, username: this.nameOf(uuid), before, after: balance });
+    return json(200, { uuid, username: this.nameOf(uuid), before, after: this.wallet(uuid).balance });
   }
 
   /**
@@ -496,15 +481,23 @@ export class RegistryDO {
     const catalog = await this.catalogData();
     const price = COINS.prices[itemId] ?? catalog?.prices.get(itemId);
     if (price === undefined) throw new HttpError(404, "No such item in the store");
-    // Everything below runs without an await, so two taps cannot both pass the balance check.
     if (this.ownedItems(uuid).includes(itemId)) return this.bought(uuid, itemId, price, true);
-    const w = this.wallet(uuid);
-    if (w.balance < price) {
-      throw new HttpError(402, `Not enough coins: ${itemId} costs ${price}, the wallet has ${w.balance}`);
-    }
-    w.balance -= price;
-    this.saveWallet(uuid, w);
-    this.sql.exec(`INSERT OR IGNORE INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, uuid, itemId, Date.now());
+    // One synchronous transaction: the debit is relative and guarded in SQL (`balance >= price`), and the item row goes
+    // in beside it, so a double tap, a grant or a heartbeat cannot interleave with it. rowsWritten !== 1 means the
+    // guard refused - the throw rolls the transaction back, so nothing is written.
+    this.wallet(uuid); // the row must exist for the UPDATE to have something to hit
+    const now = Date.now();
+    this.state.storage.transactionSync(() => {
+      const res = this.sql.exec(
+        `UPDATE wallets SET balance = balance - ?, updated = ? WHERE uuid = ? AND balance >= ?`,
+        price, now, uuid, price,
+      ) as { rowsWritten?: number };
+      if (Number(res?.rowsWritten ?? 0) !== 1) {
+        const have = this.wallet(uuid).balance;
+        throw new HttpError(402, `Not enough coins: ${itemId} costs ${price}, the wallet has ${have}`);
+      }
+      this.sql.exec(`INSERT OR IGNORE INTO wallet_items (uuid, item, at) VALUES (?, ?, ?)`, uuid, itemId, now);
+    });
     return this.bought(uuid, itemId, price, false);
   }
 
@@ -590,15 +583,15 @@ export class RegistryDO {
    * the one-time migration for players who existed before the wallet, so nobody drops to 0 and thinks it broke.
    */
   private wallet(uuid: string): Wallet {
-    const cached = this.wallets.get(uuid);
-    if (cached) return cached;
+    // Straight from SQLite, never a cache: a grant, a purchase and a heartbeat all have to see the same row.
     const row = this.sql.exec(`SELECT balance, day, play, beat FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
-    const w: Wallet = row
-      ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) }
-      : { balance: COINS.startingBalance, day: "", play: 0, beat: 0 };
-    this.wallets.set(uuid, w);
-    if (!row) this.saveWallet(uuid, w);
-    return w;
+    if (row) return { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat) };
+    const fresh: Wallet = { balance: COINS.startingBalance, day: "", play: 0, beat: 0 };
+    this.sql.exec(
+      `INSERT OR IGNORE INTO wallets (uuid, balance, day, play, beat, updated) VALUES (?, ?, ?, ?, ?, ?)`,
+      uuid, fresh.balance, fresh.day, fresh.play, fresh.beat, Date.now(),
+    );
+    return fresh;
   }
 
   private saveWallet(uuid: string, w: Wallet): void {
@@ -611,30 +604,34 @@ export class RegistryDO {
 
   /** The daily login bonus: once per UTC day, on the player's first request of that day. Returns the balance. */
   private creditLogin(uuid: string): number {
-    const w = this.wallet(uuid);
     const today = utcDay();
-    if (w.day !== today) {
-      w.day = today;
-      w.play = 0;
-      w.beat = 0;
-      w.balance += COINS.dailyLoginBonus;
-      this.saveWallet(uuid, w);
-    }
-    return w.balance;
+    const w = this.wallet(uuid);
+    if (w.day === today) return w.balance;
+    // Relative, and the day guard lives in the WHERE clause: a second request for the same day updates nothing.
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(
+        `UPDATE wallets SET balance = balance + ?, day = ?, play = 0, beat = 0, updated = ? WHERE uuid = ? AND day != ?`,
+        COINS.dailyLoginBonus, today, Date.now(), uuid, today,
+      );
+    });
+    return this.wallet(uuid).balance;
   }
 
-  /** One heartbeat is one minute of play: credit it, up to COINS.playtimeDailyCap a day. */
   private creditPlaytime(uuid: string, now = Date.now()): void {
+    if (COINS.playtimePerHeartbeat <= 0) return;
     const w = this.wallet(uuid);
-    if (COINS.playtimePerHeartbeat <= 0 || w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;
-    // A real minute of play, measured on the JS clock (a bound value, never SQLite's own clock): a burst of heartbeats
-    // inside the gap earns nothing, so nobody can take the whole daily cap in a second.
+    if (w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;
+    // A real minute of play, measured on the JS clock: a burst inside the gap earns nothing. Both guards are in the
+    // WHERE clause as well, so a heartbeat that raced another one still credits once.
     if (w.beat > 0 && now - w.beat < COINS.playtimeMinGapMs) return;
-    w.beat = now;
-    w.play += 1;
-    w.balance += COINS.playtimePerHeartbeat;
-    this.saveWallet(uuid, w);
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(
+        `UPDATE wallets SET balance = balance + ?, play = play + 1, beat = ?, updated = ? WHERE uuid = ? AND beat < ?`,
+        COINS.playtimePerHeartbeat, now, Date.now(), uuid, now - COINS.playtimeMinGapMs,
+      );
+    });
   }
+
 
   // ---------------------------------------------------------------- social
 
