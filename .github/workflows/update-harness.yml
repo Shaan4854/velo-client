@@ -1,0 +1,91 @@
+name: Update harness (throwaway)
+
+# Throwaway: does a stock 1.6.7.3 install actually update itself to 1.6.7-4 and open?
+# No deploy, no release change: it downloads the published app zips, runs the launcher as an installed app
+# (-Djpackage.app-path, which is what packaged() checks), lets its background update stage the new version,
+# restarts it, and screenshots the window.
+on:
+  push:
+    branches:
+      - ci/release-jar
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: "25"
+
+      - name: Xvfb and tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb imagemagick xdotool unzip
+
+      - name: Download the 1.6.7.3 app zip and unpack it as an install
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p "$HOME/app"
+          gh release download v1.6.7-3 --repo Shaan4854/velo-client \
+            -p "velo-client-launcher-1.6.7.3-app-linux-x64.zip" -D /tmp/dl
+          unzip -q /tmp/dl/velo-client-launcher-1.6.7.3-app-linux-x64.zip -d "$HOME/app"
+          ls -la "$HOME/app"
+          cat "$HOME/app/velo-launcher-app.json" | head -c 300; echo
+
+      - name: Run it once so the background update stages 1.6.7-4
+        run: |
+          set +e
+          export DISPLAY=:99
+          Xvfb :99 -screen 0 1280x800x24 >/tmp/xvfb.log 2>&1 &
+          sleep 3
+          APP="$HOME/app"
+          java --module-path "$APP" --add-modules javafx.controls,javafx.graphics,javafx.swing \
+            -Djpackage.app-path="$APP/velo-launcher" \
+            -cp "$APP/launcher.jar" net.veloclient.launcher.LauncherApp >/tmp/run1.log 2>&1 &
+          echo "pid $!"
+          for i in $(seq 1 30); do
+            sleep 5
+            if [ -f "$HOME/.velo-client/launcher-app/current.txt" ]; then break; fi
+          done
+          echo "== current.txt: $(cat "$HOME/.velo-client/launcher-app/current.txt" 2>/dev/null)"
+          echo "== launcher-app dir:"; ls -la "$HOME/.velo-client/launcher-app" 2>/dev/null | head -10
+          echo "== update log lines:"; find "$HOME/.velo-client" -name '*.log' -maxdepth 3 2>/dev/null | while read f; do echo "-- $f"; grep -aE 'background launcher update|prepare|current.txt|check passed|needs the installer|failed' "$f" | tail -20; done
+          echo "== run1 log tail:"; tail -20 /tmp/run1.log
+          import -window root /tmp/shot-before.png 2>/dev/null || true
+          pkill -f net.veloclient.launcher.LauncherApp || true
+          sleep 2
+
+      - name: Start again - it should hop into 1.6.7-4
+        run: |
+          set +e
+          export DISPLAY=:99
+          APP="$HOME/app"
+          STAGED="$HOME/.velo-client/launcher-app/$(cat "$HOME/.velo-client/launcher-app/current.txt" 2>/dev/null)"
+          echo "staged dir: $STAGED"
+          ls -la "$STAGED" 2>/dev/null | head
+          RUN="$APP"; [ -d "$STAGED" ] && RUN="$STAGED"
+          echo "running from: $RUN"
+          java --module-path "$RUN" --add-modules javafx.controls,javafx.graphics,javafx.swing \
+            -Djpackage.app-path="$APP/velo-launcher" \
+            -cp "$RUN/launcher.jar" net.veloclient.launcher.LauncherApp >/tmp/run2.log 2>&1 &
+          sleep 45
+          echo "== window list:"; xdotool search --name "." getwindowname %@ 2>/dev/null | head -20
+          import -window root /tmp/shot-after.png 2>/dev/null || true
+          echo "== run2 log tail:"; tail -30 /tmp/run2.log
+          echo "== which version ran:"; grep -aE 'Velo|version|1\.6\.7' /tmp/run2.log | head -10
+          pkill -f net.veloclient.launcher.LauncherApp || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-harness
+          path: |
+            /tmp/shot-before.png
+            /tmp/shot-after.png
+            /tmp/run1.log
+            /tmp/run2.log
+          if-no-files-found: warn
