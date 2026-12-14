@@ -253,30 +253,58 @@ else
 fi
 
 shot() { # name display
-  # The launcher window sits fullscreen on top of the game, so a root capture is the LAUNCHER (runs 49403158516,
-  # 49406270060 and 49410760949 were all the launcher with its "Welcome to Velo" dialog, even after raising the game
-  # and even after unmapping every window titled "Velo"). So each shot now ALSO captures the game window by its own id,
-  # which is immune to whatever is stacked above it, and every shot logs the window ids it saw so a failure here is
-  # readable from proof.txt instead of guessed.
-  local w wl gw
-  wl=$(DISPLAY=$2 xdotool search --name "Velo" 2>/dev/null | tr '\n' ' ')
-  for w in $wl; do DISPLAY=$2 xdotool windowunmap "$w" 2>/dev/null || true; done
-  gw=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
-  [ -n "$gw" ] && DISPLAY=$2 xdotool windowactivate --sync "$gw" 2>/dev/null || true
+  # Three rounds of X capture (runs 49403158516, 49406270060, 49410760949) returned the LAUNCHER, and the two
+  # attempts after that were black: `import -window <game window>` reads nothing out of a GL window drawn by
+  # llvmpipe. So the frame now comes from the game itself - F2 makes Minecraft write its own framebuffer to
+  # <instance>/screenshots/. The root capture stays beside it for reference, and every shot logs what it saw.
+  local disp=$2 w wl lpid
+  lpid=$(case "$disp" in :99) echo "$pidA";; :98) echo "$pidB";; *) echo "";; esac)
+  wl=""
+  [ -n "$lpid" ] && wl=$(DISPLAY=$disp xdotool search --pid "$lpid" 2>/dev/null | tr '\n' ' ')
+  [ -z "$wl" ] && wl=$(DISPLAY=$disp xdotool search --name "Velo" 2>/dev/null | tr '\n' ' ')
+  for w in $wl; do DISPLAY=$disp xdotool windowunmap "$w" 2>/dev/null || true; done
   sleep 1
-  DISPLAY=$2 import -window root "$work/$1" 2>/dev/null || true
-  if [ -n "$gw" ]; then
-    DISPLAY=$2 import -window "$gw" "$work/${1%.png}.game.png" 2>/dev/null || true
-  fi
-  for w in $wl; do DISPLAY=$2 xdotool windowmap "$w" 2>/dev/null || true; done
-  printf 'SHOT %s disp=%s launcher_windows=[%s] game_window=%s tree_lines=%s\n' \
-    "$1" "$2" "$wl" "${gw:-none}" "$(DISPLAY=$2 xwininfo -root -tree 2>/dev/null | wc -l)" >> "$proof"
+  DISPLAY=$disp import -window root "$work/${1%.png}.root.png" 2>/dev/null || true
+  for w in $wl; do DISPLAY=$disp xdotool windowmap "$w" 2>/dev/null || true; done
+  printf 'SHOT %s disp=%s launcher_pid=%s launcher_windows=[%s] visible_after_unmap=%s\n' \
+    "$1" "$disp" "${lpid:-none}" "$wl" "$(DISPLAY=$disp xdotool search --onlyvisible --name "Velo" 2>/dev/null | wc -l)" >> "$proof"
+  gshot "$1" "$disp"
 }
-# the frame to judge: the game window's own capture when it has pixels, else the root capture
+
+inst_for() { case "$1" in :99) echo "$instA";; :98) echo "$instB";; *) echo "";; esac; }
+
+gshot() { # name display  -> the game's own screenshot, copied to $work/<name>
+  local gw inst dir f before now
+  inst=$(inst_for "$2"); [ -z "$inst" ] && return 1
+  dir="$inst/screenshots"
+  gw=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
+  if [ -z "$gw" ]; then printf 'GSHOT %s disp=%s NO GAME WINDOW\n' "$1" "$2" >> "$proof"; return 1; fi
+  mkdir -p "$dir"
+  before=$(ls -1 "$dir"/*.png 2>/dev/null | wc -l)
+  DISPLAY=$2 xdotool windowactivate --sync "$gw" 2>/dev/null || true
+  sleep 1
+  DISPLAY=$2 xdotool key F2 2>/dev/null || true
+  for i in $(seq 1 10); do
+    now=$(ls -1 "$dir"/*.png 2>/dev/null | wc -l)
+    if [ "$now" -gt "$before" ]; then
+      f=$(ls -1t "$dir"/*.png 2>/dev/null | head -1)
+      if cp "$f" "$work/$1" 2>/dev/null; then
+        printf 'GSHOT %s disp=%s OK %s bytes=%s\n' "$1" "$2" "$(basename "$f")" "$(stat -c%s "$f" 2>/dev/null)" >> "$proof"
+        return 0
+      fi
+    fi
+    sleep 1
+  done
+  printf 'GSHOT %s disp=%s NO SCREENSHOT dir=%s count=%s\n' "$1" "$2" "$dir" "$now" >> "$proof"
+  return 1
+}
+
+# the frame to judge: the game's own screenshot when it has pixels, else the root capture
 best_frame() { # png name (relative to $work)
-  local g="$work/${1%.png}.game.png"
-  if [ -f "$g" ] && frame_ok "$g" 2>/dev/null; then echo "$g"; else echo "$work/$1"; fi
+  local g="$work/$1" r="$work/${1%.png}.root.png"
+  if [ -f "$g" ] && frame_ok "$g" 2>/dev/null; then echo "$g"; else echo "$r"; fi
 }
+
 frame_ok() { # png
   python3 -c 'import sys;from PIL import Image;im=Image.open(sys.argv[1]).convert("RGB");px=list(im.getdata());m=sum(sum(p) for p in px)/(3*len(px));print("mean=%.1f"%m);sys.exit(0 if m>=8 else 1)' "$1" 2>/dev/null
 }
