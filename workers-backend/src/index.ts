@@ -8,11 +8,13 @@ export interface Env {
   UPSTREAM_BASE?: string;
   /** Worker secret: owner key for reading bug reports (GET/DELETE /v1/reports). Unset = reports are write-only. */
   REPORTS_KEY?: string;
+  /** "0"/"false" opens whiteboards, live drawing and note pictures to everyone. Unset (or anything else) = Velo+ only. */
+  NOTES_PLUS_ONLY?: string;
 }
 
 // Routes the Durable Object handles. Everything else is not ours: public GETs are proxied (cached),
 // anything else answers 404 so the client treats the feature as unavailable.
-const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|reports$|store\/wallet$|store\/catalog$|store\/buy$|store\/refund$|admin\/wallets?$|admin\/grant$|admin\/discount$|admin\/price$|admin\/pricing-batch$|admin\/bundle$|admin\/item$|__test\/hook$)/;
+const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|notes\/|reports$|store\/wallet$|store\/catalog$|store\/buy$|store\/refund$|admin\/wallets?$|admin\/grant$|admin\/plus$|admin\/discount$|admin\/price$|admin\/pricing-batch$|admin\/bundle$|admin\/item$|__test\/hook$)/;
 
 const CORS = {
   "access-control-allow-origin": "*",

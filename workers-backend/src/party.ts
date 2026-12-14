@@ -107,6 +107,12 @@ export class Parties {
     return this.partyOf.has(uuid);
   }
 
+  /** The other players in this player's party (empty when they are not in one). Notes share with party mates. */
+  matesOf(uuid: string): string[] {
+    const p = this.party(uuid);
+    return p ? p.members.filter((m) => m !== uuid) : [];
+  }
+
   // ---------------------------------------------------------------- state
 
   state(me: string) {

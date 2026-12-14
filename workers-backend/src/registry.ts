@@ -6,6 +6,7 @@
 import { Parties, STORAGE_MAX_CHARS } from "./party";
 import { Social, SocialError, POLL_AFTER_MS } from "./social";
 import { Reports, ReportError, keyMatches } from "./reports";
+import { Notes, NoteInput, Stroke } from "./notes";
 
 const PARTY_POLL_AFTER_MS = 8_000; // inside a party chat/pings need to feel live
 const SESSION_TTL_MS = 150_000;
@@ -140,6 +141,7 @@ export class RegistryDO {
   private social: Social;
   private parties: Parties;
   private reports: Reports;
+  private notes: Notes;
   private sessions = new Map<string, Session>();
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null }>();
@@ -157,10 +159,11 @@ export class RegistryDO {
   private changedAt = new Map<string, number>();
   private removedAt = new Map<string, { v: number; t: number }>();
 
-  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string; TEST_HOOKS?: string }) {
+  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string; TEST_HOOKS?: string; NOTES_PLUS_ONLY?: string }) {
     this.sql = state.storage.sql;
     this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
     this.parties = new Parties(this.social);
+    this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
     this.reports = new Reports(this.sql);
     state.blockConcurrencyWhile(async () => {
       this.reports.init();
@@ -183,6 +186,11 @@ export class RegistryDO {
       // beat: Date.now() of the last heartbeat that earned coins (the 55 s gap between credited heartbeats).
       const walletCols = this.sql.exec(`PRAGMA table_info(wallets)`).toArray().map((r) => String(r.name));
       if (!walletCols.includes("beat")) this.sql.exec(`ALTER TABLE wallets ADD COLUMN beat INTEGER NOT NULL DEFAULT 0`);
+      // plusUntil: when this player's Velo+ ends (epoch ms, 0 = never had it). Set only by the admin page; the
+      // wallet's balance, day, play and beat are never touched by it.
+      if (!walletCols.includes("plusUntil")) this.sql.exec(`ALTER TABLE wallets ADD COLUMN plusUntil INTEGER NOT NULL DEFAULT 0`);
+      // plus_audit: one row per admin change to a player's Velo+, with the reason and before -> after.
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS plus_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, action TEXT NOT NULL, uuid TEXT NOT NULL, before INTEGER NOT NULL, after INTEGER NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallet_items (uuid TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uuid, item))`);
       // meta: one-off flags, so a migration runs exactly once.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
@@ -377,12 +385,15 @@ export class RegistryDO {
       case "/v1/admin/grant":
         need("POST");
         return this.adminGrant(request);
+      case "/v1/admin/plus":
+        return this.adminPlus(request, url);
       case "/v1/__test/hook":
         need("POST");
         return this.testHook(request);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
+    if (path.startsWith("/v1/notes/")) return this.notesRoute(request, url, path);
     if (path.startsWith("/v1/social/")) return this.socialRoute(request, url, path);
     if (path.startsWith("/v1/party/")) return this.partyRoute(request, url, path);
     if (path.startsWith("/v1/cape/") && method === "GET") return this.capeDownload(path.slice("/v1/cape/".length));
@@ -412,8 +423,12 @@ export class RegistryDO {
   private adminWallets(request: Request, url: URL): Response {
     this.adminGuard(request);
     const match = (url.searchParams.get("match") ?? "").split(",").map((m) => m.trim().toLowerCase()).filter(Boolean);
-    const rows = this.sql.exec(`SELECT uuid, balance, updated FROM wallets ORDER BY balance DESC`).toArray();
-    const accounts = rows.map((r) => ({ uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance), updated: Number(r.updated) }));
+    const rows = this.sql.exec(`SELECT uuid, balance, updated, plusUntil FROM wallets ORDER BY balance DESC`).toArray();
+    const accounts = rows.map((r) => ({
+      uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance), updated: Number(r.updated),
+      plusUntil: Number(r.plusUntil) || 0, plus: this.isPlus(String(r.uuid)),
+      plusDaysLeft: Math.max(0, Math.ceil(((Number(r.plusUntil) || 0) - this.nowMs()) / 86_400_000)),
+    }));
     const filtered = match.length ? accounts.filter((a) => a.username && match.some((m) => a.username!.toLowerCase() === m || a.username!.toLowerCase().includes(m))) : accounts;
     // names that exist but have no wallet row yet (a player who never opened the store): report them as balance null
     // rather than as "does not exist", which is a different answer.
@@ -519,9 +534,9 @@ export class RegistryDO {
     switch (op) {
       case "row": {
         const u = need();
-        const row = this.sql.exec(`SELECT balance, day, play, beat, updated FROM wallets WHERE uuid = ?`, u).toArray()[0];
+        const row = this.sql.exec(`SELECT balance, day, play, beat, updated, plusUntil FROM wallets WHERE uuid = ?`, u).toArray()[0];
         return json(200, {
-          row: row ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat), updated: Number(row.updated) } : null,
+          row: row ? { balance: Number(row.balance), day: String(row.day), play: Number(row.play), beat: Number(row.beat), updated: Number(row.updated), plusUntil: Number(row.plusUntil) || 0 } : null,
           items: this.ownedItems(u),
         });
       }
@@ -672,8 +687,8 @@ export class RegistryDO {
     return json(200, {
       balance,
       owner: false,
-      plus: false,
-      plusUntil: 0,
+      plus: this.isPlus(uuid),
+      plusUntil: this.plusUntilOf(uuid),
       welcomeGift: false,
       welcomeGiftUntil: 0,
       catalogVersion: this.catalogVersion(),
@@ -1391,6 +1406,175 @@ export class RegistryDO {
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
     this.touch(token as string, s);
     return s.uuid;
+  }
+
+  // ---------------------------------------------------------------- notes (port of NotesService.java)
+
+  /** NOTES_PLUS_ONLY: board, live drawing, pictures and picture reads need Velo+. Default ON; "0" opens them to all. */
+  private notesPlusOnly(): boolean {
+    const v = this.env.NOTES_PLUS_ONLY;
+    if (v === undefined || v === null || v === "") return true;
+    return !(v === "0" || v === "false" || v === "off");
+  }
+
+  /** When this player's Velo+ ends, in epoch ms (0 = never had it). */
+  private plusUntilOf(uuid: string): number {
+    const row = this.sql.exec(`SELECT plusUntil FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
+    return row ? Number(row.plusUntil) || 0 : 0;
+  }
+
+  private isPlus(uuid: string): boolean {
+    return this.plusUntilOf(uuid) > this.nowMs();
+  }
+
+  private async notesRoute(request: Request, url: URL, path: string): Promise<Response> {
+    const me = this.authed(request);
+    const ok = json(200, { ok: true });
+    const known = [
+      "/v1/notes/list", "/v1/notes/all", "/v1/notes/save", "/v1/notes/check", "/v1/notes/board", "/v1/notes/live",
+      "/v1/notes/image", "/v1/notes/image-data", "/v1/notes/seen", "/v1/notes/delete", "/v1/notes/leave", "/v1/notes/report",
+    ];
+    if (!known.includes(path)) throw new HttpError(404, "Not found");
+    const get = path === "/v1/notes/list" || path === "/v1/notes/all" || path === "/v1/notes/image-data";
+    if (request.method !== (get ? "GET" : "POST")) throw new HttpError(405, "Method not allowed");
+    const noStore = { "cache-control": "no-store" };
+    if (get) {
+      if (path === "/v1/notes/list") {
+        // Upstream answers {notes, inbox, blocked}; the fork has no staff block list, so blocked is always false.
+        return json(200, { notes: this.notes.list(me, url.searchParams.get("server")), inbox: this.notes.inbox(me), blocked: false }, noStore);
+      }
+      if (path === "/v1/notes/all") return json(200, { notes: this.notes.list(me, null), inbox: this.notes.inbox(me) }, noStore);
+      return json(200, { png: this.notes.imageData(me, url.searchParams.get("id")) }, noStore);
+    }
+    const b = await this.body(request);
+    switch (path) {
+      case "/v1/notes/save":
+        return json(200, this.notes.save(me, (b.note ?? null) as NoteInput | null));
+      case "/v1/notes/check":
+        return json(200, this.notes.check(me, b.id, b.check, b.done === true));
+      case "/v1/notes/board":
+        return json(200, this.notes.board(me, b.id, b.strokes, b.clear === true, b.sids));
+      case "/v1/notes/live":
+        this.notes.live(me, b.id, b.sid, (b.stroke ?? null) as Stroke | null);
+        return ok;
+      case "/v1/notes/image":
+        return json(200, this.notes.image(me, b.id, b.png === undefined ? null : b.png));
+      case "/v1/notes/seen":
+        this.notes.seen(me, b.id);
+        return ok;
+      case "/v1/notes/delete":
+        this.notes.delete(me, b.id);
+        return ok;
+      case "/v1/notes/leave":
+        this.notes.leave(me, b.id);
+        return ok;
+      case "/v1/notes/report":
+        this.notes.report(me, b.id, b.category, b.reason);
+        return ok;
+    }
+    throw new HttpError(404, "Not found");
+  }
+
+  // ---------------------------------------------------------------- admin: Velo+ (plusUntil)
+
+  /**
+   * GET  /v1/admin/plus?uuid=&limit=   one player's state plus the newest audit rows
+   * POST /v1/admin/plus                { uuid | uuids, mode: set|extend|revoke, until?|days?, reason }
+   *
+   * Rules, all deliberate:
+   *  - set takes an exact end date and writes it as given, so a retried call cannot extend anything twice;
+   *  - extend adds whole days to whichever is later, now or the current end (so extending an expired player starts
+   *    from today, not from the stale date). It is the one mode a retry does twice; the audit rows show it;
+   *  - a `set` date in the past is refused (400) instead of being treated as a revoke, so a wrong date never silently
+   *    takes Velo+ away: revoke is its own mode;
+   *  - the end date is capped at ten years from now, so a typo like 2202 is not accepted;
+   *  - plusUntil is the only column written: balance, day, play and beat stay exactly as they were;
+   *  - every target must already have a wallet row (404 otherwise), so a mistyped uuid cannot create a phantom row;
+   *  - a bulk call validates every uuid and date first and then writes in one transaction, so it is all-or-nothing.
+   */
+  private async adminPlus(request: Request, url: URL): Promise<Response> {
+    this.adminGuard(request);
+    if (request.method === "GET") {
+      const uuid = normalizeUuid(url.searchParams.get("uuid"));
+      const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? "50") || 50));
+      const audit = this.sql.exec(
+        `SELECT id, ts, action, uuid, before, after, reason, by FROM plus_audit ${uuid ? "WHERE uuid = ?" : ""} ORDER BY id DESC LIMIT ?`,
+        ...(uuid ? [uuid, limit] : [limit]),
+      ).toArray();
+      const out: Record<string, unknown> = { audit };
+      if (uuid) out.player = { uuid, username: this.nameOf(uuid), plusUntil: this.plusUntilOf(uuid), plus: this.isPlus(uuid) };
+      return json(200, out, { "cache-control": "no-store" });
+    }
+    if (request.method !== "POST") throw new HttpError(405, "Method not allowed");
+    return this.adminPlusWrite(request);
+  }
+
+  private async adminPlusWrite(request: Request): Promise<Response> {
+    const now = this.nowMs();
+    const cap = now + 3650 * 86_400_000;
+    const b = await this.body(request);
+    const mode = String(b.mode ?? "");
+    if (!["set", "extend", "revoke"].includes(mode)) throw new HttpError(400, "mode must be set, extend or revoke");
+    const reason = typeof b.reason === "string" ? b.reason.trim().slice(0, 200) : "";
+    if (!reason) throw new HttpError(400, "A reason is required");
+    const raw = Array.isArray(b.uuids) ? b.uuids : b.uuid !== undefined ? [b.uuid] : [];
+    const targets: string[] = [];
+    for (const value of raw) {
+      const uuid = normalizeUuid(value);
+      if (!uuid) throw new HttpError(400, "a valid player uuid is required");
+      if (!targets.includes(uuid)) targets.push(uuid);
+    }
+    if (!targets.length) throw new HttpError(400, "a valid player uuid is required");
+    if (targets.length > 500) throw new HttpError(400, "at most 500 players per call");
+
+    // Work out every new end date first: nothing is written unless every target is valid.
+    let until = 0;
+    let days = 0;
+    if (mode === "set") {
+      const rawUntil = b.until;
+      const parsed = typeof rawUntil === "number" ? rawUntil : typeof rawUntil === "string" ? Date.parse(rawUntil) : NaN;
+      if (!Number.isFinite(parsed)) throw new HttpError(400, "until must be a date (yyyy-mm-dd) or epoch milliseconds");
+      if (parsed <= now) throw new HttpError(400, "that date is in the past - use mode revoke to take Velo+ away");
+      if (parsed > cap) throw new HttpError(400, "that date is more than ten years away");
+      until = Math.round(parsed);
+    } else if (mode === "extend") {
+      days = Number(b.days);
+      if (!Number.isSafeInteger(days) || days < 1 || days > 3650) throw new HttpError(400, "days must be a whole number from 1 to 3650");
+    }
+    const rows: Array<{ uuid: string; before: number; after: number; fresh: boolean }> = [];
+    for (const uuid of targets) {
+      const row = this.sql.exec(`SELECT plusUntil FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
+      let before = row ? Number(row.plusUntil) || 0 : 0;
+      let fresh = false;
+      if (!row) {
+        // A player we know (a Minecraft name, or an offline claim) but who has never opened the store has no wallet
+        // row yet. Give them the row their own first store request would create, inside the same transaction, so the
+        // admin page can hand Velo+ to a new player. An unknown uuid is still a 404 and still writes nothing.
+        const known = this.sql.exec(
+          `SELECT 1 AS x FROM mc_names WHERE uuid = ? UNION SELECT 1 AS x FROM offline_claims WHERE uuid = ? LIMIT 1`, uuid, uuid,
+        ).toArray().length > 0;
+        if (!known) throw new HttpError(404, `no wallet row for ${uuid}`);
+        fresh = true;
+        before = 0;
+      }
+      let after = 0;
+      if (mode === "set") after = until;
+      else if (mode === "extend") after = Math.max(now, before) + days * 86_400_000;
+      if (after > cap) throw new HttpError(400, "that would end more than ten years away");
+      rows.push({ uuid, before, after, fresh });
+    }
+    const action = mode === "revoke" ? "PLUS_REVOKE" : "PLUS_SET";
+    this.state.storage.transactionSync(() => {
+      for (const row of rows) {
+        if (row.fresh) this.wallet(row.uuid);
+        this.sql.exec(`UPDATE wallets SET plusUntil = ? WHERE uuid = ?`, row.after, row.uuid);
+        this.sql.exec(
+          `INSERT INTO plus_audit (ts, action, uuid, before, after, reason, by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          now, action, row.uuid, row.before, row.after, reason, "admin-token",
+        );
+      }
+    });
+    return json(200, { ok: true, mode, action, reason, rows: rows.map(({ uuid, before, after }) => ({ uuid, before, after })) });
   }
 
   private async socialRoute(request: Request, url: URL, path: string): Promise<Response> {
