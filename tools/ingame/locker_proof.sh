@@ -115,7 +115,7 @@ fi
 
 # ---- the tour: one line per category, `lag_step <name>` marks it in the perf log
 cat > "$work/tour.txt" <<'TOUR'
-boot | wait:190000 | 300
+boot | wait:190000;click:text:Skip setup;wait:2000 | 300
 dismiss | nav:locker;wait:8000;click:text:Maybe later;wait:2500;nodes;shot:locker-open | 4000
 open | nav:locker;wait:6000;shot:locker-after-dismiss | 4000
 wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix Wings;wait:3000;wait:2500;nodes;shot:locker-wings-after | 4000
@@ -235,7 +235,8 @@ else
     sleep 18
     shot "t1-$1-b-late.png" :98
     shot "t1-$1-b.png" :98
-    if frame_ok "$work/t1-$1-b.png" 2>/dev/null; then say "TRACK1 $1 B frame is not black"; else say "TRACK1 $1 B frame is BLACK - no render"; fi
+    tf=$(best_frame "t1-$1-b.png")
+    if frame_ok "$tf" 2>/dev/null; then say "TRACK1 $1 B frame is not black ($(basename "$tf") $(frame_ok "$tf"))"; else say "TRACK1 $1 B frame is BLACK - no render ($(basename "$tf"))"; fi
   }
   probe wings cosmetics-wings.json '{"wingsId":"wings_phoenix"}'
   probe aura cosmetics-aura.json '{"auraId":"aura_orbit"}'
@@ -252,17 +253,29 @@ else
 fi
 
 shot() { # name display
-  # The launcher window sits fullscreen on top of the game, so a root capture is the LAUNCHER (runs 49403158516 and
-  # 49406270060 were both the launcher with its "Welcome to Velo" dialog, even after raising the game). Hide the
-  # launcher for the capture, then map it back so the tour can keep clicking the Locker.
-  local w wl
+  # The launcher window sits fullscreen on top of the game, so a root capture is the LAUNCHER (runs 49403158516,
+  # 49406270060 and 49410760949 were all the launcher with its "Welcome to Velo" dialog, even after raising the game
+  # and even after unmapping every window titled "Velo"). So each shot now ALSO captures the game window by its own id,
+  # which is immune to whatever is stacked above it, and every shot logs the window ids it saw so a failure here is
+  # readable from proof.txt instead of guessed.
+  local w wl gw
   wl=$(DISPLAY=$2 xdotool search --name "Velo" 2>/dev/null | tr '\n' ' ')
   for w in $wl; do DISPLAY=$2 xdotool windowunmap "$w" 2>/dev/null || true; done
-  w=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
-  [ -n "$w" ] && DISPLAY=$2 xdotool windowactivate --sync "$w" 2>/dev/null || true
+  gw=$(DISPLAY=$2 xdotool search --name "Minecraft" 2>/dev/null | head -1)
+  [ -n "$gw" ] && DISPLAY=$2 xdotool windowactivate --sync "$gw" 2>/dev/null || true
   sleep 1
   DISPLAY=$2 import -window root "$work/$1" 2>/dev/null || true
+  if [ -n "$gw" ]; then
+    DISPLAY=$2 import -window "$gw" "$work/${1%.png}.game.png" 2>/dev/null || true
+  fi
   for w in $wl; do DISPLAY=$2 xdotool windowmap "$w" 2>/dev/null || true; done
+  printf 'SHOT %s disp=%s launcher_windows=[%s] game_window=%s tree_lines=%s\n' \
+    "$1" "$2" "$wl" "${gw:-none}" "$(DISPLAY=$2 xwininfo -root -tree 2>/dev/null | wc -l)" >> "$proof"
+}
+# the frame to judge: the game window's own capture when it has pixels, else the root capture
+best_frame() { # png name (relative to $work)
+  local g="$work/${1%.png}.game.png"
+  if [ -f "$g" ] && frame_ok "$g" 2>/dev/null; then echo "$g"; else echo "$work/$1"; fi
 }
 frame_ok() { # png
   python3 -c 'import sys;from PIL import Image;im=Image.open(sys.argv[1]).convert("RGB");px=list(im.getdata());m=sum(sum(p) for p in px)/(3*len(px));print("mean=%.1f"%m);sys.exit(0 if m>=8 else 1)' "$1" 2>/dev/null
@@ -293,14 +306,32 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   if [ -n "$cfile" ] && [ -n "${cdir:-}" ]; then
     say "FILE $cat ($cfile): $(head -c 200 "$cdir/$cfile" 2>/dev/null || echo 'not written')"
   fi
-  missed_now=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_now=${missed_now:-0}
-  missed=$(( missed_now - missed_before ))
-  if [ "$missed" -gt 0 ]; then
-    say "CAT $cat FAIL - the Locker click missed ($missed lag_missing for this step): $(grep "lag_missing" "$perf" | tail -1)"
-  elif frame_ok "$work/$cat-b.png"; then
-    say "CAT $cat PASS - clicked in the Locker, B's frame captured"
+  # A miss is attributed by the label it was looking for, not by a count between two polls: the tour runs ahead of
+  # this loop, so a counter window blamed the emotes step for bodywear's miss in run 49410760949.
+  case "$cat" in
+    wings) ilabel="Phoenix Wings"; ifield=wingsId;;
+    cloaks) ilabel="Wildfire"; ifield=capeId;;
+    auras) ilabel="Celestial Orbit"; ifield=auraId;;
+    emotes) ilabel="Wave"; ifield="";;
+    killfx) ilabel="Shatter"; ifield="";;
+    headwear) ilabel="Top Hat"; ifield=wear;;
+    bodywear) ilabel="High-Tops"; ifield=wear;;
+    pets) ilabel="Ember Drake"; ifield=pet;;
+    shield) ilabel="Lionheart"; ifield=shield;;
+    badges) ilabel="Velo"; ifield="";;
+    namestyle) ilabel="Rainbow"; ifield=nameStyle;;
+    *) ilabel=""; ifield="";;
+  esac
+  if [ -n "$ilabel" ]; then
+    missline=$(grep "lag_missing click:text:$ilabel" "$perf" 2>/dev/null | head -1)
+    [ -n "$missline" ] && say "CAT $cat CLICK MISSED - $missline"
+  fi
+  bframe=$(best_frame "$cat-b.png")
+  frmean=$(frame_ok "$bframe" 2>/dev/null || true)
+  if [ -n "$frmean" ]; then
+    say "CAT $cat FRAME ok - $(basename "$bframe") $frmean"
   else
-    say "CAT $cat FAIL - B's frame missing or black"
+    say "CAT $cat FRAME black or missing - $(basename "$bframe")"
   fi
   stored=$(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
 try: users=json.load(sys.stdin).get("users",[])
@@ -309,6 +340,18 @@ u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
 print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","online")}) if u else "A NOT IN THE ONLINE FEED")
 ' 2>/dev/null)
   say "CAT $cat server-stored: $stored"
+  if [ "$cat" = "emotes" ] && grep -q '"wave"' "$cdir/cosmetics-emotes.json" 2>/dev/null; then
+    say "CAT emotes VERDICT: published (the file's slots contain wave)"
+  elif [ "$cat" = "badges" ]; then
+    say "CAT badges VERDICT: not an equipable look (the feed only carries the plus/og flags)"
+  elif [ -n "$ifield" ]; then
+    val=$(echo "$stored" | jq -r --arg f "$ifield" 'if type=="object" then (.[$f] // "null") else "no-entry" end' 2>/dev/null)
+    if [ "$val" = "null" ] || [ -z "$val" ] || [ "$val" = "no-entry" ]; then
+      say "CAT $cat VERDICT: NOT in the online feed ($ifield is $val) - the equip did not publish"
+    else
+      say "CAT $cat VERDICT: published ($ifield=$val)"
+    fi
+  fi
   if [ "$cat" = "wings" ]; then
     say "online feed at the wings step: $(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
 try: users=json.load(sys.stdin).get("users",[])
@@ -327,7 +370,8 @@ if [ -n "$win" ]; then
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
   DISPLAY=:99 xdotool keyup b; sleep 3
   shot "emotes-playing-b.png" :98
-  if frame_ok "$work/emotes-playing-b.png"; then say "CAT emotes-animation PASS - B's frame during the emote"; else say "CAT emotes-animation FAIL - no B frame"; fi
+  ef=$(best_frame "emotes-playing-b.png")
+  if frame_ok "$ef" 2>/dev/null; then say "CAT emotes-animation FRAME ok - $(basename "$ef") $(frame_ok "$ef")"; else say "CAT emotes-animation FRAME black or missing - $(basename "$ef")"; fi
 else
   say "CAT emotes-animation SKIP - A's game window not found for the wheel"
 fi
@@ -346,6 +390,8 @@ if [ -n "$win" ]; then
   done
   sleep 3
   shot "killfx-kill-b.png" :98
+  kf=$(best_frame "killfx-kill-b.png")
+  frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"
   if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
     say "CAT killfx PASS - A killed B ($(grep -m1 'was slain by IngameA' "$work/server/server.log")) and B's frame was taken"
   else
