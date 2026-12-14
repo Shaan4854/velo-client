@@ -57,6 +57,9 @@ public final class NoteStore {
 	private static final List<Mention> INBOX = new ArrayList<>();
 	private static String sharedFor;
 	private static long lastFetch;
+	/** After a failed list call: no new attempt before this time, so a route the server lacks is asked about rarely, not every tick. */
+	private static long retryAt;
+	private static int failures;
 	private static boolean fetching;
 	private static boolean refreshWanted;
 	private static boolean blocked;
@@ -695,7 +698,7 @@ public final class NoteStore {
 		}
 		long now = System.currentTimeMillis();
 		boolean due = !server.equals(sharedFor) || refreshWanted && now - lastFetch > 700 || now - lastFetch > 90_000;
-		if (!due || fetching) {
+		if (!due || fetching || now < retryAt) {
 			return;
 		}
 		fetching = true;
@@ -704,7 +707,15 @@ public final class NoteStore {
 		SocialClient.apiGet("/v1/notes/list?server=" + java.net.URLEncoder.encode(server, StandardCharsets.UTF_8)).whenComplete((json, error) ->
 				MinecraftClient.getInstance().execute(() -> {
 					fetching = false;
-					if (json == null || !server.equals(serverKey())) {
+					if (json == null) {
+						// 5 s, 10 s, 20 s ... up to 5 min: the next try is spaced out however many ticks pass
+						failures = Math.min(failures + 1, 7);
+						retryAt = System.currentTimeMillis() + Math.min(300_000L, 2_500L << failures);
+						return;
+					}
+					failures = 0;
+					retryAt = 0;
+					if (!server.equals(serverKey())) {
 						return;
 					}
 					SHARED.clear();
