@@ -14,7 +14,7 @@ export interface Env {
 
 // Routes the Durable Object handles. Everything else is not ours: public GETs are proxied (cached),
 // anything else answers 404 so the client treats the feature as unavailable.
-const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|notes\/|reports$|store\/wallet$|store\/catalog$|store\/buy$|store\/refund$|admin\/wallets?$|admin\/grant$|admin\/plus$|admin\/discount$|admin\/price$|admin\/pricing-batch$|admin\/bundle$|admin\/item$|__test\/hook$)/;
+const OWN = /^\/v1\/(health|ws$|session\/|heartbeat$|online$|stats\/live$|cosmetics\/of$|cape\/|skin\/|social\/|party\/|notes\/|reports$|store\/wallet$|store\/catalog$|store\/buy$|store\/refund$|admin\/wallets?$|admin\/wallets\/|admin\/grant$|admin\/purchases$|admin\/audit$|admin\/discounts$|admin\/bundles$|admin\/reset-claim$|admin\/plus$|admin\/discount$|admin\/price$|admin\/pricing-batch$|admin\/bundle$|admin\/item$|__test\/hook$)/;
 
 const CORS = {
   "access-control-allow-origin": "*",

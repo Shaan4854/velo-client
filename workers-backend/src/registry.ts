@@ -114,6 +114,10 @@ class HttpError extends Error {
 const json = (status: number, body: unknown, extra: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...extra } });
 
+/** The admin's own words for a write, when the page sends one. Optional so older callers keep working. */
+const adminReason = (body: Record<string, unknown>): string | null =>
+  typeof body.reason === "string" && body.reason.trim() ? body.reason.trim().slice(0, 200) : null;
+
 const normalizeUuid = (u: unknown): string | null => {
   if (typeof u !== "string") return null;
   const n = u.replace(/-/g, "").toLowerCase();
@@ -195,6 +199,9 @@ export class RegistryDO {
       if (!walletCols.includes("plusUntil")) this.sql.exec(`ALTER TABLE wallets ADD COLUMN plusUntil INTEGER NOT NULL DEFAULT 0`);
       // plus_audit: one row per admin change to a player's Velo+, with the reason and before -> after.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS plus_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, action TEXT NOT NULL, uuid TEXT NOT NULL, before INTEGER NOT NULL, after INTEGER NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL)`);
+      // admin_audit: one row per admin write of any kind (balance, price, discount, bundle, item, plus, claim), with
+      // the target, before -> after as JSON and the admin's reason. The plus_audit table above stays the Velo+ history.
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS admin_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, action TEXT NOT NULL, target TEXT, uuid TEXT, before TEXT, after TEXT, reason TEXT, by TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS wallet_items (uuid TEXT NOT NULL, item TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uuid, item))`);
       // meta: one-off flags, so a migration runs exactly once.
       this.sql.exec(`CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
@@ -212,6 +219,12 @@ export class RegistryDO {
       if (!itemCols.includes("discount_id")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN discount_id TEXT`);
       if (!itemCols.includes("bundle_id")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN bundle_id TEXT`);
       if (!itemCols.includes("purchased_at")) this.sql.exec(`ALTER TABLE wallet_items ADD COLUMN purchased_at INTEGER NOT NULL DEFAULT 0`);
+      // One-off: a purchase written before purchased_at existed carries 0, which the ledger would show as 1970.
+      // `at` (the insert time) is the best truth there is, so the backfill copies it once and records that it ran.
+      if (!this.sql.exec(`SELECT 1 AS x FROM meta WHERE k = 'wallet_items_purchased_at_backfill'`).toArray().length) {
+        this.sql.exec(`UPDATE wallet_items SET purchased_at = at WHERE purchased_at = 0`);
+        this.sql.exec(`INSERT OR REPLACE INTO meta (k, v) VALUES ('wallet_items_purchased_at_backfill', ?)`, String(Date.now()));
+      }
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const s = JSON.parse(row.data as string) as Session;
@@ -391,12 +404,28 @@ export class RegistryDO {
         return this.adminGrant(request);
       case "/v1/admin/plus":
         return this.adminPlus(request, url);
+      case "/v1/admin/purchases":
+        need("GET");
+        return this.adminPurchases(request, url);
+      case "/v1/admin/audit":
+        need("GET");
+        return this.adminAudit(request, url);
+      case "/v1/admin/discounts":
+        need("GET");
+        return this.adminDiscountList(request, url);
+      case "/v1/admin/bundles":
+        need("GET");
+        return this.adminBundleList(request, url);
+      case "/v1/admin/reset-claim":
+        need("POST");
+        return this.adminResetClaim(request);
       case "/v1/__test/hook":
         need("POST");
         return this.testHook(request);
     }
     if (path.startsWith("/v1/skin/of/") && method === "GET") return this.skinOfUser(path.slice("/v1/skin/of/".length));
     if (path.startsWith("/v1/skin/img/") && method === "GET") return this.skinDownload(path.slice("/v1/skin/img/".length));
+    if (path.startsWith("/v1/admin/wallets/") && method === "GET") return this.adminWalletDetail(request, path.slice("/v1/admin/wallets/".length));
     if (path.startsWith("/v1/notes/")) return this.notesRoute(request, url, path);
     if (path.startsWith("/v1/social/")) return this.socialRoute(request, url, path);
     if (path.startsWith("/v1/party/")) return this.partyRoute(request, url, path);
@@ -407,6 +436,17 @@ export class RegistryDO {
   // ---------------------------------------------------------------- admin (owner grants)
   // Guarded by the ADMIN_TOKEN worker secret. Nothing here is reachable without it, and with the secret unset every
   // admin call answers 503 rather than falling open.
+
+  /** One audit row per admin write: what, on whom, before -> after, why, when. Never throws on its own. */
+  private audit(action: string, target: string | null, uuid: string | null, before: unknown, after: unknown, reason: string | null): void {
+    this.sql.exec(
+      `INSERT INTO admin_audit (ts, action, target, uuid, before, after, reason, by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      this.nowMs(), action, target, uuid,
+      before === undefined || before === null ? null : JSON.stringify(before),
+      after === undefined || after === null ? null : JSON.stringify(after),
+      reason, "admin-token",
+    );
+  }
 
   private adminGuard(request: Request): void {
     const want = this.env.ADMIN_TOKEN;
@@ -480,6 +520,7 @@ export class RegistryDO {
     });
     const after = this.sql.exec(`SELECT uuid, balance FROM wallets ORDER BY balance DESC`).toArray()
       .map((r) => ({ uuid: String(r.uuid), username: this.nameOf(String(r.uuid)), balance: Number(r.balance) }));
+    this.audit("WALLET_GRANT_ALL", "wallet", null, { wallets: before }, { all, overrides, wallets: after }, adminReason(body));
     return json(200, { rows: after.length, all, overrides, before, after });
   }
 
@@ -510,6 +551,7 @@ export class RegistryDO {
         this.sql.exec(`DELETE FROM wallets WHERE uuid = ?`, uuid);
         this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ?`, uuid);
       });
+      this.audit("WALLET_DELETE", "wallet", uuid, { balance: before }, null, adminReason(body));
       return json(200, { uuid, username: this.nameOf(uuid), deleted: true, before });
     }
     if (!Number.isSafeInteger(balance) || balance < 0) throw new HttpError(400, "balance must be a whole number >= 0");
@@ -517,7 +559,9 @@ export class RegistryDO {
     this.state.storage.transactionSync(() => {
       this.sql.exec(`UPDATE wallets SET balance = ?, updated = ? WHERE uuid = ?`, balance, now, uuid);
     });
-    return json(200, { uuid, username: this.nameOf(uuid), before, after: this.wallet(uuid).balance });
+    const settled = this.wallet(uuid).balance;
+    this.audit("WALLET_SET", "wallet", uuid, { balance: before }, { balance: settled }, adminReason(body));
+    return json(200, { uuid, username: this.nameOf(uuid), before, after: settled });
   }
 
   /**
@@ -1149,7 +1193,17 @@ export class RegistryDO {
     if (body.delete === true || url.searchParams.get("delete") === "1") {
       const res = this.sql.exec(`UPDATE discounts SET active = 0 WHERE id = ?`, id) as { rowsWritten?: number };
       if (Number(res?.rowsWritten ?? 0) === 0) throw new HttpError(404, "No such discount");
+      this.audit("DISCOUNT_DELETE", id, null, { active: true }, { active: false }, adminReason(body));
       return json(200, { ok: true, deleted: id, catalogVersion: this.bumpCatalogVersion() });
+    }
+    if (body.end === true) {
+      // Ends the sale now instead of deleting it: the row stays, so the page can still show what ran and when it stopped.
+      const row = this.sql.exec(`SELECT ends, active FROM discounts WHERE id = ?`, id).toArray()[0];
+      if (!row) throw new HttpError(404, "No such discount");
+      const at = this.nowMs();
+      this.sql.exec(`UPDATE discounts SET ends = ? WHERE id = ?`, at, id);
+      this.audit("DISCOUNT_END", id, null, { ends: Number(row.ends) }, { ends: at }, adminReason(body));
+      return json(200, { ok: true, id, ended: at, catalogVersion: this.bumpCatalogVersion() });
     }
     const item = typeof body.item === "string" && body.item.trim() ? body.item.trim() : null;
     const category = typeof body.category === "string" && body.category.trim() ? body.category.trim() : null;
@@ -1167,6 +1221,7 @@ export class RegistryDO {
       `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
       id, typeof body.kind === "string" ? body.kind : "sale", item, category, percent, flat, starts, ends, typeof body.label === "string" ? body.label : "Sale",
     );
+    this.audit("DISCOUNT_SAVE", id, null, null, { item, category, percent, flat, starts, ends }, adminReason(body));
     return json(200, { ok: true, id, percent, flat, starts, ends, item, category, catalogVersion: this.bumpCatalogVersion() });
   }
 
@@ -1177,7 +1232,9 @@ export class RegistryDO {
     const price = Number(body.price);
     if (!item) throw new HttpError(400, "item is required");
     if (!Number.isSafeInteger(price) || price < 0) throw new HttpError(400, "price must be a whole number of coins >= 0");
+    const had = this.sql.exec(`SELECT price FROM store_prices WHERE item = ?`, item).toArray()[0];
     this.sql.exec(`INSERT OR REPLACE INTO store_prices (item, price, updated) VALUES (?, ?, ?)`, item, price, Date.now());
+    this.audit("PRICE_SET", item, null, { price: had ? Number(had.price) : null }, { price }, adminReason(body));
     return json(200, { ok: true, item, price, catalogVersion: this.bumpCatalogVersion() });
   }
 
@@ -1227,6 +1284,7 @@ export class RegistryDO {
     if (body.delete === true || url.searchParams.get("delete") === "1") {
       const res = this.sql.exec(`UPDATE bundles SET active = 0 WHERE id = ?`, id) as { rowsWritten?: number };
       if (Number(res?.rowsWritten ?? 0) === 0) throw new HttpError(404, "No such bundle");
+      this.audit("BUNDLE_DELETE", id, null, { active: true }, { active: false }, adminReason(body));
       return json(200, { ok: true, deleted: id, catalogVersion: this.bumpCatalogVersion() });
     }
     const items = Array.isArray(body.items) ? (body.items as unknown[]).filter((i): i is string => typeof i === "string" && i.length > 0) : [];
@@ -1238,6 +1296,7 @@ export class RegistryDO {
     for (const item of unique) if (this.basePriceOf(item) === null) throw new HttpError(404, `no such item to bundle: ${item}`);
     this.sql.exec(`INSERT OR REPLACE INTO bundles (id, name, items, price, active) VALUES (?, ?, ?, ?, 1)`,
       id, typeof body.name === "string" ? body.name : id, JSON.stringify(unique), price);
+    this.audit("BUNDLE_SAVE", id, null, null, { items: unique, price }, adminReason(body));
     return json(200, { ok: true, id, items: unique, price, catalogVersion: this.bumpCatalogVersion() });
   }
 
@@ -1252,6 +1311,7 @@ export class RegistryDO {
     if (holder) throw new HttpError(409, `Item in active bundle ${holder.id}`);
     this.sql.exec(`DELETE FROM store_prices WHERE item = ?`, item);
     this.sql.exec(`UPDATE discounts SET active = 0 WHERE item = ?`, item);
+    this.audit("ITEM_REMOVE", item, null, null, { removed: true }, adminReason(body));
     return json(200, { ok: true, item, catalogVersion: this.bumpCatalogVersion() });
   }
 
@@ -1576,9 +1636,192 @@ export class RegistryDO {
           `INSERT INTO plus_audit (ts, action, uuid, before, after, reason, by) VALUES (?, ?, ?, ?, ?, ?, ?)`,
           now, action, row.uuid, row.before, row.after, reason, "admin-token",
         );
+        this.audit(action, "wallet", row.uuid, { plusUntil: row.before }, { plusUntil: row.after }, reason);
       }
     });
     return json(200, { ok: true, mode, action, reason, rows: rows.map(({ uuid, before, after }) => ({ uuid, before, after })) });
+  }
+
+
+  // ---------------------------------------------------------------- admin: the reads the admin page needs
+
+  /** One player's wallet row and everything they own, with what they actually paid for it. */
+  private adminWalletDetail(request: Request, raw: string): Response {
+    this.adminGuard(request);
+    const uuid = normalizeUuid(decodeURIComponent(raw));
+    if (!uuid) throw new HttpError(400, "a valid player uuid is required");
+    const row = this.sql.exec(`SELECT balance, day, play, beat, updated, plusUntil FROM wallets WHERE uuid = ?`, uuid).toArray()[0];
+    if (!row) throw new HttpError(404, `no wallet row for ${uuid}`);
+    const owned = this.sql.exec(
+      `SELECT item, at, paid_price, discount_id, bundle_id, purchased_at FROM wallet_items WHERE uuid = ? ORDER BY purchased_at DESC, item`,
+      uuid,
+    ).toArray().map((r) => ({
+      item: String(r.item), at: Number(r.at), paid_price: Number(r.paid_price) || 0,
+      discount_id: r.discount_id === null ? null : String(r.discount_id),
+      bundle_id: r.bundle_id === null ? null : String(r.bundle_id),
+      purchased_at: Number(r.purchased_at) || 0,
+    }));
+    const plusUntil = Number(row.plusUntil) || 0;
+    return json(200, {
+      uuid, username: this.nameOf(uuid), balance: Number(row.balance), day: String(row.day), play: Number(row.play),
+      beat: Number(row.beat), updated: Number(row.updated), plusUntil, plus: plusUntil > this.nowMs(), owned,
+    }, { "cache-control": "no-store" });
+  }
+
+  /**
+   * The purchase ledger, newest first. Filters: uuid, item, from/to (epoch ms on purchased_at). Paging is by
+   * purchased_at: pass the previous answer's nextCursor as `before`. Nothing here can change a row.
+   */
+  private adminPurchases(request: Request, url: URL): Response {
+    this.adminGuard(request);
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? "100") || 100));
+    const args: unknown[] = [];
+    let where = "WHERE 1=1";
+    const uuid = url.searchParams.get("uuid");
+    if (uuid) {
+      const clean = normalizeUuid(uuid);
+      if (!clean) throw new HttpError(400, "uuid must be a player uuid");
+      where += " AND uuid = ?";
+      args.push(clean);
+    }
+    const item = url.searchParams.get("item");
+    if (item) {
+      where += " AND item = ?";
+      args.push(item);
+    }
+    const from = Number(url.searchParams.get("from") ?? "");
+    if (Number.isFinite(from) && from > 0) {
+      where += " AND purchased_at >= ?";
+      args.push(from);
+    }
+    const to = Number(url.searchParams.get("to") ?? "");
+    if (Number.isFinite(to) && to > 0) {
+      where += " AND purchased_at < ?";
+      args.push(to);
+    }
+    const before = Number(url.searchParams.get("before") ?? "");
+    if (Number.isFinite(before) && before > 0) {
+      where += " AND purchased_at < ?";
+      args.push(before);
+    }
+    const rows = this.sql.exec(
+      `SELECT uuid, item, at, paid_price, discount_id, bundle_id, purchased_at FROM wallet_items ${where} ORDER BY purchased_at DESC, uuid, item LIMIT ?`,
+      ...args, limit,
+    ).toArray().map((r) => ({
+      uuid: String(r.uuid), item: String(r.item), at: Number(r.at), paid_price: Number(r.paid_price) || 0,
+      discount_id: r.discount_id === null ? null : String(r.discount_id),
+      bundle_id: r.bundle_id === null ? null : String(r.bundle_id),
+      purchased_at: Number(r.purchased_at) || 0,
+    }));
+    const nextCursor = rows.length === limit ? rows[rows.length - 1].purchased_at : null;
+    return json(200, { rows, nextCursor, limit }, { "cache-control": "no-store" });
+  }
+
+  /** The admin audit log, newest first. Filters: action, uuid, target; page with `before=<id>`. */
+  private adminAudit(request: Request, url: URL): Response {
+    this.adminGuard(request);
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? "100") || 100));
+    const args: unknown[] = [];
+    let where = "WHERE 1=1";
+    for (const [key, column] of [["action", "action"], ["uuid", "uuid"], ["target", "target"]] as const) {
+      const value = url.searchParams.get(key);
+      if (value) {
+        where += ` AND ${column} = ?`;
+        args.push(key === "uuid" ? normalizeUuid(value) ?? "" : value);
+      }
+    }
+    const before = Number(url.searchParams.get("before") ?? "");
+    if (Number.isFinite(before) && before > 0) {
+      where += " AND id < ?";
+      args.push(before);
+    }
+    const parse = (v: unknown): unknown => {
+      if (v === null || v === undefined) return null;
+      try {
+        return JSON.parse(String(v));
+      } catch {
+        return String(v);
+      }
+    };
+    const rows = this.sql.exec(
+      `SELECT id, ts, action, target, uuid, before, after, reason, by FROM admin_audit ${where} ORDER BY id DESC LIMIT ?`,
+      ...args, limit,
+    ).toArray().map((r) => ({
+      id: Number(r.id), ts: Number(r.ts), action: String(r.action),
+      target: r.target === null ? null : String(r.target), uuid: r.uuid === null ? null : String(r.uuid),
+      before: parse(r.before), after: parse(r.after), reason: r.reason === null ? null : String(r.reason), by: String(r.by),
+    }));
+    const nextCursor = rows.length === limit ? rows[rows.length - 1].id : null;
+    return json(200, { rows, nextCursor, limit }, { "cache-control": "no-store" });
+  }
+
+  /** Every discount, newest end first. `active=1` / `active=0` narrows it; without it both come back. */
+  private adminDiscountList(request: Request, url: URL): Response {
+    this.adminGuard(request);
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? "100") || 100));
+    const active = url.searchParams.get("active");
+    const args: unknown[] = [];
+    let where = "WHERE 1=1";
+    if (active === "1" || active === "0") {
+      where += " AND active = ?";
+      args.push(active === "1" ? 1 : 0);
+    }
+    const rows = this.sql.exec(
+      `SELECT id, kind, item, category, percent, flat, starts, ends, label, active FROM discounts ${where} ORDER BY ends DESC, id LIMIT ?`,
+      ...args, limit,
+    ).toArray().map((r) => ({
+      id: String(r.id), kind: String(r.kind), item: r.item === null ? null : String(r.item),
+      category: r.category === null ? null : String(r.category),
+      percent: r.percent === null ? null : Number(r.percent), flat: r.flat === null ? null : Number(r.flat),
+      starts: Number(r.starts), ends: Number(r.ends), label: String(r.label), active: Number(r.active) === 1,
+      running: Number(r.active) === 1 && Number(r.starts) <= this.nowMs() && Number(r.ends) > this.nowMs(),
+    }));
+    return json(200, { rows, limit }, { "cache-control": "no-store" });
+  }
+
+  /** Every bundle, with its items. `active=1` / `active=0` narrows it. */
+  private adminBundleList(request: Request, url: URL): Response {
+    this.adminGuard(request);
+    const limit = Math.max(1, Math.min(500, Number(url.searchParams.get("limit") ?? "100") || 100));
+    const active = url.searchParams.get("active");
+    const args: unknown[] = [];
+    let where = "WHERE 1=1";
+    if (active === "1" || active === "0") {
+      where += " AND active = ?";
+      args.push(active === "1" ? 1 : 0);
+    }
+    const rows = this.sql.exec(`SELECT id, name, items, price, active FROM bundles ${where} ORDER BY id LIMIT ?`, ...args, limit).toArray()
+      .map((r) => {
+        let items: string[] = [];
+        try {
+          const parsed = JSON.parse(String(r.items));
+          if (Array.isArray(parsed)) items = parsed.map(String);
+        } catch {
+          // a row we cannot read is shown with no items rather than breaking the list
+        }
+        return { id: String(r.id), name: String(r.name), items, price: Number(r.price), active: Number(r.active) === 1 };
+      });
+    return json(200, { rows, limit }, { "cache-control": "no-store" });
+  }
+
+  /**
+   * Clears an offline account's name claim, so the owner can claim that name again with a new secret (a lost
+   * offline-identity.key otherwise locks them out of their own name for good). Admin-token only, audited, and it
+   * names the account: whoever claims that name next gets it, so it is for a verified owner request, not for tidying.
+   */
+  private async adminResetClaim(request: Request): Promise<Response> {
+    this.adminGuard(request);
+    const body = await this.body(request);
+    const uuid = normalizeUuid(body.uuid);
+    if (!uuid) throw new HttpError(400, "a valid player uuid is required");
+    const row = this.sql.exec(`SELECT lname FROM offline_claims WHERE uuid = ?`, uuid).toArray()[0];
+    if (!row) throw new HttpError(404, `no offline claim for ${uuid}`);
+    const reason = adminReason(body);
+    this.state.storage.transactionSync(() => {
+      this.sql.exec(`DELETE FROM offline_claims WHERE uuid = ?`, uuid);
+      this.audit("RESET_CLAIM", String(row.lname), uuid, { claimed: true }, { claimed: false }, reason);
+    });
+    return json(200, { ok: true, uuid, name: String(row.lname), reset: true });
   }
 
   private async socialRoute(request: Request, url: URL, path: string): Promise<Response> {
