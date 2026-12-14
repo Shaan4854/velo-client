@@ -63,12 +63,28 @@ jobs:
           sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl1-mesa0 imagemagick x11-apps xdotool python3-pil \
             || sudo apt-get install -y -qq xvfb imagemagick x11-apps xdotool python3-pil
 
+      - name: Local backend (keeps the live Worker out of it)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd workers-backend
+          npm ci --no-audit --no-fund >/dev/null 2>&1 || npm install --no-audit --no-fund
+          mkdir -p public
+          nohup npx wrangler dev --port 8787 --ip 127.0.0.1 > "$GITHUB_WORKSPACE/wrangler.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf --max-time 2 http://127.0.0.1:8787/v1/health >/dev/null; then echo "local backend up on 127.0.0.1:8787"; exit 0; fi
+            sleep 2
+          done
+          tail -40 "$GITHUB_WORKSPACE/wrangler.log" || true
+          echo "local backend did not start"; exit 1
+
       - name: Final set
         shell: bash
         run: |
           set -uo pipefail
           set +e
-          base="https://velo-fork.shaaanansari786.workers.dev"
+          # local wrangler dev (see the step above): the live Worker is not called at all
+          base="http://127.0.0.1:8787"
           echo "WORKER VERSION UNDER TEST: $WORKER_VERSION"
           exe=$(find "$PWD/launcher-rs/target/native-dist" -type f -name velo-launcher | head -1)
           [ -n "$exe" ] || { echo "STAGE 0 FAIL - no launcher"; exit 1; }
@@ -147,7 +163,7 @@ jobs:
           launch() {
             local id; id=$(basename "$4")
             HOME="$2" DISPLAY="$3" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$1" \
-              JAVA_TOOL_OPTIONS="-Dvelo.sweep=1 -Dvelo.sweep.cape=1 -Dvelo.sweep.emote=air_guitar" \
+              JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=http://127.0.0.1:8787 -Dvelo.sweep=1 -Dvelo.sweep.cape=1 -Dvelo.sweep.emote=air_guitar" \
               VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
               setsid nohup "$exe" >"$work/$1.launcher.out" 2>&1 &
             echo $!
