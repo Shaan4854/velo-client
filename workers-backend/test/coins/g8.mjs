@@ -20,10 +20,10 @@ test(96, G, "the buy answer is not cacheable", "FM48", async () => {
 });
 
 moved(97, G, "the client store updates from the buy response", "FM49",
-  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_97_buy_answer_updates_the_screen (CI: Store UI state machine)");
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::extra_buy_answer_updates_the_screen (CI: Store UI state machine)");
 moved(98, G, "the client refreshes on store open after a background grant", "FM48 FM49",
-  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_98_store_open_picks_up_a_background_grant (CI: Store UI state machine)");
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::extra_store_open_picks_up_a_background_grant (CI: Store UI state machine)");
 moved(99, G, "the client ignores a double click while a buy is in flight", "FM50",
-  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_99_double_click_sends_one_purchase (CI: Store UI state machine)");
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_95_sale_buy_ignores_extra_clicks (discount suite test 95) (CI: Store UI state machine)");
 moved(100, G, "the client reconciles a refused purchase without going negative", "FM17 FM50",
-  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::test_100_refused_purchase_reconciles_without_going_negative (CI: Store UI state machine)");
+  "launcher-rs/velo-net/src/social/store.rs :: store_ui_tests::extra_refused_purchase_reconciles_without_going_negative (CI: Store UI state machine)");
