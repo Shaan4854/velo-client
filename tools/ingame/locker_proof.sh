@@ -116,7 +116,8 @@ fi
 # ---- the tour: one line per category, `lag_step <name>` marks it in the perf log
 cat > "$work/tour.txt" <<'TOUR'
 boot | wait:190000 | 300
-open | nav:locker;wait:8000;nodes;shot:locker-open | 4000
+dismiss | nav:locker;wait:8000;click:text:Maybe later;wait:2500;nodes;shot:locker-open | 4000
+open | nav:locker;wait:6000;shot:locker-after-dismiss | 4000
 wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix Wings;wait:3000;shot:locker-wings | 4000
 cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;shot:locker-cloaks | 4000
 auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;shot:locker-auras | 4000
