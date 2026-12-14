@@ -48,12 +48,9 @@ jobs:
         run: |
           jar=$(ls -t versions/${{ matrix.mc }}/build/libs/velo-client-*.jar | grep -v -- '-sources' | grep -v -- '-dev+' | head -1)
           echo "jar: $jar"
-          set +e
-          V=$(grep -E '^mod\.version' gradle.properties | head -1 | cut -d= -f2 | tr -d ' \r')
-          set -e
-          [ -n "$V" ] || { echo "no mod.version in gradle.properties"; exit 1; }
-          echo "release version: $V"
-          mkdir -p out && cp "$jar" "out/velo-client-${V}+${{ matrix.mc }}.jar"
+          ver=${jar##*velo-client-}; ver=${ver%%+*}
+          echo "jar version $ver for ${{ matrix.mc }}"
+          mkdir -p out && cp "$jar" "out/velo-client-${ver}+${{ matrix.mc }}.jar"
           ls -l out
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
@@ -89,11 +86,9 @@ jobs:
         run: |
           jar=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar | grep -v -- '-sources' | head -1)
           echo "legacy jar: $jar"
-          set +e
-          V=$(grep -E '^mod\.version' gradle.properties | head -1 | cut -d= -f2 | tr -d ' \r')
-          set -e
-          [ -n "$V" ] || { echo "no mod.version in gradle.properties"; exit 1; }
-          mkdir -p out && cp "$jar" "out/velo-client-${V}+mc1.8.9.jar"
+          ver=${jar##*velo-client-}; ver=${ver%%+*}
+          echo "legacy jar version $ver"
+          mkdir -p out && cp "$jar" "out/velo-client-${ver}+mc1.8.9.jar"
           ls -l out
       - uses: actions/upload-artifact@v4
         if: always() && steps.build.outcome == 'success'
