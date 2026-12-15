@@ -114,7 +114,8 @@ if [ -n "$ADMIN" ]; then
   say "wallet: $(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")"
   say "plus:   $(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")"
   curl -s "$BASE/v1/store/catalog" -o "$work/catalog.json"
-  for item in wings_phoenix cape_wildfire aura_orbit emote_wave killfx_shatter wear_top_hat wear_sneakers pet_ember shield_lionheart; do
+  # wear_court_sneakers is the pair the tour clicks for bodywear (Court Sneakers); wear_sneakers is High-Tops
+  for item in wings_phoenix cape_wildfire aura_orbit emote_wave killfx_shatter wear_top_hat wear_court_sneakers wear_sneakers pet_ember shield_lionheart; do
     price=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(next((i["price"] for i in d["items"] if i["id"]==sys.argv[2]), 0))' "$work/catalog.json" "$item" 2>/dev/null || echo 0)
     r=$(post /v1/store/buy "$tokenA" "{\"itemId\":\"$item\",\"expectedPrice\":$price}")
     say "buy $item -> $(echo "$r" | head -c 160)"

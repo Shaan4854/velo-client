@@ -82,7 +82,17 @@ jobs:
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
         run: |
-          cd workers-backend
+          # The Worker to run locally is origin/main's: this branch's workers-backend is an older, thin fork (no
+          # /v1/store, no /v1/admin), so the harness could not grant coins or buy the items and every category was
+          # gated on an empty wallet ("wallet: {"error":"Not available on this server"}"). main carries the store, the
+          # admin routes and the offline-claim session the proof needs.
+          git fetch --depth=1 origin main
+          rm -rf /tmp/worker && mkdir -p /tmp/worker
+          # server/cosmetics-seed too: build-assets.mjs reads it from the archive root
+          git archive origin/main workers-backend server/cosmetics-seed | tar -x -C /tmp/worker
+          cd /tmp/worker/workers-backend
+          echo "worker source: $(git -C "$GITHUB_WORKSPACE" rev-parse --short origin/main) workers-backend"
+          grep -c "v1/admin/wallet" src/registry.ts || true
           npm ci --no-audit --no-fund
           echo "wrangler: $(npx wrangler --version 2>&1 | tail -1)"
           # wrangler.toml serves the art from ./public, which is gitignored (Cloudflare uploads that tree as static
