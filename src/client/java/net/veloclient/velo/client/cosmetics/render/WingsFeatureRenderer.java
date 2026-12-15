@@ -36,6 +36,8 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	private final java.util.Map<Integer, Posed> posedCache = new java.util.HashMap<>();
 	/** Glow colours per posed geometry (same lifetime as {@link #posed}). Render thread. */
 	private static final java.util.Map<float[][], int[][]> GLOW_COLORS = new java.util.WeakHashMap<>();
+	/** TEMPORARY INSTRUMENT (locker proof run 21): last debug line per player, so the log is not flooded. Remove. */
+	private static final java.util.Map<String, String> WINGS_DEBUG_SEEN = new java.util.concurrent.ConcurrentHashMap<>();
 	private float[][] scratch;
 
 	private float[][] posed(int key, WingModel model, WingAnimator.Pose pose, WingsManager.Worn worn, float offsetY) {
@@ -92,6 +94,31 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		WingsManager.Worn worn = tag != null ? tag.worn() : self ? WingsManager.wornByLocalPlayer()
 				: WingsManager.parseNetworkValue(net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(player.getUuid(), player.getGameProfile().name()));
 		String id = worn == null ? null : worn.id();
+		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
+		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
+		if (Boolean.getBoolean("velo.debugWings")) {
+			try {
+				String who = player != null ? player.getGameProfile().name() : "menu";
+				boolean showsNow = tag != null || menu || net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self);
+				String meshPath = id == null ? null : "cosmetics/wings/" + id + ".vmesh";
+				String mesh = meshPath == null ? "-"
+						: net.veloclient.velo.client.cosmetics.RemoteAssets.remote(meshPath) ? "remote" : "bundled";
+				String have = meshPath == null ? "-"
+						: net.veloclient.velo.client.cosmetics.RemoteAssets.file(meshPath) == null ? "no-file-yet" : "file-ok";
+				var typeNow = id == null ? null : WingsManager.type(id).orElse(null);
+				WingModel modelNow = typeNow == null || id == null ? null : WingsManager.model(id);
+				String state = (modelNow == null ? "model=NULL" : "model=ok");
+				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + state;
+				if (!key.equals(WINGS_DEBUG_SEEN.put(who, key))) {
+					System.out.println("[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
+							+ " shows=" + showsNow + " type=" + (typeNow == null ? "none" : typeNow.id())
+							+ " mesh=" + mesh + " file=" + have + " " + state);
+				}
+			} catch (Throwable t) {
+				System.out.println("[VELO WINGS DEBUG] failed: " + t);
+			}
+		}
+		// ===== end temporary instrument =====
 		// Wings module: hidden for you or for others (previews always show).
 		if (tag == null && !menu && !net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self)) {
 			return;

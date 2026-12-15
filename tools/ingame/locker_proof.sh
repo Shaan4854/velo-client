@@ -166,7 +166,7 @@ launch() { # name home display instance
   id=$(basename "$inst")
   HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
     VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
-    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client -Dvelo.debugWings=true" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
   echo $!
 }
 
@@ -181,7 +181,7 @@ done
 
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
-  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
+  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client -Dvelo.debugWings=true" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
 grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
@@ -496,6 +496,10 @@ for f in final-b.png final-a.png; do
 done
 
 # ---- what each side logged about cosmetics, and the Worker's own answer
+say "== the wings debug lines (temporary instrument)"
+for f in "$work/logs/a-launcher.log" "$work/logs/b-launcher.log" "$work/logs/a-latest.log" "$work/logs/b-latest.log"; do
+  [ -f "$f" ] && { echo "--- $(basename "$f")" >> "$proof"; grep -h 'VELO WINGS DEBUG' "$f" >> "$proof" 2>/dev/null || true; }
+done
 say "== cosmetics lines in B's game log"
 grep -iE 'cosmetic|wings|aura|pet|badge' "$instB"/logs/latest.log 2>/dev/null | tail -15 >> "$proof" || say "(none)"
 say "== what the Worker says A wears"
