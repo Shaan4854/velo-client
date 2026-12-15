@@ -271,7 +271,11 @@ else
     tf=$(best_frame "t1-$1-b.png")
     if frame_ok "$tf" 2>/dev/null; then say "TRACK1 $1 B frame is not black ($(basename "$tf") $(frame_ok "$tf"))"; else say "TRACK1 $1 B frame is BLACK - no render ($(basename "$tf"))"; fi
   }
-  probe wings cosmetics-wings.json '{"wingsId":"wings_phoenix"}'
+  # The client's canonical wing id is bare ("phoenix"): BUNDLED keys in wings.json are bare and the store item is
+  # "wings_" + id. Runs 26/27 wrote "wings_phoenix" here and the renderer resolved worn=null, type=none - a bad value,
+  # not a bad renderer. Write the id the client actually uses.
+  probe wings cosmetics-wings.json '{"wingsId":"phoenix"}'
+  say "WALLET A owned: $(curl -s "$BASE/v1/wallet" -H "Authorization: Bearer $tokenA" | head -c 400)"
   probe aura cosmetics-aura.json '{"auraId":"aura_orbit"}'
   probe cape cosmetics-cape.json '{"capeId":"cape_wildfire"}'
 fi
