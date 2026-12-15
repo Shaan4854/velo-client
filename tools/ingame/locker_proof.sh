@@ -53,7 +53,7 @@ prepare() { # name home
   local inst
   inst=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
   [ -n "$inst" ] || die "no instance under $home/.velo-client/instances"
-  python3 - "$inst" <<'PY'
+  python3 - "$inst" <<'PY' > "$work/.prepare-note"
 import json,pathlib,sys
 p=pathlib.Path(sys.argv[1])/"instance.json"
 d=json.loads(p.read_text())
@@ -61,6 +61,7 @@ d["mcVersion"]="1.21.11"
 p.write_text(json.dumps(d,indent=2))
 print("instance",d.get("id"),"-> mcVersion 1.21.11")
 PY
+  say "PREPARE $(cat "$work/.prepare-note" 2>/dev/null) dir=$inst"
   # both the launcher and the game read network.json; point them at staging
   mkdir -p "$home/.velo-client/config" "$inst/config"
   printf '{"serverUrl":"%s"}' "$BASE" > "$home/.velo-client/config/network.json"
@@ -125,7 +126,7 @@ emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
 bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
-pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
+pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
 namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:Rainbow;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
@@ -281,9 +282,16 @@ gshot() { # name display  -> the game's own screenshot, copied to $work/<name>
   if [ -z "$gw" ]; then printf 'GSHOT %s disp=%s NO GAME WINDOW\n' "$1" "$2" >> "$proof"; return 1; fi
   mkdir -p "$dir"
   before=$(ls -1 "$dir"/*.png 2>/dev/null | wc -l)
+  DISPLAY=$2 xdotool windowfocus --sync "$gw" 2>/dev/null || true
   DISPLAY=$2 xdotool windowactivate --sync "$gw" 2>/dev/null || true
   sleep 1
-  DISPLAY=$2 xdotool key F2 2>/dev/null || true
+  DISPLAY=$2 xdotool key --clearmodifiers F2 2>/dev/null || true
+  sleep 2
+  now=$(ls -1 "$dir"/*.png 2>/dev/null | wc -l)
+  if [ "$now" -le "$before" ]; then
+    printf 'GSHOT %s first F2 wrote nothing, retrying as a synthetic key to the window\n' "$1" >> "$proof"
+    DISPLAY=$2 xdotool key --window "$gw" --clearmodifiers F2 2>/dev/null || true
+  fi
   for i in $(seq 1 10); do
     now=$(ls -1 "$dir"/*.png 2>/dev/null | wc -l)
     if [ "$now" -gt "$before" ]; then
@@ -434,6 +442,23 @@ else
   say "CAT killfx SKIP - A's game window not found for the attack clicks"
 fi
 
+# ---- final frames with the launcher gone: killing its window leaves the game as the only thing on the display
+echo "== final frames, launcher closed"
+for side in a b; do
+  case $side in a) disp=:99; lpid=$pidA;; b) disp=:98; lpid=$pidB;; esac
+  for w in $(DISPLAY=$disp xdotool search --pid "$lpid" 2>/dev/null); do
+    DISPLAY=$disp xdotool windowkill "$w" 2>/dev/null || true
+  done
+done
+sleep 4
+DISPLAY=:98 import -window root "$work/final-b.png" 2>/dev/null || true
+DISPLAY=:99 import -window root "$work/final-a.png" 2>/dev/null || true
+gshot "final-b.png" :98 || true
+gshot "final-a.png" :99 || true
+for f in final-b.png final-a.png; do
+  if frame_ok "$work/$f" 2>/dev/null; then say "FINAL $f not black $(frame_ok "$work/$f")"; else say "FINAL $f black or missing"; fi
+done
+
 # ---- what each side logged about cosmetics, and the Worker's own answer
 say "== cosmetics lines in B's game log"
 grep -iE 'cosmetic|wings|aura|pet|badge' "$instB"/logs/latest.log 2>/dev/null | tail -15 >> "$proof" || say "(none)"
@@ -442,7 +467,7 @@ curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "
 say "== tour steps the launcher ran"
 grep -E 'lag_step|lag_missing|lag_action' "$perf" 2>/dev/null | tail -40 >> "$proof" || say "(no tour log)"
 say "== every visible label the Locker showed (from the nodes step)"
-grep 'lag_text' "$perf" 2>/dev/null | head -80 >> "$proof" || say "(no node dump)"
+grep 'lag_text' "$perf" 2>/dev/null >> "$proof" || say "(no node dump)"
 
 # ---- collect
 mkdir -p "$work/logs"
