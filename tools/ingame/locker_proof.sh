@@ -571,10 +571,14 @@ say "A window: ${win:-none}"
 if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
   say "A active window: $(DISPLAY=:99 xdotool getactivewindow getwindowname 2>/dev/null || echo none)"
+  # Windows on :99, so a wrong window title is visible instead of silently swallowing the key
+  DISPLAY=:99 xdotool search --onlyvisible --name '.' getwindowname %@ 2>/dev/null | head -6 >> "$proof"
+  # No window manager on Xvfb: focus follows the pointer, so the pointer has to be over A's window BEFORE the key is
+  # sent. Runs 50 and 51 pressed B while the pointer was still off-window and no emote ever played.
+  DISPLAY=:99 xdotool mousemove 640 400; sleep 1
   DISPLAY=:99 xdotool keydown b; sleep 1
+  # the wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
-  # the wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel (run 50: the
-  # wheel slot held wave, the wheel opened, and /v1/online still had emote=null - nothing played)
   DISPLAY=:99 xdotool click 1; sleep 1
   DISPLAY=:99 xdotool keyup b; sleep 1
   say "ONLINE right after the wheel: $(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
