@@ -431,7 +431,19 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_before=${missed_before:-0}
-  sleep 20
+  # Camera: B has to SEE the item. In run 49 B stood behind A at a distance, so the phoenix wings covered the cloak and
+  # the shield and the pet was off-frame - every frame was non-black and none of them showed the thing under test.
+  # Cloak and wings are on A's back, so B goes behind A there; everything else is on the front.
+  case "$cat" in
+    cloaks|wings) echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
+    *)            echo "execute at IngameA run tp IngameB ~ ~ ~3.2 180 0" > "$work/server/cmd";;
+  esac
+  sleep 2
+  # A faces south (+z) so "front" is a fixed side whichever way it spawned
+  echo "tp IngameA ~ ~ ~ 0 0" > "$work/server/cmd"
+  sleep 1
+  say "CAMERA $cat: $(grep -c 'Teleported' "$work/server/server.log" 2>/dev/null) teleport line(s) so far"
+  sleep 17
   shot "$cat-b.png" :98
   sleep 18
   shot "$cat-b-late.png" :98
@@ -558,9 +570,18 @@ win=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
 say "A window: ${win:-none}"
 if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+  say "A active window: $(DISPLAY=:99 xdotool getactivewindow getwindowname 2>/dev/null || echo none)"
   DISPLAY=:99 xdotool keydown b; sleep 1
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
-  DISPLAY=:99 xdotool keyup b
+  # the wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel (run 50: the
+  # wheel slot held wave, the wheel opened, and /v1/online still had emote=null - nothing played)
+  DISPLAY=:99 xdotool click 1; sleep 1
+  DISPLAY=:99 xdotool keyup b; sleep 1
+  say "ONLINE right after the wheel: $(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
+try: users=json.load(sys.stdin).get("users",[])
+except Exception: users=[]
+u=[x for x in users if str(x.get("uuid","")).replace("-","").lower()=="'"$uuidA"'"]
+print(json.dumps({"emote": u[0].get("emote")}) if u else "A NOT IN /v1/online")' 2>/dev/null)"
   # The pose is on B's screen, not A's: A performs it, B watches. Run 35 captured :99 and showed empty grass.
   for i in 1 2 3 4 5 6 7 8; do
     DISPLAY=:98 import -window root "$work/emote-burst-$i.png" 2>/dev/null || true
