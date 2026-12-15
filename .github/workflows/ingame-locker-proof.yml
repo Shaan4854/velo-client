@@ -73,10 +73,28 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl-mesa0 imagemagick x11-apps xdotool python3-pil
 
+      - name: Start a local Worker (no quota, no staging)
+        shell: bash
+        env:
+          ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
+        run: |
+          cd workers-backend
+          npm ci --silent 2>/dev/null || npm install --silent
+          # the harness's own admin calls (wallet, plus, catalog seed) go to the same local Worker, so it needs the key
+          nohup npx wrangler dev --port 8787 --ip 127.0.0.1 --var "ADMIN_TOKEN:${ADMIN_TOKEN:-local-dev-token-0123456789}" > /tmp/workerd.log 2>&1 &
+          for i in $(seq 1 60); do
+            sleep 2
+            code=$(curl -s -o /dev/null -w '%{http_code}' -A "velo-ci" --max-time 3 http://127.0.0.1:8787/v1/health || true)
+            [ "$code" = "200" ] && break
+          done
+          echo "local worker health: $(curl -s -A velo-ci --max-time 5 http://127.0.0.1:8787/v1/health)"
+          tail -5 /tmp/workerd.log
+
       - name: The Locker proof
         shell: bash
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
+          BASE: http://127.0.0.1:8787
         run: bash tools/ingame/locker_proof.sh
 
       - uses: actions/upload-artifact@v4
