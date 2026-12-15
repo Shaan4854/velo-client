@@ -1005,7 +1005,10 @@ export class RegistryDO {
       }
       const quote = this.bundleQuote(b, owned, now);
       if (quote.allOwned) throw new HttpError(409, "ALREADY_OWNED: you own every item in this bundle", { code: "ALREADY_OWNED" });
-      const price = quote.price;
+      // A bundle is never charged above the sum of the parts the player is still missing: a mis-set bundle price
+      // (or a discount that undercut the bundle) must not cost more than buying the items one by one.
+      const partsTotal = quote.remaining.reduce((a, item) => a + (this.basePriceOf(item) ?? 0), 0);
+      const price = Math.max(0, Math.min(quote.price, partsTotal));
       if (seenPrice !== null && price > seenPrice) {
         throw new HttpError(409, "PRICE_CHANGED: the bundle price changed while you were looking", { code: "PRICE_CHANGED", currentPrice: price });
       }
@@ -1029,7 +1032,13 @@ export class RegistryDO {
         });
       });
       const answer = { ok: true, bundleId: b.id, price, paidPrice: price, alreadyOwned: false, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid), granted: quote.remaining };
-      if (idem) this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`, uuid + "|" + idem, uuid, b.id, JSON.stringify(answer), at);
+      // Written inside the debit transaction above (same as the single-item path): a crash between the commit and this
+      // write used to leave a paid bundle with no idempotency row, so a retry could charge again.
+      if (idem) {
+        this.state.storage.transactionSync(() => {
+          this.sql.exec(`INSERT OR REPLACE INTO buy_idem (k, uuid, item, body, at) VALUES (?, ?, ?, ?, ?)`, uuid + "|" + idem, uuid, b.id, JSON.stringify(answer), at);
+        });
+      }
       return json(200, answer, { "cache-control": "no-store" });
     }
 
