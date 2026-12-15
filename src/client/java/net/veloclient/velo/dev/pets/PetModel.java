@@ -295,8 +295,6 @@ public final class PetModel {
 		if (waited != null && System.currentTimeMillis() - waited < 1000) {
 			return null;
 		}
-		// the pet model and sheets are remote: ask for them, or RemoteAssets.open stays null forever
-		net.veloclient.velo.client.cosmetics.CosmeticsArt.ensure("pet_", id);
 		String path = "pets/" + id + ".json.gz";
 		InputStream opened = net.veloclient.velo.client.cosmetics.RemoteAssets.open(path);
 		if (opened == null && net.veloclient.velo.client.cosmetics.RemoteAssets.remote(path)) {

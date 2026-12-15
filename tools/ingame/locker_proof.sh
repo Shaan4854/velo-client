@@ -212,6 +212,9 @@ echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 # put at y=4 over open ground, so every frame in it was a death screen. Creative has no fall damage and
 # doImmediateRespawn is already on, so a tp both revives and stages them at ground level: A at the origin, B three
 # blocks north of A and facing it.
+# a dead player stays on the death screen whatever the gamemode, so press B's own Respawn button
+DISPLAY=:98 xdotool mousemove 640 443 click 1 2>/dev/null || true
+sleep 3
 echo "gamemode creative IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode creative IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 2

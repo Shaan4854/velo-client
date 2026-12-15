@@ -38,6 +38,8 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	private static final java.util.Map<float[][], int[][]> GLOW_COLORS = new java.util.WeakHashMap<>();
 	/** TEMPORARY INSTRUMENT (locker proof run 21): last debug line per player, so the log is not flooded. Remove. */
 	private static final java.util.Map<String, String> WINGS_DEBUG_SEEN = new java.util.concurrent.ConcurrentHashMap<>();
+	/** TEMPORARY INSTRUMENT (locker proof run 26): one "renderer alive" line per session. Remove. */
+	private static volatile boolean ALIVE_LOGGED;
 	private float[][] scratch;
 
 	private float[][] posed(int key, WingModel model, WingAnimator.Pose pose, WingsManager.Worn worn, float offsetY) {
@@ -93,9 +95,23 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		net.veloclient.velo.client.cosmetics.wings.WingsPreview.Tag tag = net.veloclient.velo.client.cosmetics.wings.WingsPreview.get(state);
 		WingsManager.Worn worn = tag != null ? tag.worn() : self ? WingsManager.wornByLocalPlayer()
 				: WingsManager.parseNetworkValue(net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(player.getUuid(), player.getGameProfile().name()));
+		// ===== TEMPORARY INSTRUMENT (locker proof run 26): prove the renderer runs at all, once, before any gate. =====
+		if (!ALIVE_LOGGED) {
+			ALIVE_LOGGED = true;
+			try {
+				java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+				java.nio.file.Files.createDirectories(dir);
+				java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
+						"[VELO WINGS DEBUG] renderer alive; gameDir=" + net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir()
+								+ " marker=" + java.nio.file.Files.exists(dir.resolve("debug-wings"))
+								+ System.lineSeparator(),
+						java.nio.charset.StandardCharsets.UTF_8,
+						java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+			} catch (Throwable ignored) {
+				// best effort
+			}
+		}
 		String id = worn == null ? null : worn.id();
-		// the art of a worn pair is remote since 652548e4; ask for it here, for us and for every player we draw
-		net.veloclient.velo.client.cosmetics.CosmeticsArt.ensure("wings_", id);
 		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
 		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
 		String wingsDebug = System.getProperty("velo.debugWings", System.getenv("VELO_DEBUG_WINGS"));

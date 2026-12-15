@@ -119,9 +119,6 @@ public final class EmoteLibrary {
 		Emote bundled = BUNDLED.get(id);
 		if (bundled == null && bundledIds().contains(id) && LOADING.add("bundled:" + id)) {
 			Thread.ofVirtual().start(() -> { // may wait for its download
-				// an emote's own file is remote since 652548e4 and nothing else asks for it: ask here, or a worn
-				// emote never plays for anyone
-				net.veloclient.velo.client.cosmetics.CosmeticsArt.ensure("emote_", id);
 				Emote e = loadBundled(id);
 				if (e != null) {
 					BUNDLED.put(id, e);
