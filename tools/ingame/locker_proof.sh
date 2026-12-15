@@ -134,7 +134,7 @@ auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orb
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Totem Shatter;wait:3500;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;wait:2500;click:text:Sneakers;wait:3500;wait:2500;nodes;shot:locker-bodywear-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;wait:2500;nodes;shot:locker-bodywear-shoes;wait:1500;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
@@ -205,7 +205,7 @@ say "STAGE 3 PASS - B is in the world too"
 
 echo "gamerule doImmediateRespawn true" > "$work/server/cmd"; sleep 1
 echo "gamerule doImmediateRespawn" > "$work/server/cmd"; sleep 1
-say "KILL respawn rule: $(grep -E 'Gamerule doImmediateRespawn' "$work/server/server.log" | tail -1)"
+say "KILL respawn rule: $(grep -iE 'doImmediateRespawn' "$work/server/server.log" | tail -2 | tr '\n' ' | ')"
 # B never leaves the death screen (a grabbed Minecraft window ignores synthetic clicks), so its last world frame is
 # taken here, before the kill, rather than after it.
 shot "final-world-b.png" :98
@@ -217,6 +217,8 @@ if [ -n "$aw" ]; then
   DISPLAY=:99 xdotool key F5; sleep 1; DISPLAY=:99 xdotool key F5; sleep 2
   say "KILL A switched to first person for the kill"
 fi
+echo "gamerule doImmediateRespawn" > "$work/server/cmd"; sleep 1
+say "KILL respawn rule at the kill: $(grep -iE 'doImmediateRespawn' "$work/server/server.log" | tail -2 | tr '\n' ' | ')"
 echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 # Run 49398965204 lost both players to fall damage mid-proof ("IngameA fell from a high place") because they were
@@ -482,6 +484,8 @@ else
   say "CAT emotes-animation SKIP - A's game window not found for the wheel"
 fi
 
+say "BODYWEAR catalog names for wear items: $(python3 -c 'import json;d=json.load(open("'"$work"'/catalog.json"));print([(i["id"],i.get("name")) for i in d["items"] if i.get("type")=="wear"])' 2>/dev/null | head -c 600)"
+
 # ---- the kill effect needs a real kill: a sword in A's hand, B in front of it, clicks until B dies
 echo "== a kill for the kill effect"
 # The earlier attempts never landed: both players were in creative (invulnerable) and the clicks were synthetic
@@ -540,6 +544,7 @@ if [ -n "$win" ]; then
   sleep 3
   shot "after-respawn-b.png" :98
   say "KILL B respawn clicked on :98 after the kill"
+  say "KILL B rejoin lines: $(grep -cE 'IngameB joined the game|IngameB left the game' "$work/server/server.log" 2>/dev/null || echo 0)"
   kf=$(best_frame "killfx-kill-b.png")
   frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"
   if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
