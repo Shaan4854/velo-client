@@ -107,12 +107,12 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 						: net.veloclient.velo.client.cosmetics.RemoteAssets.file(meshPath) == null ? "no-file-yet" : "file-ok";
 				var typeNow = id == null ? null : WingsManager.type(id).orElse(null);
 				WingModel modelNow = typeNow == null || id == null ? null : WingsManager.model(id);
-				String state = (modelNow == null ? "model=NULL" : "model=ok");
-				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + state;
+				String modelState = (modelNow == null ? "model=NULL" : "model=ok");
+				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + modelState;
 				if (!key.equals(WINGS_DEBUG_SEEN.put(who, key))) {
 					System.out.println("[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
 							+ " shows=" + showsNow + " type=" + (typeNow == null ? "none" : typeNow.id())
-							+ " mesh=" + mesh + " file=" + have + " " + state);
+							+ " mesh=" + mesh + " file=" + have + " " + modelState);
 				}
 			} catch (Throwable t) {
 				System.out.println("[VELO WINGS DEBUG] failed: " + t);
