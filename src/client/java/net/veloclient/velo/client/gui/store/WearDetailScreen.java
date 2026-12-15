@@ -93,7 +93,8 @@ public final class WearDetailScreen extends VeloWindow {
 		busy = true;
 		status = "Buying...";
 		layoutContent();
-		StoreClient.buyOrClaim(type.itemId(), () -> {
+		int shownPrice = StoreClient.price(type.itemId(), type.price());
+		StoreClient.buyOrClaim(type.itemId(), shownPrice, () -> {
 			busy = false;
 			WearManager.equip(type.slot(), type.id());
 			status = "It's yours - you're wearing it!";

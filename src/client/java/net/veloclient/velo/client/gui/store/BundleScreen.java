@@ -83,7 +83,7 @@ public final class BundleScreen extends VeloWindow {
 		status = "Buying...";
 		statusError = false;
 		layoutContent();
-		StoreClient.buy("bundle:" + bundle.id(), () -> {
+		StoreClient.buy("bundle:" + bundle.id(), Math.max(0, bundle.price()), () -> {
 			busy = false;
 			status = bundle.name() + " is in your Locker";
 			StoreClient.refresh(true, this::layoutContent);
