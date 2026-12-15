@@ -134,8 +134,8 @@ auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orb
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Totem Shatter;wait:3500;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:2000;click:text:Sandals;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
-pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Sneakers;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
+pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
 namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
@@ -290,6 +290,8 @@ else
 fi
 
 gm() { # label - the server's own acknowledgement of the last gamemode changes
+  echo "time set noon" > "$work/server/cmd" 2>/dev/null || true
+  sleep 1
   say "GAMEMODE $1: $(grep -E 'game mode to|playerGameType' "$work/server/server.log" 2>/dev/null | tail -2 | tr '\n' ' | ')"
 }
 
@@ -499,13 +501,22 @@ if [ -n "$win" ]; then
     echo "damage IngameB 40 minecraft:player_attack by IngameA" > "$work/server/cmd"
     sleep 3
   fi
-  sleep 2
+  sleep 1
+  shot "killfx-kill-a.png" :99
+  sleep 1
   shot "killfx-kill-b.png" :98
   # B stays on the death screen whatever doImmediateRespawn says (run 26, final-b.png): press its own button again.
+  winB=$(DISPLAY=:98 xdotool search --name "Minecraft" | head -1)
+  say "KILL B window for the respawn: ${winB:-none}"
+  if [ -n "$winB" ]; then
+    DISPLAY=:98 xdotool windowfocus "$winB" 2>/dev/null || true
+    DISPLAY=:98 xdotool windowactivate --sync "$winB" 2>/dev/null || true
+  fi
   DISPLAY=:98 xdotool mousemove 640 443 click 1 2>/dev/null || true
   sleep 4
   DISPLAY=:98 xdotool mousemove 640 443 click 1 2>/dev/null || true
   sleep 3
+  shot "after-respawn-b.png" :98
   say "KILL B respawn clicked on :98 after the kill"
   kf=$(best_frame "killfx-kill-b.png")
   frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"

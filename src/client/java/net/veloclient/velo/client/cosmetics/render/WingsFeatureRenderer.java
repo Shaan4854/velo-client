@@ -149,21 +149,32 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 				var typeNow = id == null ? null : WingsManager.type(id).orElse(null);
 				WingModel modelNow = typeNow == null || id == null ? null : WingsManager.model(id);
 				String modelState = (modelNow == null ? "model=NULL" : "model=ok");
-				String rawEquipped = net.veloclient.velo.client.cosmetics.wings.WingsManager.equippedId();
-				boolean walletOn = net.veloclient.velo.client.network.StoreClient.walletLoaded();
-				java.util.Set<String> ownedNow = net.veloclient.velo.client.network.StoreClient.owned();
-				String ownFlag = id == null ? "-" : (net.veloclient.velo.client.cosmetics.wings.WingsManager.owns(id) ? "yes" : "NO");
-				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + modelState
-						+ "|" + rawEquipped + "|" + walletOn + "|" + ownFlag + "|" + ownedNow.size();
+				String rawEquipped = "?";
+				boolean walletOn = false;
+				String ownFlag = "-";
+				int ownedCount = -1;
+				String hasWingsItem = "?";
+				String hasAura = "?";
+				try {
+					rawEquipped = String.valueOf(net.veloclient.velo.client.cosmetics.wings.WingsManager.equippedId());
+					walletOn = net.veloclient.velo.client.network.StoreClient.walletLoaded();
+					java.util.Set<String> ownedNow = net.veloclient.velo.client.network.StoreClient.owned();
+					ownFlag = id == null ? "-" : (net.veloclient.velo.client.cosmetics.wings.WingsManager.owns(id) ? "yes" : "NO");
+					ownedCount = ownedNow.size();
+					hasWingsItem = String.valueOf(ownedNow.contains("wings_phoenix"));
+					hasAura = String.valueOf(ownedNow.contains("aura_orbit"));
+				} catch (Throwable t) {
+					rawEquipped = "extra-failed:" + t;
+				}
+				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + modelState;
 				if (!key.equals(WINGS_DEBUG_SEEN.put(who, key))) {
 					String line = "[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
 							+ " shows=" + showsNow + " type=" + (typeNow == null ? "none" : typeNow.id())
 							+ " mesh=" + mesh + " file=" + have + " " + modelState
 							+ " | equipped=" + rawEquipped + " walletLoaded=" + walletOn + " owns=" + ownFlag
-							+ " ownedCount=" + ownedNow.size()
-							+ " hasWingsItem=" + ownedNow.contains("wings_phoenix")
-							+ " hasAnyWings=" + ownedNow.stream().anyMatch(x -> x.startsWith("wings_"))
-							+ " hasAura=" + ownedNow.contains("aura_orbit");
+							+ " ownedCount=" + ownedCount
+							+ " hasWingsItem=" + hasWingsItem
+							+ " hasAura=" + hasAura;
 					System.out.println(line);
 					// The launcher starts the game as its own process and nothing captures that process's stdout, so the
 					// line also goes to a file in the game directory, which the proof run copies into the artifact.
