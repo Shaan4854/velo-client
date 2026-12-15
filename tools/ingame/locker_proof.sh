@@ -435,7 +435,8 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   # the shield and the pet was off-frame - every frame was non-black and none of them showed the thing under test.
   # Cloak and wings are on A's back, so B goes behind A there; everything else is on the front.
   case "$cat" in
-    cloaks|wings) echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
+    cloaks) echo "execute at IngameA run tp IngameB ~3.2 ~ ~ 90 0" > "$work/server/cmd";;
+    wings)  echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
     *)            echo "execute at IngameA run tp IngameB ~ ~ ~3.2 180 0" > "$work/server/cmd";;
   esac
   sleep 2

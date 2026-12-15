@@ -9,6 +9,11 @@ on:
   push:
     branches: [ci/locker-proof]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "Worker base URL the clients talk to (default: a local wrangler dev on this runner)"
+        required: false
+        default: "http://127.0.0.1:8787"
 
 permissions:
   contents: read
@@ -78,6 +83,7 @@ jobs:
           sudo apt-get install -y -qq xvfb mesa-utils libgl1-mesa-dri libglx-mesa0 libegl-mesa0 imagemagick x11-apps xdotool python3-pil
 
       - name: Start a local Worker (no quota, no staging)
+        if: ${{ !inputs.base || inputs.base == 'http://127.0.0.1:8787' }}
         shell: bash
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
@@ -120,7 +126,8 @@ jobs:
         shell: bash
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
-          BASE: http://127.0.0.1:8787
+          # a push run uses the local Worker; a dispatch can point the same proof at staging
+          BASE: ${{ inputs.base || 'http://127.0.0.1:8787' }}
           GAMEJARS: ${{ github.workspace }}/gamejars
         run: bash tools/ingame/locker_proof.sh
 
