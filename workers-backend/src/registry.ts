@@ -1337,6 +1337,11 @@ export class RegistryDO {
     const price = Number(body.price);
     if (!Number.isSafeInteger(price) || price < 0) throw new HttpError(400, "price must be a whole number of coins >= 0");
     for (const item of unique) if (this.basePriceOf(item) === null) throw new HttpError(404, `no such item to bundle: ${item}`);
+    // A bundle dearer than its parts is always a mistake: it would show a bogus "was" price in the catalog and take
+    // coins the player could avoid by buying the items one by one. Checked against base prices, not live sale prices,
+    // so a temporary sale on one item does not block saving a bundle; the charge path still clamps for live changes.
+    const partsTotal = unique.reduce((a, item) => a + (this.basePriceOf(item) ?? 0), 0);
+    if (price > partsTotal) throw new HttpError(400, `a bundle cannot cost more than its items separately (${partsTotal})`);
     this.sql.exec(`INSERT OR REPLACE INTO bundles (id, name, items, price, active) VALUES (?, ?, ?, ?, 1)`,
       id, typeof body.name === "string" ? body.name : id, JSON.stringify(unique), price);
     this.audit("BUNDLE_SAVE", id, null, null, { items: unique, price }, adminReason(body));
