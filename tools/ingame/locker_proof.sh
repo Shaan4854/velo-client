@@ -435,9 +435,9 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   # the shield and the pet was off-frame - every frame was non-black and none of them showed the thing under test.
   # Cloak and wings are on A's back, so B goes behind A there; everything else is on the front.
   case "$cat" in
-    cloaks) echo "execute at IngameA run tp IngameB ~3.2 ~ ~ 90 0" > "$work/server/cmd";;
+    cloaks) echo "execute at IngameA run tp IngameB ~2.3 ~ ~-2.3 45 0" > "$work/server/cmd";;
     wings)  echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
-    *)            echo "execute at IngameA run tp IngameB ~ ~ ~3.2 180 0" > "$work/server/cmd";;
+    *)            echo "execute at IngameA run tp IngameB ~ ~ ~2.4 180 -8" > "$work/server/cmd";;
   esac
   sleep 2
   # A faces south (+z) so "front" is a fixed side whichever way it spawned
@@ -571,6 +571,8 @@ win=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
 say "A window: ${win:-none}"
 if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+  # no window manager on Xvfb: windowactivate is a no-op, XSetInputFocus (windowfocus) is what GLFW needs to see keys
+  DISPLAY=:99 xdotool windowfocus --sync "$win" 2>/dev/null || true
   say "A active window: $(DISPLAY=:99 xdotool getactivewindow getwindowname 2>/dev/null || echo none)"
   # Windows on :99, so a wrong window title is visible instead of silently swallowing the key
   DISPLAY=:99 xdotool search --onlyvisible --name '.' getwindowname %@ 2>/dev/null | head -6 >> "$proof"
