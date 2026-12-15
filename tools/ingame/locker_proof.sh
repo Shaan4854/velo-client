@@ -277,7 +277,10 @@ else
   probe wings cosmetics-wings.json '{"wingsId":"phoenix"}'
   say "WALLET A owned: $(curl -s "$BASE/v1/wallet" -H "Authorization: Bearer $tokenA" | head -c 400)"
   probe aura cosmetics-aura.json '{"auraId":"aura_orbit"}'
-  probe cape cosmetics-cape.json '{"capeId":"cape_wildfire"}'
+  # Same class of mistake as the wing id: the client's cape EquipState field is "equippedCapeId"
+  # (CapeManager.java:953), not "capeId". Track 1 wrote "capeId" and the client read null, which is why the
+  # feed said capeId null. Write the field the client actually reads.
+  probe cape cosmetics-cape.json '{"equippedCapeId":"cape_wildfire"}'
 fi
 
 winA=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
