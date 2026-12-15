@@ -453,6 +453,7 @@ echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 1
 echo "tp IngameB 0.5 -60 -1.2 0 0" > "$work/server/cmd"; sleep 1
+echo "item replace entity IngameA weapon.mainhand with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "effect give IngameA resistance 120 4 true" > "$work/server/cmd"; sleep 1
 echo "effect give IngameA regeneration 120 2 true" > "$work/server/cmd"; sleep 1
@@ -468,7 +469,12 @@ if [ -n "$win" ]; then
     sleep 0.5
     grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null && break
   done
-  sleep 3
+  if ! grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
+    say "KILL the clicks did not land, falling back to a server-side kill attributed to A"
+    echo "damage IngameB 40 minecraft:player_attack by IngameA" > "$work/server/cmd"
+    sleep 3
+  fi
+  sleep 2
   shot "killfx-kill-b.png" :98
   kf=$(best_frame "killfx-kill-b.png")
   frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"
@@ -495,7 +501,7 @@ done
 echo "gamemode creative IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode creative IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 -60 0.5 180 0" > "$work/server/cmd"; sleep 1
-echo "tp IngameB 0.5 -60 -2.5 0 0" > "$work/server/cmd"; sleep 3
+echo "tp IngameB 0.5 -60 2.5 180 0" > "$work/server/cmd"; sleep 3
 sleep 2
 DISPLAY=:98 import -window root "$work/final-b.png" 2>/dev/null || true
 DISPLAY=:99 import -window root "$work/final-a.png" 2>/dev/null || true
@@ -507,7 +513,12 @@ done
 
 # ---- what each side logged about cosmetics, and the Worker's own answer
 say "== the wings debug lines (temporary instrument)"
-for f in "$work/logs/a-launcher.log" "$work/logs/b-launcher.log" "$work/logs/a-latest.log" "$work/logs/b-latest.log"; do
+# The game is a child of the launcher: its System.out goes to the launcher's own stdout file, not to a log the
+# workflow uploads. Bring those two files into logs/ so they reach the artifact.
+for side in A B; do
+  [ -f "$work/Ingame$side.launcher.out" ] && cp "$work/Ingame$side.launcher.out" "$work/logs/$side-launcher.out" 2>/dev/null || true
+done
+for f in "$work/logs/a-launcher.out" "$work/logs/b-launcher.out" "$work/logs/a-launcher.log" "$work/logs/b-launcher.log" "$work/logs/a-latest.log" "$work/logs/b-latest.log"; do
   [ -f "$f" ] && { echo "--- $(basename "$f")" >> "$proof"; grep -h 'VELO WINGS DEBUG' "$f" >> "$proof" 2>/dev/null || true; }
 done
 say "== cosmetics lines in B's game log"
