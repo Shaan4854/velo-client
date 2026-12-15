@@ -61,7 +61,15 @@ d["mcVersion"]="1.21.11"
 p.write_text(json.dumps(d,indent=2))
 print("instance",d.get("id"),"-> mcVersion 1.21.11")
 PY
-  say "PREPARE $(cat "$work/.prepare-note" 2>/dev/null) dir=$inst"
+  printf 'PREPARE %s dir=%s\n' "$(cat "$work/.prepare-note" 2>/dev/null)" "$inst" >> "$proof"
+  # The launcher drops velo/guide-pending into a new profile and the client opens its setup guide over the game about
+  # 3 s after joining (GuideTrigger.java:32-37, :68-73). That panel is what covered the middle of every frame in runs
+  # 49403158516 .. 49429767693 - not the launcher window. Remove the marker so the frame is the world.
+  if [ -e "$inst/velo/guide-pending" ]; then
+    rm -f "$inst/velo/guide-pending" && printf 'PREPARE guide-pending removed from %s/velo\n' "$inst" >> "$proof"
+  else
+    printf 'PREPARE no guide-pending under %s/velo\n' "$inst" >> "$proof"
+  fi
   # both the launcher and the game read network.json; point them at staging
   mkdir -p "$home/.velo-client/config" "$inst/config"
   printf '{"serverUrl":"%s"}' "$BASE" > "$home/.velo-client/config/network.json"
@@ -129,7 +137,7 @@ bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-To
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:Rainbow;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -227,7 +235,7 @@ else
   probe() { # <label> <file> <json>
     printf '%s' "$3" > "$cdir/$2" 2>/dev/null || { say "TRACK1 $1 FAIL - could not write $cdir/$2"; return; }
     say "TRACK1 wrote $2 = $3"
-    sleep 8
+    sleep 14
     feed=$(curl -s "$BASE/v1/online")
     echo "$feed" > "$work/online-$1.json"
     entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
@@ -323,7 +331,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_before=${missed_before:-0}
-  sleep 8
+  sleep 14
   shot "$cat-b.png" :98
   sleep 18
   shot "$cat-b-late.png" :98
