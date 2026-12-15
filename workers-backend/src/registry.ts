@@ -351,7 +351,10 @@ export class RegistryDO {
         // The bucket is for anonymous loops, which is the actual cost risk. A signed-in client is already identified and
         // polling on its own schedule, and several players can share one ip behind NAT, so it is not counted here.
         // No cached answer: the version only moves when something recomputes the list, so a cached reply hides a change.
-        if (!this.bearer(request)) this.limited(request, "online", 600, "Slow down - too many online polls", true);
+        // Anonymous callers get the tight bucket; a signed-in caller still gets a ceiling, because /v1/session/offline-claim
+        // hands out a token in one request and an open claim would otherwise buy an unlimited poll loop.
+        if (this.bearer(request)) this.limited(request, "online-auth", 1_200, "Slow down - too many online polls", true);
+        else this.limited(request, "online", 600, "Slow down - too many online polls", true);
         return json(200, this.onlineAnswer(Number(url.searchParams.get("since") ?? "-1")), { "cache-control": "no-store" });
       case "/v1/cosmetics/of":
         need("POST");
@@ -2278,7 +2281,8 @@ export class RegistryDO {
     // Public, and it walks up to 200 uuids: anonymous calls get their own per-ip bucket so a loop cannot sit on the
     // object. 240/min is far above what a signed-in client asking about the players around it needs, and a signed-in
     // client is not counted (one ip can be a whole household).
-    if (!this.bearer(request)) this.limited(request, "cosmetics", 240, "Slow down - too many lookups", true);
+    if (this.bearer(request)) this.limited(request, "cosmetics-auth", 1_200, "Slow down - too many lookups", true);
+    else this.limited(request, "cosmetics", 240, "Slow down - too many lookups", true);
     const b = await this.body(request);
     const includeOnline = b.includeOnline === true;
     const uuids = Array.isArray(b.uuids) ? (b.uuids as unknown[]).slice(0, 200) : [];

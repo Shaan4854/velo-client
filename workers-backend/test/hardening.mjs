@@ -99,5 +99,18 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("cosmetics lookup is rate limited", last === 429, `last=${last}`);
 }
 
+// 6. A signed-in caller has a ceiling too (1200/min), because open offline-claim hands out a token in one request.
+//    Normal play is a handful of polls a minute, so this only bites a loop.
+{
+  const u = uuid(0xbeef03);
+  const t = await session(u);
+  let firstAuth429 = 0;
+  for (let i = 0; i < 1_210; i++) {
+    const r = await get("/v1/online?since=-1", { authorization: `Bearer ${t}` });
+    if (r.status === 429) { firstAuth429 = i + 1; break; }
+  }
+  ok("a signed-in caller is capped at 1200 polls a minute", firstAuth429 > 1_150 && firstAuth429 <= 1_210, `first 429 at ${firstAuth429}`);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);
