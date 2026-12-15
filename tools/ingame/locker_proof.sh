@@ -496,6 +496,7 @@ echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 1
 echo "tp IngameB 0.5 -60 1.5 180 0" > "$work/server/cmd"; sleep 1
+echo "tp IngameA 0.5 -60 0.5 0 22" > "$work/server/cmd"; sleep 1
 echo "item replace entity IngameA weapon.mainhand with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "effect give IngameA resistance 120 4 true" > "$work/server/cmd"; sleep 1
@@ -514,19 +515,21 @@ if [ -n "$win" ]; then
     sleep 0.5
     grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null && break
   done
+  # The kill effect lives about a second. Every earlier burst started seconds after the death and caught nothing, so
+  # the captures start the instant the damage command is written, ten frames at 0.15s.
   if ! grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
     say "KILL the clicks did not land, falling back to a server-side kill attributed to A"
     echo "damage IngameB 40 minecraft:player_attack by IngameA" > "$work/server/cmd"
-    sleep 3
   fi
-  for i in 1 2 3 4 5 6; do
+  for i in 1 2 3 4 5 6 7 8 9 10; do
     DISPLAY=:99 import -window root "$work/burst-$i.png" 2>/dev/null || true
-    sleep 0.25
+    sleep 0.15
   done
   say "KILL burst frames: $(ls "$work"/burst-*.png 2>/dev/null | wc -l)"
-  for i in 1 2 3 4 5 6; do
+  for i in 1 2 3 4 5 6 7 8 9 10; do
     [ -f "$work/burst-$i.png" ] && cp "$work/burst-$i.png" "$work/killfx-burst-$i.png"
   done
+  sleep 2
   sleep 1
   shot "killfx-kill-a.png" :99
   sleep 1
