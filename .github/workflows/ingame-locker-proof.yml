@@ -65,7 +65,11 @@ jobs:
         shell: bash
         env:
           GAMEJARS: ${{ github.workspace }}/gamejars
-        run: ./launcher-rs/packaging/package-native.sh 1.6.7-locker-proof --java-home "$JAVA_HOME" 2>&1 | tail -25
+        # 99.0.0: above every published release, so the launcher's updater sees nothing newer and keeps the jar this
+        # job built. With 1.6.7-locker-proof it downloaded release 1.6.7-5 from GitHub and the game ran THAT jar - which
+        # is why no instrument this branch adds ever wrote a line (run 49580240355: "Mod update to 1.6.7-5", mod list
+        # "velo-client 1.6.7.2").
+        run: ./launcher-rs/packaging/package-native.sh 99.0.0-locker-proof --java-home "$JAVA_HOME" 2>&1 | tail -25
 
       - name: Xvfb, Mesa llvmpipe, ImageMagick, xdotool, PIL
         shell: bash
@@ -107,6 +111,7 @@ jobs:
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
           BASE: http://127.0.0.1:8787
+          GAMEJARS: ${{ github.workspace }}/gamejars
         run: bash tools/ingame/locker_proof.sh
 
       - uses: actions/upload-artifact@v4

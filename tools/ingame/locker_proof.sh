@@ -194,6 +194,23 @@ grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
   die "A's client never reached the world"; }
 say "STAGE 2 PASS - A is in the world"
 
+# Which jar is the game actually running? Run 49580240355 looked like a pass while the launcher had downloaded release
+# 1.6.7-5 from GitHub ("Mod update to 1.6.7-5" in launcher.log) and the game ran THAT: no instrument this branch adds
+# wrote a line. The instance's jar must be the one this job built, byte for byte, or every category verdict below is
+# about a released build and not about this branch.
+if [ -n "${GAMEJARS:-}" ] && [ -f "$GAMEJARS/1.21.11.jar" ]; then
+  want=$(md5sum "$GAMEJARS/1.21.11.jar" | cut -d' ' -f1)
+  got=$(md5sum "$instA/mods/velo-client-1.21.11.jar" 2>/dev/null | cut -d' ' -f1)
+  say "JAR A ci=$want instance=${got:-none} ci_bytes=$(stat -c%s "$GAMEJARS/1.21.11.jar") instance_bytes=$(stat -c%s "$instA/mods/velo-client-1.21.11.jar" 2>/dev/null || echo none)"
+  if [ "$want" != "$got" ]; then
+    grep -i "Mod update to\|Downloaded velo-client" "$work/appA/.velo-client/logs/launcher.log" 2>/dev/null | head -5 >> "$proof"
+    die "the game is running a downloaded release jar, not the jar this job built (ci=$want instance=${got:-none})"
+  fi
+  say "JAR PASS - the game runs the jar this job built ($want)"
+else
+  say "JAR CHECK SKIPPED - GAMEJARS is not set or has no 1.21.11.jar (ci jar unknown)"
+fi
+
 # Which jar is the game actually running? The CI builds gamejars/1.21.11.jar from this commit, but the launcher may
 # download or keep a release jar in the instance instead - that would explain a client line that never appears.
 say "JARS gamejars: $(ls -l "$GAMEJARS"/1.21.11.jar 2>/dev/null | awk '{print $5}') bytes md5=$(md5sum "$GAMEJARS"/1.21.11.jar 2>/dev/null | cut -d' ' -f1)"
