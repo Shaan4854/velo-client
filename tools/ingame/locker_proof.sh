@@ -279,6 +279,12 @@ else
   say "A's game window not found: its own checkpoint will be a first-person frame"
 fi
 
+gm() { # label - prints both players' gamemode (0 survival, 1 creative) from the server's own answer
+  echo "data get entity IngameA playerGameType" > "$work/server/cmd"; sleep 0.8
+  echo "data get entity IngameB playerGameType" > "$work/server/cmd"; sleep 0.8
+  say "GAMEMODE $1: $(grep -E 'playerGameType' "$work/server/server.log" 2>/dev/null | tail -2 | tr '\n' ' | ')"
+}
+
 shot() { # name display
   # Three rounds of X capture (runs 49403158516, 49406270060, 49410760949) returned the LAUNCHER, and the two
   # attempts after that were black: `import -window <game window>` reads nothing out of a GL window drawn by
@@ -346,6 +352,7 @@ frame_ok() { # png
 perf=$work/appA/perf.log
 for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
   printf "CATSTEP %s\n" "$cat" >> "$proof"
+  gm "$cat"
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_before=${missed_before:-0}
@@ -458,6 +465,8 @@ echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/c
 echo "effect give IngameA resistance 120 4 true" > "$work/server/cmd"; sleep 1
 echo "effect give IngameA regeneration 120 2 true" > "$work/server/cmd"; sleep 1
 echo "damage IngameB 16" > "$work/server/cmd"; sleep 2
+gm "before the kill (0 = survival, 1 = creative)"
+say "KILL A must be survival before the hits: $(grep -E 'playerGameType' "$work/server/server.log" | tail -2 | tr '\n' ' | ')"
 say "KILL B health after the damage: $(grep -c 'IngameB' "$work/server/server.log" >/dev/null 2>&1 && echo see-server-log || echo -)"
 if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowfocus "$win" 2>/dev/null || true
