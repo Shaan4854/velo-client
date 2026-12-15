@@ -177,17 +177,20 @@ public final class WearManager {
 		}
 		loaded = true;
 		State state = net.veloclient.velo.config.ConfigManager.load("cosmetics-wear", State.class, new State(null, null, null, null));
+		// The launcher's Locker writes Store item ids ("wear_top_hat"); this manager works in the bare id its own
+		// Locker writes. Without this every slot resolved to no catalog entry and no wallet item, so networkValue()
+		// was null while the file said two items were on (run 49590715638).
 		if (state.slots() != null) {
-			SLOTS_WORN.putAll(state.slots());
+			state.slots().forEach((slot, id) -> SLOTS_WORN.put(slot, net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(id)));
 		}
 		if (state.colors() != null) {
-			COLORS.putAll(state.colors());
+			state.colors().forEach((id, colour) -> COLORS.put(net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(id), colour));
 		}
 		if (state.offsets() != null) {
-			OFFSETS.putAll(state.offsets());
+			state.offsets().forEach((id, offset) -> OFFSETS.put(net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(id), offset));
 		}
 		if (state.depths() != null) {
-			DEPTHS.putAll(state.depths());
+			state.depths().forEach((id, depth) -> DEPTHS.put(net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(id), depth));
 		}
 	}
 

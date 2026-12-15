@@ -182,7 +182,9 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 			if (java.nio.file.Files.exists(file)) {
 				petStamp = java.nio.file.Files.getLastModifiedTime(file).toMillis();
 				var json = com.google.gson.JsonParser.parseString(java.nio.file.Files.readString(file)).getAsJsonObject();
-				String id = json.has("pet") && !json.get("pet").isJsonNull() ? json.get("pet").getAsString() : "";
+				// the launcher's Locker writes the Store item id ("pet_ember"); this module works in "ember"
+				String id = json.has("pet") && !json.get("pet").isJsonNull()
+						? net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(json.get("pet").getAsString()) : "";
 				return PETS.containsKey(id) ? id : "";   // a pet that's no longer bundled (the old drone) just goes away
 			}
 		} catch (Exception ignored) {

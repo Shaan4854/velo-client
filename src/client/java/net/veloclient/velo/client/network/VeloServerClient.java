@@ -318,14 +318,23 @@ public final class VeloServerClient {
 						+ " equipped=" + net.veloclient.velo.client.cosmetics.CapeManager.equipped().map(d -> d.id()).orElse("-")
 						+ " published=" + publishedCapeId(base, token));
 				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
-						"GATES wear: built=" + net.veloclient.velo.client.cosmetics.wear.WearManager.networkValue());
+						"GATES cape file: equipped=" + net.veloclient.velo.client.cosmetics.CapeManager.fileEquippedId()
+						+ " resolved=" + net.veloclient.velo.client.cosmetics.CapeManager.resolveLibraryId(
+								net.veloclient.velo.client.cosmetics.CapeManager.fileEquippedId())
+						+ " library=" + net.veloclient.velo.client.cosmetics.CapeManager.library().size());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES wear: built=" + net.veloclient.velo.client.cosmetics.wear.WearManager.networkValue()
+						+ " slots=" + net.veloclient.velo.client.cosmetics.wear.WearManager.equippedAll()
+						+ " catalog=" + net.veloclient.velo.client.cosmetics.wear.WearManager.all().size());
 				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
 						"GATES namestyle: ownEnabled=" + net.veloclient.velo.client.namestyle.NameStyles.ownEnabled()
 						+ " plus=" + net.veloclient.velo.client.namestyle.NameStyles.plus()
 						+ " own=" + net.veloclient.velo.client.namestyle.NameStyles.own().encode()
 						+ " networkValue=" + net.veloclient.velo.client.namestyle.NameStyles.networkValue());
 				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
-						"GATES emote: networkValue=" + net.veloclient.velo.client.emotes.Emotes.networkValue());
+						"GATES emote: networkValue=" + net.veloclient.velo.client.emotes.Emotes.networkValue()
+						+ " slot0=" + net.veloclient.velo.client.emotes.EmoteCatalog.slot(0)
+						+ " owned=" + net.veloclient.velo.client.emotes.EmoteCatalog.owned());
 			} catch (Throwable t) {
 				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("GATES failed: " + t);
 			}

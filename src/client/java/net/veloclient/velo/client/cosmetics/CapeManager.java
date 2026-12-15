@@ -190,6 +190,42 @@ public final class CapeManager {
 	}
 
 	/**
+	 * The library id for {@code wanted}: the id itself, the bundle imported for that Store item, or the id without its
+	 * "cape_" prefix. The launcher's Locker writes the Store item id ("cape_wildfire") while a Store bundle carries a
+	 * random id with the item in {@code sourceItemId} (launcher CapeLibrary.importAnimatedGif), so the raw value from
+	 * the file matched no bundle at all - run 49590715638 logged file-id=cape_wildfire library=63 inLibrary=false and
+	 * the cloak was neither drawn nor published. Null: nothing in the library answers to it.
+	 */
+	/** TEMPORARY INSTRUMENT (locker proof): the id the file names, before any resolution. */
+	public static String fileEquippedId() {
+		return equippedCapeId;
+	}
+
+	public static synchronized String resolveLibraryId(String wanted) {
+		if (wanted == null) {
+			return null;
+		}
+		if (LIBRARY.containsKey(wanted)) {
+			return wanted;
+		}
+		for (CapeDefinition definition : LIBRARY.values()) {
+			if (wanted.equals(definition.sourceItemId())) {
+				return definition.id();
+			}
+		}
+		String bare = CosmeticsIds.bare(wanted);
+		if (!bare.equals(wanted) && LIBRARY.containsKey(bare)) {
+			return bare;
+		}
+		for (CapeDefinition definition : LIBRARY.values()) {
+			if (bare.equals(definition.sourceItemId())) {
+				return definition.id();
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * The cloaks this account may wear. Bought Store cloaks are files in the one shared library, so without this a
 	 * second account listed (and "wore") the first one's purchases - nobody else saw them, the server refuses them.
 	 */
@@ -238,7 +274,7 @@ public final class CapeManager {
 	}
 
 	public static Optional<CapeDefinition> equipped() {
-		return Optional.ofNullable(equippedCapeId).map(LIBRARY::get).filter(CapeManager::usable);
+		return Optional.ofNullable(resolveLibraryId(equippedCapeId)).map(LIBRARY::get).filter(CapeManager::usable);
 	}
 
 	/** The Store catalog id of the equipped cape, if it's a purchased Store cape (see {@link CapeDefinition#sourceItemId()}) - what {@code VeloServerClient} publishes to a Velo Client server. */

@@ -138,7 +138,7 @@ bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;w
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;shot:locker-namestyle-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:2500;click:text:Off;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -443,11 +443,11 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   case "$cat" in
     wings) cfile=cosmetics-wings.json;; cloaks) cfile=cosmetics-cape.json;; auras) cfile=cosmetics-aura.json;;
     emotes) cfile=cosmetics-emotes.json;; killfx) cfile=cosmetics-killfx.json;; headwear|bodywear) cfile=cosmetics-wear.json;;
-    pets) cfile=cosmetics-pet.json;; shield) cfile=cosmetics-shield.json;; namestyle) cfile=name-style.json;;
+    pets) cfile=pets.json;; shield) cfile=cosmetics-shield.json;; namestyle) cfile=name-style.json;;
     *) cfile="";;
   esac
   if [ -n "$cfile" ] && [ -n "${cdir:-}" ]; then
-    say "FILE $cat ($cfile): $(head -c 200 "$cdir/$cfile" 2>/dev/null || echo 'not written')"
+    say "FILE $cat ($cfile): $(tr -d '\n' < "$cdir/$cfile" 2>/dev/null | head -c 600 || echo 'not written')"
   fi
   # A miss is attributed by the label it was looking for, not by a count between two polls: the tour runs ahead of
   # this loop, so a counter window blamed the emotes step for bodywear's miss in run 49410760949.
@@ -792,6 +792,27 @@ cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/de
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
 
 # ---- the one line that settles whether the game reads the file the launcher wrote
+# ---- the raw Locker state A wrote, in full: the id spelling is what every verdict above depends on
+acfg=$(dirname "$(grep -m1 -o 'wings-file=.*' "$work/logs/a-launcher.log" 2>/dev/null | sed 's/wings-file=//')")
+say "== A's Locker files as the launcher left them (dir: ${acfg:-unknown})"
+for f in cosmetics-cape.json cosmetics-wings.json cosmetics-aura.json cosmetics-wear.json cosmetics-killfx.json \
+         cosmetics-emotes.json cosmetics-shield.json name-style.json pets.json locker-show.json; do
+  if [ -n "$acfg" ] && [ -f "$acfg/$f" ]; then
+    printf 'LOCKERFILE %s: %s\n' "$f" "$(tr -d '\n' < "$acfg/$f")" >> "$proof"
+  else
+    printf 'LOCKERFILE %s: not written\n' "$f" >> "$proof"
+  fi
+done
+# one bundle's meta.json: what id a Store cloak's .velocape carries next to its item id
+capedir="$acfg/../capes"
+say "== capes folder: ${capedir}"
+if [ -d "$capedir" ]; then
+  say "CAPES count=$(ls "$capedir"/*.velocape 2>/dev/null | wc -l)"
+  ls "$capedir"/*.velocape 2>/dev/null | head -5 >> "$proof"
+  one=$(ls "$capedir"/*.velocape 2>/dev/null | head -1)
+  if [ -n "$one" ]; then unzip -p "$one" meta.json 2>/dev/null | head -c 300 >> "$proof"; echo >> "$proof"; fi
+fi
+
 say "== resolved cosmetics paths (game reads / launcher writes)"
 for side in A B; do
   f=$work/logs/$(echo "$side" | tr 'AB' 'ab')-latest.log
