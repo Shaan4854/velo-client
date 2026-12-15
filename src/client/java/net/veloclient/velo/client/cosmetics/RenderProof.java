@@ -45,7 +45,7 @@ public final class RenderProof {
 	private static void probe(net.minecraft.client.network.AbstractClientPlayerEntity p) {
 		//? if >=1.21.11 {
 		String who = p.getGameProfile().name();
-		java.util.UUID uuid = p.getUUID();
+		java.util.UUID uuid = p.getUuid();
 
 		// ---- cloak: the id the online list carries, then the bundle and the texture the renderer would draw
 		String capeId = net.veloclient.velo.client.network.VeloUserRegistry.capeIdFor(uuid, who);
