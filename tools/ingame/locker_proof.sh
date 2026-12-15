@@ -182,6 +182,10 @@ done
 
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
+  # The marker is written here, immediately before the launch, and the exact path the client resolves is printed:
+  # the game checks <gameDir>/velo/debug-wings and <gameDir>/velo/cape-debug.log is where the instruments write.
+  mkdir -p "$instA/velo" && : > "$instA/velo/debug-wings"
+  say "DEBUG marker A: $instA/velo/debug-wings exists=$([ -e "$instA/velo/debug-wings" ] && echo yes || echo no)"
   VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" VELO_DEBUG_WINGS=1 JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client -Dvelo.debugWings=true" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
@@ -523,6 +527,7 @@ if [ -n "$win" ]; then
     sleep 0.2
   done
   say "EMOTE burst frames: $(ls "$work"/emote-burst-*.png 2>/dev/null | wc -l)"
+  say "FEED right after the emote: $(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | head -c 400)"
   shot "emotes-playing-b.png" :98
   ef=$(best_frame "emotes-playing-b.png")
   if frame_ok "$ef" 2>/dev/null; then say "CAT emotes-animation FRAME ok - $(basename "$ef") $(frame_ok "$ef")"; else say "CAT emotes-animation FRAME black or missing - $(basename "$ef")"; fi
