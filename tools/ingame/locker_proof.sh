@@ -138,7 +138,7 @@ bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;w
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;nodes;click:text:RAINBOW;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -488,6 +488,18 @@ print(", ".join(sorted(u.get("username","?") for u in users)) or "EMPTY")')"
   fi
 done
 
+# ---- shield: its cosmetic tints the shield item itself, so A must hold one for B to see anything
+echo "give IngameA minecraft:shield 1" > "$work/server/cmd"; sleep 2
+say "SHIELD A given a shield: $(grep -iE 'Gave|shield' "$work/server/server.log" | tail -1 | cut -c1-140)"
+# select the slot it landed in, so the shield is in hand and its cosmetic can tint it
+aw2=$(DISPLAY=:99 xdotool search --name Minecraft | head -1)
+if [ -n "$aw2" ]; then
+  DISPLAY=:99 xdotool windowactivate --sync "$aw2" 2>/dev/null || true
+  for k in 1 2 3 4 5; do DISPLAY=:99 xdotool key "$k"; sleep 0.6; done
+  DISPLAY=:99 xdotool key 1; sleep 2
+fi
+shot "shield-holding-b.png" :98
+
 # ---- the Locker-clicked cape and the two wear slots need a heartbeat, so wait a full minute and read the feed
 say "FEED settle: waiting 65s for a heartbeat after the Locker clicks"
 sleep 65
@@ -620,8 +632,12 @@ done
 # ---- what each side logged about cosmetics, and the Worker's own answer
 for side in A B; do
   d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
-  [ -f "$d/velo/wings-debug.log" ] && cp "$d/velo/wings-debug.log" "$work/logs/$side-wings-debug.log" 2>/dev/null || true
-  [ -f "$d/velo/cape-debug.log" ] && cp "$d/velo/cape-debug.log" "$work/logs/$side-cape-debug.log" 2>/dev/null || true
+  # The game writes these under its own game dir, which is not always the instance folder this loop has: take any
+  # debug log found under the side's app dir, so a missing instrument is a real absence and not a wrong path.
+  for dbg in wings-debug cape-debug; do
+    found=$(find "$work/app$side" -name "$dbg.log" -type f 2>/dev/null | head -1)
+    [ -n "$found" ] && cp "$found" "$work/logs/$side-$dbg.log" 2>/dev/null
+  done
 done
 say "== the cosmetics art cache on each side"
 for side in A B; do
@@ -671,6 +687,28 @@ for side in A B; do
     say "realtime $side: NO GAME LOG"
   fi
 done
+# ---- PASS/FAIL for every online-visible category, from the feed the Worker actually serves
+final=$(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}")
+say "== ONLINE VISIBILITY PASS/FAIL (feed: $final)"
+python3 - "$final" <<'PYEOF' >> "$proof" 2>/dev/null || true
+import json,sys
+try: users=json.loads(sys.argv[1]).get("users",[])
+except Exception: users=[]
+u=users[0] if users else {}
+def line(cat, ok, why): print(("PASS " if ok else "FAIL ")+cat+": "+why)
+line("wings", bool(u.get("wingsId")), "wingsId="+str(u.get("wingsId")))
+line("cloak", bool(u.get("capeId")), "capeId="+str(u.get("capeId")))
+line("aura", bool(u.get("auraId")), "auraId="+str(u.get("auraId")))
+line("headwear", bool(u.get("wear")), "wear="+str(u.get("wear")))
+line("bodywear", bool(u.get("wear") and "," in str(u.get("wear"))), "wear="+str(u.get("wear"))+" (two slots = comma)")
+line("pet", bool(u.get("pet")), "pet="+str(u.get("pet")))
+line("namestyle", bool(u.get("nameStyle")), "nameStyle="+str(u.get("nameStyle")))
+line("emote", bool(u.get("emote")), "emote="+str(u.get("emote")))
+line("shield", bool(u.get("shield")), "shield="+str(u.get("shield")))
+print("INFO killfx: local-only by design, never in the feed")
+print("INFO badges: not an equipable look")
+PYEOF
+
 cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
 
