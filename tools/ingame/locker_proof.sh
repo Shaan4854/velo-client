@@ -134,7 +134,7 @@ auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orb
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Totem Shatter;wait:3500;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Sneakers;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;wait:2500;click:text:Sneakers;wait:3500;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
@@ -504,6 +504,14 @@ if [ -n "$win" ]; then
     echo "damage IngameB 40 minecraft:player_attack by IngameA" > "$work/server/cmd"
     sleep 3
   fi
+  for i in 1 2 3 4 5 6; do
+    DISPLAY=:99 import -window root "$work/burst-$i.png" 2>/dev/null || true
+    sleep 0.25
+  done
+  say "KILL burst frames: $(ls "$work"/burst-*.png 2>/dev/null | wc -l)"
+  for i in 1 2 3 4 5 6; do
+    [ -f "$work/burst-$i.png" ] && cp "$work/burst-$i.png" "$work/killfx-burst-$i.png"
+  done
   sleep 1
   shot "killfx-kill-a.png" :99
   sleep 1
