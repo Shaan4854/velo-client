@@ -134,7 +134,7 @@ auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orb
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Totem Shatter;wait:3500;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;wait:2500;nodes;shot:locker-bodywear-shoes;wait:1500;wait:2500;nodes;shot:locker-bodywear-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;wait:2500;click:text:Court Sneakers;wait:3500;shot:locker-bodywear-after;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
@@ -203,8 +203,15 @@ grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null || {
   die "B's client never reached the world"; }
 say "STAGE 3 PASS - B is in the world too"
 
+# Every gamerule command so far was rejected ("Incorrect argument for command") while difficulty, weather, time,
+# gamemode and tp all worked. Try the syntaxes and print which one the server accepts.
+for gv in "gamerule doImmediateRespawn true" "gamerule do_immediate_respawn true" "gamerule minecraft:doImmediateRespawn true"; do
+  before=$(grep -c "Incorrect argument" "$work/server/server.log" 2>/dev/null || true)
+  echo "$gv" > "$work/server/cmd"; sleep 1
+  after=$(grep -c "Incorrect argument" "$work/server/server.log" 2>/dev/null || true)
+  say "GAMERULE try [$gv] -> errors ${before:-0}->${after:-0} $(grep -iE 'gamerule|Game rule' "$work/server/server.log" | tail -1 | cut -c1-120)"
+done
 echo "gamerule doImmediateRespawn true" > "$work/server/cmd"; sleep 1
-echo "gamerule doImmediateRespawn" > "$work/server/cmd"; sleep 1
 say "KILL respawn rule: $(grep -iE 'doImmediateRespawn' "$work/server/server.log" | tail -2 | tr '\n' ' | ')"
 # B never leaves the death screen (a grabbed Minecraft window ignores synthetic clicks), so its last world frame is
 # taken here, before the kill, rather than after it.
@@ -633,8 +640,10 @@ grep 'lag_text' "$perf" 2>/dev/null >> "$proof" || say "(no node dump)"
 
 # ---- collect
 mkdir -p "$work/logs"
-la=$(find "$work/appA" -name latest.log -type f 2>/dev/null | head -1)
-lb=$(find "$work/appB" -name latest.log -type f 2>/dev/null | head -1)
+# The game's own log is the instance's logs/latest.log. `find | head -1` picked an older, 354-line startup log in
+# run 33, so every "Velo cape"/"Velo paths" line was missing from the artifact even though the client wrote them.
+la="$instA/logs/latest.log"; [ -f "$la" ] || la=$(find "$work/appA" -name latest.log -type f 2>/dev/null | head -1)
+lb="$instB/logs/latest.log"; [ -f "$lb" ] || lb=$(find "$work/appB" -name latest.log -type f 2>/dev/null | head -1)
 say "game logs: A=${la:-NONE} B=${lb:-NONE}"
 [ -n "$la" ] && cp "$la" "$work/logs/a-latest.log"
 [ -n "$lb" ] && cp "$lb" "$work/logs/b-latest.log"
