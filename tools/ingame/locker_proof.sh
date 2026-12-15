@@ -65,6 +65,7 @@ PY
   # The launcher drops velo/guide-pending into a new profile and the client opens its setup guide over the game about
   # 3 s after joining (GuideTrigger.java:32-37, :68-73). That panel is what covered the middle of every frame in runs
   # 49403158516 .. 49429767693 - not the launcher window. Remove the marker so the frame is the world.
+  mkdir -p "$inst/velo" && : > "$inst/velo/debug-wings" && printf 'PREPARE debug-wings marker written for %s\n' "$inst" >> "$proof"
   if [ -e "$inst/velo/guide-pending" ]; then
     rm -f "$inst/velo/guide-pending" && printf 'PREPARE guide-pending removed from %s/velo\n' "$inst" >> "$proof"
   else
@@ -133,7 +134,7 @@ auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orb
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
 killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
-bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
+bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:2000;click:text:Sandals;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
@@ -166,7 +167,7 @@ launch() { # name home display instance
   id=$(basename "$inst")
   HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
     VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
-    JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client -Dvelo.debugWings=true" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
+    VELO_DEBUG_WINGS=1 JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client -Dvelo.debugWings=true" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
   echo $!
 }
 
@@ -181,7 +182,7 @@ done
 
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
-  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client -Dvelo.debugWings=true" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
+  VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" VELO_DEBUG_WINGS=1 JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client -Dvelo.debugWings=true" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
 grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null || {
@@ -444,14 +445,27 @@ fi
 
 # ---- the kill effect needs a real kill: a sword in A's hand, B in front of it, clicks until B dies
 echo "== a kill for the kill effect"
-echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 2
-echo "tp IngameA 0.5 4 0.5 180 0" > "$work/server/cmd"; sleep 1
-echo "tp IngameB 0.5 4 -1.5 0 0" > "$work/server/cmd"; sleep 2
+# The earlier attempts never landed: both players were in creative (invulnerable) and the clicks were synthetic
+# events sent to the window, which GLFW ignores. Now both are in survival on the ground, A has a sword and resistance
+# so B cannot win the exchange, B is damaged down to a few hearts, and the clicks are real pointer clicks in the
+# middle of A's window.
+echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
+echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
+echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 1
+echo "tp IngameB 0.5 -60 -1.2 0 0" > "$work/server/cmd"; sleep 1
+echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 1
+echo "effect give IngameA resistance 120 4 true" > "$work/server/cmd"; sleep 1
+echo "effect give IngameA regeneration 120 2 true" > "$work/server/cmd"; sleep 1
+echo "damage IngameB 16" > "$work/server/cmd"; sleep 2
+say "KILL B health after the damage: $(grep -c 'IngameB' "$work/server/server.log" >/dev/null 2>&1 && echo see-server-log || echo -)"
 if [ -n "$win" ]; then
+  DISPLAY=:99 xdotool windowfocus "$win" 2>/dev/null || true
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+  DISPLAY=:99 xdotool mousemove 640 400 2>/dev/null || true
+  sleep 1
   for i in $(seq 1 40); do
-    DISPLAY=:99 xdotool click --window "$win" 1 2>/dev/null || true
-    sleep 0.6
+    DISPLAY=:99 xdotool click 1 2>/dev/null || true
+    sleep 0.5
     grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null && break
   done
   sleep 3
@@ -459,24 +473,16 @@ if [ -n "$win" ]; then
   kf=$(best_frame "killfx-kill-b.png")
   frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"
   if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
-    say "CAT killfx PASS - A killed B ($(grep -m1 'was slain by IngameA' "$work/server/server.log")) and B's frame was taken"
+    say "CAT killfx FIRED - $(grep -m1 'was slain by IngameA' "$work/server/server.log")"
+    say "CAT killfx FILE after the kill: $(head -c 200 "$cdir/cosmetics-killfx.json" 2>/dev/null || echo 'not written')"
+    say "CAT killfx WORKER after the kill: $(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}")"
   else
-    say "CAT killfx FAIL - no player kill happened (see server.log)"
+    say "CAT killfx NOT FIRED - no player kill in server.log"
+    say "CAT killfx last server lines: $(tail -5 "$work/server/server.log" | tr '\n' ' | ')"
   fi
 else
   say "CAT killfx SKIP - A's game window not found for the attack clicks"
 fi
-
-say "== nearest labels for every click that missed"
-python3 - "$perf" >> "$proof" <<'PY' 2>/dev/null || say "(could not compare labels)"
-import sys, re, difflib, pathlib
-lines = pathlib.Path(sys.argv[1]).read_text(errors="ignore").splitlines()
-labels = sorted({l.split("| ", 1)[1].strip() for l in lines if " lag_text " in l and "| " in l})
-missed = sorted({m.group(1).strip() for m in (re.search(r"lag_missing click:text:(.*)$", l) for l in lines) if m})
-for want in missed:
-    near = difflib.get_close_matches(want, labels, n=3, cutoff=0.3)
-    print("MISS %r -> nearest labels: %s" % (want, ", ".join(near) if near else "(no labels in the dump)"))
-PY
 
 # ---- final frames with the launcher gone: killing its window leaves the game as the only thing on the display
 echo "== final frames, launcher closed"
@@ -486,7 +492,11 @@ for side in a b; do
     DISPLAY=$disp xdotool windowkill "$w" 2>/dev/null || true
   done
 done
-sleep 4
+echo "gamemode creative IngameA" > "$work/server/cmd"; sleep 1
+echo "gamemode creative IngameB" > "$work/server/cmd"; sleep 1
+echo "tp IngameA 0.5 -60 0.5 180 0" > "$work/server/cmd"; sleep 1
+echo "tp IngameB 0.5 -60 -2.5 0 0" > "$work/server/cmd"; sleep 3
+sleep 2
 DISPLAY=:98 import -window root "$work/final-b.png" 2>/dev/null || true
 DISPLAY=:99 import -window root "$work/final-a.png" 2>/dev/null || true
 gshot "final-b.png" :98 || true

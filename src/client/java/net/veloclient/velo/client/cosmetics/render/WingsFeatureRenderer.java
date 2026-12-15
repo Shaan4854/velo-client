@@ -96,7 +96,19 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		String id = worn == null ? null : worn.id();
 		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
 		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
-		if (Boolean.getBoolean("velo.debugWings")) {
+		String wingsDebug = System.getProperty("velo.debugWings", System.getenv("VELO_DEBUG_WINGS"));
+		boolean debugOn = wingsDebug != null && !wingsDebug.isEmpty() && !"0".equals(wingsDebug) && !"false".equals(wingsDebug);
+		if (!debugOn) {
+			// The launcher builds the game's JVM arguments itself, so a flag set on the launcher JVM need not reach the
+			// game. A file in the game directory always does.
+			try {
+				debugOn = java.nio.file.Files.exists(net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir()
+						.resolve("velo").resolve("debug-wings"));
+			} catch (Throwable ignored) {
+				// no loader (unit tests): leave it off
+			}
+		}
+		if (debugOn) {
 			try {
 				String who = player != null ? player.getGameProfile().name() : "menu";
 				boolean showsNow = tag != null || menu || net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self);
