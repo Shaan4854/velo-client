@@ -505,8 +505,9 @@ if [ -n "$win" ]; then
   DISPLAY=:99 xdotool keydown b; sleep 1
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
   DISPLAY=:99 xdotool keyup b
+  # The pose is on B's screen, not A's: A performs it, B watches. Run 35 captured :99 and showed empty grass.
   for i in 1 2 3 4 5 6 7 8; do
-    DISPLAY=:99 import -window root "$work/emote-burst-$i.png" 2>/dev/null || true
+    DISPLAY=:98 import -window root "$work/emote-burst-$i.png" 2>/dev/null || true
     sleep 0.2
   done
   say "EMOTE burst frames: $(ls "$work"/emote-burst-*.png 2>/dev/null | wc -l)"

@@ -1,5 +1,6 @@
 package net.veloclient.velo.client.cosmetics;
 
+import net.veloclient.velo.client.cosmetics.CapeManager;
 import net.veloclient.velo.config.ConfigManager;
 import net.veloclient.velo.config.SharedFileState;
 import net.veloclient.velo.config.VeloPaths;
@@ -71,6 +72,10 @@ public final class LockerFileSync {
 			STATE.clear();
 			for (String name : FILES.keySet()) {
 				STATE.baseline(VeloPaths.accountConfig(name));
+				// TEMPORARY INSTRUMENT (locker proof): a baseline taken after the launcher already wrote the file
+				// swallows that write for good - this says which files were baselined and when.
+				CapeManager.capeDebug("baseline " + name + " exists=" + java.nio.file.Files.exists(VeloPaths.accountConfig(name))
+						+ " account=" + now + " started=" + started);
 			}
 			capesStamp = capesStamp();
 			// equips a launcher made while this game wasn't running (or for this account) switch their modules on now
@@ -88,7 +93,9 @@ public final class LockerFileSync {
 		}
 		boolean changed = false;
 		for (Map.Entry<String, Runnable> entry : FILES.entrySet()) {
-			if (STATE.changed(VeloPaths.accountConfig(entry.getKey()))) {
+			boolean moved = STATE.changed(VeloPaths.accountConfig(entry.getKey()));
+			if (moved) {
+				CapeManager.capeDebug("changed " + entry.getKey() + " -> reloading");
 				run(entry.getValue());
 				changed = true;
 			}

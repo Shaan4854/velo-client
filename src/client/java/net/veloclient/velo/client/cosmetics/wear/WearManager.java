@@ -161,6 +161,8 @@ public final class WearManager {
 
 	/** Changed in the launcher's Locker: read it again (never saves - the launcher wrote it). */
 	public static synchronized void reloadFromDisk() {
+		// TEMPORARY INSTRUMENT (locker proof): proves whether the watcher calls this at all for cosmetics-wear.json.
+		net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("WearManager.reloadFromDisk called");
 		loaded = false;
 		SLOTS_WORN.clear();
 		COLORS.clear();
