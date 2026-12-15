@@ -88,6 +88,9 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		capeDebug("loadLibrary read file-id=" + equippedCapeId + " library=" + LIBRARY.size()
+				+ " inLibrary=" + (equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId)))
+				+ " moduleOn=" + moduleOn("cape-cosmetics"));
 		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
 		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
 		try {
@@ -117,7 +120,22 @@ public final class CapeManager {
 		return LIBRARY.values().stream().anyMatch(def -> java.util.Objects.equals(def.sourceItemId(), itemId));
 	}
 
+	/** TEMPORARY INSTRUMENT (locker proof): the game's stdout is not captured by the launcher, so cape decisions go
+	 * to <gameDir>/velo/cape-debug.log, which the proof run copies into the artifact. Remove with the wings one. */
+	public static void capeDebug(String message) {
+		try {
+			java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+			java.nio.file.Files.createDirectories(dir);
+			java.nio.file.Files.writeString(dir.resolve("cape-debug.log"), message + System.lineSeparator(),
+					java.nio.charset.StandardCharsets.UTF_8,
+					java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+		} catch (Throwable ignored) {
+			// best effort
+		}
+	}
+
 	public static synchronized void loadLibrary() {
+		capeDebug("loadLibrary enter loaded=" + loaded);
 		if (loaded) {
 			return;
 		}
@@ -133,6 +151,7 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		capeDebug("reloadEquipped set file-id=" + equippedCapeId + " library=" + LIBRARY.size());
 		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
 		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
 		try {

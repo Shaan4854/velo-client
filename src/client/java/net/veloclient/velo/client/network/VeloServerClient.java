@@ -338,6 +338,9 @@ public final class VeloServerClient {
 		// profile or server auto-profile with the module off wiped the Locker's choice on every load.)
 		Optional<CapeDefinition> equipped = CapeManager.moduleOn("cape-cosmetics") ? CapeManager.equipped() : Optional.empty();
 		// TEMPORARY INSTRUMENT (locker proof run 31): which of the three gates stopped the cloak from being published.
+		net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("publishedCapeId moduleOn="
+				+ CapeManager.moduleOn("cape-cosmetics") + " equippedPresent=" + equipped.isPresent()
+				+ " id=" + equipped.map(d -> d.id() + "/" + d.sourceItemId()).orElse("-"));
 		try {
 			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape publish: moduleOn={} equippedPresent={} id={}",
 					CapeManager.moduleOn("cape-cosmetics"), equipped.isPresent(),

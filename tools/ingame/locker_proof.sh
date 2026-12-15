@@ -138,7 +138,7 @@ bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;w
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;nodes;click:text:RAINBOW;wait:3000;wait:2500;nodes;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -488,6 +488,14 @@ print(", ".join(sorted(u.get("username","?") for u in users)) or "EMPTY")')"
   fi
 done
 
+# ---- the Locker-clicked cape and the two wear slots need a heartbeat, so wait a full minute and read the feed
+say "FEED settle: waiting 65s for a heartbeat after the Locker clicks"
+sleep 65
+settle=$(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | head -c 500)
+say "FEED settle A: $settle"
+say "CAPE file after the Locker click: $(cat "$cdir/cosmetics-cape.json" 2>/dev/null || echo 'not written')"
+say "WEAR file after the Locker click: $(cat "$cdir/cosmetics-wear.json" 2>/dev/null || echo 'not written')"
+
 # ---- the emote needs the wheel: hold B, point at a slot, release
 echo "== emote wheel on A"
 win=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
@@ -496,7 +504,12 @@ if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
   DISPLAY=:99 xdotool keydown b; sleep 1
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
-  DISPLAY=:99 xdotool keyup b; sleep 3
+  DISPLAY=:99 xdotool keyup b
+  for i in 1 2 3 4 5 6 7 8; do
+    DISPLAY=:99 import -window root "$work/emote-burst-$i.png" 2>/dev/null || true
+    sleep 0.2
+  done
+  say "EMOTE burst frames: $(ls "$work"/emote-burst-*.png 2>/dev/null | wc -l)"
   shot "emotes-playing-b.png" :98
   ef=$(best_frame "emotes-playing-b.png")
   if frame_ok "$ef" 2>/dev/null; then say "CAT emotes-animation FRAME ok - $(basename "$ef") $(frame_ok "$ef")"; else say "CAT emotes-animation FRAME black or missing - $(basename "$ef")"; fi
@@ -607,6 +620,7 @@ done
 for side in A B; do
   d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
   [ -f "$d/velo/wings-debug.log" ] && cp "$d/velo/wings-debug.log" "$work/logs/$side-wings-debug.log" 2>/dev/null || true
+  [ -f "$d/velo/cape-debug.log" ] && cp "$d/velo/cape-debug.log" "$work/logs/$side-cape-debug.log" 2>/dev/null || true
 done
 say "== the cosmetics art cache on each side"
 for side in A B; do
