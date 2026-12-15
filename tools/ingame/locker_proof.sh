@@ -434,6 +434,16 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   # Camera: B has to SEE the item. In run 49 B stood behind A at a distance, so the phoenix wings covered the cloak and
   # the shield and the pet was off-frame - every frame was non-black and none of them showed the thing under test.
   # Cloak and wings are on A's back, so B goes behind A there; everything else is on the front.
+  # The cloak is a cloth plane lying on A's back and the phoenix wings are mounted on top of it: in runs 53 and 54 the
+  # wings were what the frame showed at every angle. For the cloak step only, the wings and the pet come off (written
+  # empty so the client publishes the change), the shot is taken, and both go back on afterwards.
+  if [ "$cat" = cloaks ] && [ -n "${cdir:-}" ]; then
+    printf '{}' > "$cdir/cosmetics-wings.json" 2>/dev/null || true
+    printf '{}' > "$cdir/pets.json" 2>/dev/null || true
+    say "CLOAK clear: wings and pet written empty in $cdir, waiting 20s for the publish"
+    sleep 20
+    say "CLOAK clear: A now $(curl -s "$BASE/v1/online" | jq -c --arg u "$uuidA" '[.users[]?|select((.uuid|gsub("-";""))==$u)|{wingsId,pet}]' 2>/dev/null)"
+  fi
   case "$cat" in
     cloaks) echo "execute at IngameA run tp IngameB ~2.3 ~ ~-2.3 45 0" > "$work/server/cmd";;
     wings)  echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
@@ -449,6 +459,11 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   sleep 18
   shot "$cat-b-late.png" :98
   shot "$cat-a.png" :99
+  if [ "$cat" = cloaks ] && [ -n "${cdir:-}" ]; then
+    printf '{"wingsId":"phoenix"}' > "$cdir/cosmetics-wings.json" 2>/dev/null || true
+    printf '{"pet":"ember"}' > "$cdir/pets.json" 2>/dev/null || true
+    say "CLOAK restore: wings and pet written back"
+  fi
   feed=$(curl -s "$BASE/v1/online")
   echo "$feed" > "$work/online-$cat.json"
   entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
@@ -567,19 +582,27 @@ say "WEAR file after the Locker click: $(cat "$cdir/cosmetics-wear.json" 2>/dev/
 
 # ---- the emote needs the wheel: hold B, point at a slot, release
 echo "== emote wheel on A"
-win=$(DISPLAY=:99 xdotool search --name "Minecraft" | head -1)
+wins=$(DISPLAY=:99 xdotool search --name "Minecraft" 2>/dev/null | tr '\n' ' ')
+say "A windows matching Minecraft: ${wins:-none}"
+for w in $wins; do say "  window $w: $(DISPLAY=:99 xdotool getwindowname "$w" 2>/dev/null)"; done
+# the game runs embedded in the launcher window, so the deepest match (highest id, created last) is the game's own
+win=$(echo "$wins" | awk '{print $NF}')
 say "A window: ${win:-none}"
 if [ -n "$win" ]; then
   DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
   # no window manager on Xvfb: windowactivate is a no-op, XSetInputFocus (windowfocus) is what GLFW needs to see keys
   DISPLAY=:99 xdotool windowfocus --sync "$win" 2>/dev/null || true
+  # getactivewindow reads _NET_ACTIVE_WINDOW, which no WM maintains here; getwindowfocus is the real input focus
   say "A active window: $(DISPLAY=:99 xdotool getactivewindow getwindowname 2>/dev/null || echo none)"
+  say "A input focus: $(DISPLAY=:99 xdotool getwindowfocus getwindowname 2>/dev/null || echo none)"
   # Windows on :99, so a wrong window title is visible instead of silently swallowing the key
   DISPLAY=:99 xdotool search --onlyvisible --name '.' getwindowname %@ 2>/dev/null | head -6 >> "$proof"
   # No window manager on Xvfb: focus follows the pointer, so the pointer has to be over A's window BEFORE the key is
   # sent. Runs 50 and 51 pressed B while the pointer was still off-window and no emote ever played.
   DISPLAY=:99 xdotool mousemove 640 400; sleep 1
   DISPLAY=:99 xdotool keydown b; sleep 1
+  # A's own screen right after the key: if the wheel is open it is in this frame, and if it is not the key never landed
+  DISPLAY=:99 import -window root "$work/wheel-a-open.png" 2>/dev/null || true
   # the wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel
   DISPLAY=:99 xdotool mousemove 700 300; sleep 1
   DISPLAY=:99 xdotool click 1; sleep 1
