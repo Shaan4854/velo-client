@@ -27,7 +27,7 @@ public final class RenderProof {
 	/** Client thread: what this client can resolve for the other players in its world. Every 20 ticks. */
 	public static void tick() {
 		//? if >=1.21.11 {
-		if (++ticks % 20 != 0) {
+		if (++ticks % 5 != 0) {
 			return;
 		}
 		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();

@@ -139,7 +139,7 @@ bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:Shoes;w
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember Drake;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
 shield | nav:locker;wait:6000;click:text:Shield;wait:2500;click:text:Lionheart;wait:3000;wait:2500;nodes;shot:locker-shield-after | 4000
 badges | nav:locker;wait:6000;click:text:Badges;wait:2500;click:text:Velo;wait:3000;wait:2500;nodes;shot:locker-badges-after | 4000
-namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;click:text:RAINBOW;wait:2500;click:text:Off;wait:2500;click:text:RAINBOW;wait:3000;wait:2500;shot:locker-namestyle-after | 4000
+namestyle | nav:locker;wait:6000;click:text:Name style;wait:2500;nodes;click:text:RAINBOW;wait:2500;click:text:Off;wait:2000;click:text:Show my name style;wait:2000;click:text:RAINBOW;wait:3000;wait:2500;shot:locker-namestyle-after | 4000
 TOUR
 
 # ---- the server
@@ -497,8 +497,12 @@ u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
 print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId","capeId","auraId","wear","pet","nameStyle","badge","emote","shield","online")}) if u else "A NOT IN THE COSMETICS ANSWER")
 ' 2>/dev/null)
   say "CAT $cat server-stored: $stored"
-  if [ "$cat" = "emotes" ] && grep -q '"wave"' "$cdir/cosmetics-emotes.json" 2>/dev/null; then
-    say "CAT emotes VERDICT: published (the file's slots contain wave)"
+  if [ "$cat" = "emotes" ] && grep -q '"emote"' "$work/online-emotes-playing.json" 2>/dev/null; then
+    say "CAT emotes VERDICT: published (A's /v1/online during the burst carries $(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(next((x.get("emote") for x in d.get("users",[]) if x.get("emote")), "none"))' "$work/online-emotes-playing.json" 2>/dev/null))"
+  elif [ "$cat" = "emotes" ] && grep -q '"wave"' "$cdir/cosmetics-emotes.json" 2>/dev/null; then
+    say "CAT emotes VERDICT: wheel slot holds wave, but no emote in /v1/online during the burst (it was not playing)"
   elif [ "$cat" = "bodywear" ]; then
     nslots=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("slots",{})))' "$cdir/cosmetics-wear.json" 2>/dev/null || echo 0)
     say "CAT bodywear VERDICT: the wear file holds ${nslots:-0} slot(s) - 1 means only the hat, so the bodywear click did not land"
@@ -563,7 +567,15 @@ if [ -n "$win" ]; then
     sleep 0.2
   done
   say "EMOTE burst frames: $(ls "$work"/emote-burst-*.png 2>/dev/null | wc -l)"
-  say "FEED right after the emote: $(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | head -c 400)"
+  say "FEED right after the emote (cosmetics/of): $(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | head -c 400)"
+  # the emote is only carried while it plays, and only in /v1/online (cosmetics/of has no emote field)
+  onlineNow=$(curl -s "$BASE/v1/online")
+  echo "$onlineNow" > "$work/online-emotes-playing.json"
+  say "ONLINE during the emote: $(echo "$onlineNow" | python3 -c 'import json,sys
+try: users=json.load(sys.stdin).get("users",[])
+except Exception: users=[]
+u=[x for x in users if str(x.get("uuid","")).replace("-","").lower()=="'"$uuidA"'"]
+print(json.dumps(u[0]) if u else "A NOT IN /v1/online")' 2>/dev/null | head -c 400)"
   shot "emotes-playing-b.png" :98
   ef=$(best_frame "emotes-playing-b.png")
   if frame_ok "$ef" 2>/dev/null; then say "CAT emotes-animation FRAME ok - $(basename "$ef") $(frame_ok "$ef")"; else say "CAT emotes-animation FRAME black or missing - $(basename "$ef")"; fi

@@ -515,6 +515,9 @@ public final class WingsManager {
 		StringBuilder out = new StringBuilder("model=").append(MODELS.containsKey(id) ? "ok" : "null");
 		out.append(" type=").append(type(id).isPresent() ? "ok" : "missing");
 		out.append(" failedRecent=").append(failedRecently(id));
+		out.append(" catalogLoaded=").append(net.veloclient.velo.client.cosmetics.CosmeticsCatalog.loaded());
+		out.append(" catalogItems=").append(net.veloclient.velo.client.cosmetics.CosmeticsCatalog.items().size());
+		out.append(" itemPresent=").append(net.veloclient.velo.client.cosmetics.CosmeticsCatalog.item(ITEM_PREFIX + id).isPresent());
 		if (!MODELS.containsKey(id)) {
 			String mesh = "cosmetics/wings/" + id + ".vmesh";
 			out.append(" remote=").append(net.veloclient.velo.client.cosmetics.RemoteAssets.remote(mesh));
