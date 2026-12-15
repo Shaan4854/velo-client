@@ -352,9 +352,16 @@ add("an unknown item is a 404", async () => {
   const r = await buy(t, { itemId: ITEM("nope") });
   return { pass: r.s === 404, detail: `${r.s}` };
 });
-add("the store catalog answers with a version", async () => {
+add("the store catalog answers with a version and reads discounts once", async () => {
   const r = await get("/v1/store/catalog");
-  return { pass: r.s === 200 && typeof r.j.catalogVersion === "number", detail: `${r.s}` };
+  await hook({ op: "counters", reset: true });
+  const cat = await get("/v1/store/catalog");
+  const c = await hook({ op: "counters" });
+  const items = (cat.j.items ?? []).length + (cat.j.bundles ?? []).length;
+  return {
+    pass: r.s === 200 && typeof r.j.catalogVersion === "number" && c.j.discountQueries === 1,
+    detail: `status ${r.s}, ${items} items+bundles, discounts SELECTs per catalog call ${c.j.discountQueries}`,
+  };
 });
 add("an admin price write bumps the catalog version", async () => {
   const before = (await get("/v1/store/catalog")).j.catalogVersion;

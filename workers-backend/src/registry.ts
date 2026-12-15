@@ -694,6 +694,11 @@ export class RegistryDO {
       case "catalog-version": {
         return json(200, { version: this.catalogVersion() });
       }
+      case "counters": {
+        const out = { discountQueries: this.discountQueries };
+        if (b.reset === true) this.discountQueries = 0;
+        return json(200, out);
+      }
       case "counts": {
         const c = (q: string): number => Number(this.sql.exec(q).toArray()[0]?.n ?? 0);
         return json(200, {
@@ -793,7 +798,11 @@ export class RegistryDO {
     return null;
   }
 
+  /** Rows-read instrumentation: one activeDiscounts() call is one SELECT over the discounts table. */
+  private discountQueries = 0;
+
   private activeDiscounts(now: number): Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }> {
+    this.discountQueries++;
     return this.sql.exec(
       `SELECT id, kind, item, category, percent, flat, starts, ends, label FROM discounts WHERE active = 1 AND starts <= ? AND ends > ?`, now, now,
     ).toArray().map((r) => ({
@@ -814,9 +823,9 @@ export class RegistryDO {
     return Math.max(0, Math.min(base, Math.round(price)));
   }
 
-  private bestPrice(itemId: string, category: string | null, base: number, now: number): { price: number; id: string | null; label: string | null; percent: number | null; endsAt: number | null; kind: string | null } {
+  private bestPrice(itemId: string, category: string | null, base: number, now: number, pool?: Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }>): { price: number; id: string | null; label: string | null; percent: number | null; endsAt: number | null; kind: string | null } {
     let best: { price: number; id: string; label: string; percent: number | null; endsAt: number; kind: string; cut: number } | null = null;
-    for (const d of this.activeDiscounts(now)) {
+    for (const d of pool ?? this.activeDiscounts(now)) {
       const applies = d.item !== null ? d.item === itemId : d.category !== null && category !== null && d.category === category;
       if (!applies) continue;
       const price = RegistryDO.priceAfter(base, d.percent, d.flat);
@@ -939,15 +948,15 @@ export class RegistryDO {
    * What this player pays for a bundle right now: the bundle price prorated to the items they do not own yet, capped at
    * what those items would cost on their own today, so a bundle can never be dearer than buying the rest separately.
    */
-  private bundleQuote(b: { id: string; items: string[]; price: number }, owned: Set<string>, now: number): { price: number; allOwned: boolean; remaining: string[]; full: number } {
-    const full = this.bestPrice(b.id, null, b.price, now).price;
+  private bundleQuote(b: { id: string; items: string[]; price: number }, owned: Set<string>, now: number, pool?: Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }>): { price: number; allOwned: boolean; remaining: string[]; full: number } {
+    const full = this.bestPrice(b.id, null, b.price, now, pool).price;
     const remaining = b.items.filter((i) => !owned.has(i));
     if (!remaining.length) return { price: 0, allOwned: true, remaining, full };
     const standalone = b.items.map((i) => this.basePriceOf(i) ?? 0);
     const total = standalone.reduce((a, x) => a + x, 0);
     const left = b.items.reduce((sum, i, k) => sum + (owned.has(i) ? 0 : standalone[k]), 0);
     const share = total > 0 ? Math.round((full * left) / total) : full;
-    const cap = remaining.reduce((sum, i) => sum + this.bestPrice(i, this.categoryOf(i), this.basePriceOf(i) ?? 0, now).price, 0);
+    const cap = remaining.reduce((sum, i) => sum + this.bestPrice(i, this.categoryOf(i), this.basePriceOf(i) ?? 0, now, pool).price, 0);
     return { price: Math.max(0, Math.min(share, cap)), allOwned: false, remaining, full };
   }
 
@@ -1173,13 +1182,16 @@ export class RegistryDO {
     if (!storeBody) throw new HttpError(503, "The store is unavailable right now - try again");
     const store = storeBody;
     this.syncDailyDeal(now);
+    // One SELECT for the whole catalog: this used to re-read the discounts table once per item, per bundle item and
+    // once per daily-deal item, which is what burned the Durable Objects rows-read budget.
+    const pool = this.activeDiscounts(now);
     const token = this.bearer(request);
     const session = token ? this.session(token) : null;
     const owned = session ? new Set(this.ownedItems(session.uuid)) : new Set<string>();
     const items = ((store.items ?? []) as Array<Record<string, unknown>>).map((raw) => {
       const id = String(raw.id ?? "");
       const base = this.basePriceOf(id) ?? Number(raw.price ?? 0);
-      const best = this.bestPrice(id, this.categoryOf(id), base, now);
+      const best = this.bestPrice(id, this.categoryOf(id), base, now, pool);
       return {
         ...raw,
         price: best.price,
@@ -1194,7 +1206,7 @@ export class RegistryDO {
       };
     });
     const bundles = this.allBundles().map((b) => {
-      const quote = this.bundleQuote(b, owned, now);
+      const quote = this.bundleQuote(b, owned, now, pool);
       // Never advertise a bundle above its parts: a legacy row (or a mis-set price) must not show a "was" price the
       // player could beat by buying the items one by one, and the shown price matches what storeBuy will charge.
       const partsTotal = b.items.reduce((a, item) => a + (this.basePriceOf(item) ?? 0), 0);
@@ -1210,7 +1222,7 @@ export class RegistryDO {
       day: deal.day, percent: deal.percent, startsAt: deal.startsAt, endsAt: deal.endsAt,
       items: deal.items.map((id) => {
         const base = this.basePriceOf(id) ?? 0;
-        return { id, originalPrice: base, price: this.bestPrice(id, this.categoryOf(id), base, now).price, owned: owned.has(id) };
+        return { id, originalPrice: base, price: this.bestPrice(id, this.categoryOf(id), base, now, pool).price, owned: owned.has(id) };
       }),
     };
     return json(200, { ...store, items, bundles, dailyDeal, serverTime: now, catalogVersion: this.catalogVersion() }, { "cache-control": "private, no-store" });
