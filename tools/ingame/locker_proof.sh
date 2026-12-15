@@ -199,6 +199,13 @@ say "STAGE 2 PASS - A is in the world"
 say "JARS gamejars: $(ls -l "$GAMEJARS"/1.21.11.jar 2>/dev/null | awk '{print $5}') bytes md5=$(md5sum "$GAMEJARS"/1.21.11.jar 2>/dev/null | cut -d' ' -f1)"
 for j in "$instA"/mods/*.jar; do [ -f "$j" ] && say "JARS instance A: $(basename "$j") $(stat -c%s "$j") bytes md5=$(md5sum "$j" | cut -d' ' -f1)"; done
 
+# Gemini's review 2026-12-15: a feed that says A wears a cloak is not proof B can draw one, and a file already in B's
+# cache would hide a broken fetch. Empty B's art cache right before its launcher starts, print the count, and let the
+# client's own FETCH lines in render-proof.log show what it pulled over the network afterwards.
+cacheB="$work/appB/.velo-client/cache/cosmetics"
+rm -rf "$cacheB"
+say "CACHE B emptied before launch: $cacheB files=$(find "$cacheB/files" -type f 2>/dev/null | wc -l) catalog=$([ -f "$cacheB/catalog.json" ] && echo present || echo none)"
+
 pidB=$(launch IngameB "$work/appB" :98 "$instB")
 say "B launcher pid $pidB"
 for i in $(seq 1 60); do grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
@@ -452,6 +459,17 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   else
     say "CAT $cat FRAME black or missing - $(basename "$bframe")"
   fi
+  # Gemini's review: the Worker storing it is not B seeing it. B's own client logs, per category, what it resolved for
+  # A's player (RenderProof.java: the same accessors the renderers call, on the client thread, with A in the world).
+  case "$cat" in
+    cloaks) rcat=cloak;; auras) rcat=aura;; pets) rcat=pet;; emotes) rcat=emote;; *) rcat=$cat;;
+  esac
+  rplog=$(find "$work/appB" -name render-proof.log -type f 2>/dev/null | head -1)
+  if [ -n "$rplog" ]; then
+    say "CAT $cat RENDER($rcat): $(grep "RENDER $rcat " "$rplog" | tail -1 || true)"
+  else
+    say "CAT $cat RENDER($rcat): NO render-proof.log under $work/appB"
+  fi
   # /v1/online dropped the shield field in run 49415003917 while /v1/cosmetics/of had it, so the verdict reads the
   # Worker's cosmetics answer, which is the authority on what A wears.
   stored=$(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | python3 -c 'import json,sys
@@ -639,7 +657,7 @@ for side in A B; do
   d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
   # The game writes these under its own game dir, which is not always the instance folder this loop has: take any
   # debug log found under the side's app dir, so a missing instrument is a real absence and not a wrong path.
-  for dbg in wings-debug cape-debug; do
+  for dbg in wings-debug cape-debug render-proof; do
     found=$(find "$work/app$side" -name "$dbg.log" -type f 2>/dev/null | head -1)
     [ -n "$found" ] && cp "$found" "$work/logs/$side-$dbg.log" 2>/dev/null
     # The game's own game dir is not necessarily the instance folder: search the whole disk and say where it landed.
@@ -724,6 +742,34 @@ line("shield", bool(u.get("shield")), "shield="+str(u.get("shield")))
 print("INFO killfx: local-only by design, never in the feed")
 print("INFO badges: not an equipable look")
 PYEOF
+
+# ---- RENDER PROOF: what B's own client resolved for A, per category (Gemini: JSON sync alone is not enough)
+rplog=$(find "$work/appB" -name render-proof.log -type f 2>/dev/null | head -1)
+say "== RENDER PROOF on B (log: ${rplog:-none})"
+if [ -z "$rplog" ]; then
+  say "RENDER FAIL - B wrote no render-proof.log, so nothing about B's own client was observed"
+else
+  grep -E '^(RENDER|FETCH) ' "$rplog" | tail -60 >> "$proof"
+  say "RENDER fetches on B: $(grep -c '^FETCH ' "$rplog" 2>/dev/null || echo 0) file(s), $(grep -c 'watermarked=true' "$rplog" 2>/dev/null || echo 0) watermarked stand-in(s)"
+  python3 - "$rplog" <<'PYEOF' >> "$proof" 2>/dev/null || true
+import sys,re
+by={}
+for line in open(sys.argv[1],errors="ignore"):
+    m=re.match(r"RENDER (\S+) who=(\S+) (.*)", line.strip())
+    if m: by[(m.group(1),m.group(2))]=m.group(3)
+for cat in ["cloak","wings","aura","headwear","bodywear","pet","shield","namestyle","emote"]:
+    hits=[(w,st) for (c,w),st in by.items() if c==cat]
+    good=[(w,st) for w,st in hits if "RESOLVED" in st]
+    if good:
+        print("RENDER PASS %s: %s" % (cat, good[-1][1]))
+    elif hits:
+        print("RENDER FAIL %s: %s" % (cat, hits[-1][1]))
+    else:
+        print("RENDER FAIL %s: B logged no line for it (A never had one equipped while B looked, or the probe never ran)" % cat)
+print("RENDER N/A killfx: local-only by design - the killer's own client plays the effect, it is never sent to anyone")
+print("RENDER N/A badges: not an equipable look (the name badge follows Velo+/OG, not a Locker item)")
+PYEOF
+fi
 
 cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true

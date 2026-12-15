@@ -57,6 +57,8 @@ public final class LockerFileSync {
 	/** Client tick: try-on previews every tick, the files every 10 ticks (a few stat calls). */
 	public static void tick() {
 		CosmeticPreviews.tick();
+		// TEMPORARY INSTRUMENT (locker proof): what this client can resolve for the other players it can see.
+		RenderProof.tick();
 		if (++ticks % 10 != 0) {
 			return;
 		}
@@ -132,13 +134,42 @@ public final class LockerFileSync {
 		}
 		if (STATE.changed(VeloPaths.accountConfig(fileName))) {
 			run(reload);
-			changedOutside();
+			// Gemini's review 2026-12-15: pull() runs on heartbeat()'s thread as well as on the client thread. Reading
+			// the file again is fine anywhere; the screen check and the window redraw are not - they go to the client
+			// thread. And a heartbeat that pulled is about to send the new state itself, so no second sync is queued.
+			if (onClientThread()) {
+				changedOutside();
+			} else {
+				changedOutsideLater();
+			}
 		}
+	}
+
+	private static boolean onClientThread() {
+		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();
+		return client == null || client.isOnThread();
 	}
 
 	private static void changedOutside() {
 		net.veloclient.velo.client.network.VeloServerClient.syncSoon();
-		// an open Locker (or other Locker-type window) redraws its "equipped" marks
+		redrawLocker();
+		refreshWalletIfStale();
+	}
+
+	/** The UI half of {@link #changedOutside()} for a caller on a background thread (the heartbeat). */
+	private static void changedOutsideLater() {
+		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();
+		if (client == null) {
+			return;
+		}
+		client.execute(() -> {
+			redrawLocker();
+			refreshWalletIfStale();
+		});
+	}
+
+	/** An open Locker (or other Locker-type window) redraws its "equipped" marks. Client thread only. */
+	private static void redrawLocker() {
 		if (net.veloclient.velo.client.util.ClientCompat.currentScreen() instanceof net.veloclient.velo.client.gui.window.VeloWindow window) {
 			try {
 				window.lockerChangedOutside();
@@ -146,12 +177,17 @@ public final class LockerFileSync {
 				net.veloclient.velo.VeloClient.LOGGER.debug("Locker redraw failed", e);
 			}
 		}
-		// Bought or granted in the launcher while the game runs: the wallet the game loaded at sign-in doesn't list it,
-		// and every "do you own it" check (what's drawn on you, what's sent to others) would hide it. At most every 3 s.
+	}
+
+	/**
+	 * Bought or granted in the launcher while the game runs: the wallet the game loaded at sign-in doesn't list it, and
+	 * every "do you own it" check (what's drawn on you, what's sent to others) would hide it. At most every 3 s.
+	 */
+	private static void refreshWalletIfStale() {
 		long time = System.currentTimeMillis();
 		if (time - lastWalletAsk > 3_000 && net.veloclient.velo.client.network.VeloServerClient.sessionToken() != null) {
 			lastWalletAsk = time;
-			net.veloclient.velo.client.network.StoreClient.refreshWallet();
+			net.veloclient.velo.client.store.StoreClient.refreshWallet();
 		}
 	}
 

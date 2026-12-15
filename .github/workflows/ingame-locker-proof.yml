@@ -79,16 +79,28 @@ jobs:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
         run: |
           cd workers-backend
-          npm ci --silent 2>/dev/null || npm install --silent
+          npm ci --no-audit --no-fund
+          echo "wrangler: $(npx wrangler --version 2>&1 | tail -1)"
+          # wrangler.toml serves the art from ./public, which is gitignored (Cloudflare uploads that tree as static
+          # assets). Without it `wrangler dev` exits during startup: run 49572505437 failed exactly there, and the old
+          # `tail -5` printed wrangler's closing lines instead of the reason. Build it, and print the whole log on failure.
+          node scripts/build-assets.mjs
+          echo "local worker asset files: $(find public/v1/assets/file -type f 2>/dev/null | wc -l)"
           # the harness's own admin calls (wallet, plus, catalog seed) go to the same local Worker, so it needs the key
           nohup npx wrangler dev --port 8787 --ip 127.0.0.1 --var "ADMIN_TOKEN:${ADMIN_TOKEN:-local-dev-token-0123456789}" > /tmp/workerd.log 2>&1 &
-          for i in $(seq 1 60); do
+          health=""
+          for i in $(seq 1 90); do
             sleep 2
-            code=$(curl -s -o /dev/null -w '%{http_code}' -A "velo-ci" --max-time 3 http://127.0.0.1:8787/v1/health || true)
-            [ "$code" = "200" ] && break
+            health=$(curl -s -A velo-ci --max-time 3 http://127.0.0.1:8787/v1/health || true)
+            if [ -n "$health" ]; then break; fi
           done
-          echo "local worker health: $(curl -s -A velo-ci --max-time 5 http://127.0.0.1:8787/v1/health)"
-          tail -5 /tmp/workerd.log
+          echo "local worker health: $health"
+          if [ -z "$health" ]; then
+            echo "=== workerd.log (whole file: wrangler's own reason for exiting) ==="
+            cat /tmp/workerd.log
+            exit 1
+          fi
+          echo "local worker assets index: $(curl -s -A velo-ci --max-time 5 http://127.0.0.1:8787/v1/assets/index | head -c 160)"
 
       - name: The Locker proof
         shell: bash

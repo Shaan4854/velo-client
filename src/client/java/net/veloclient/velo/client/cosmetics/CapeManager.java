@@ -88,6 +88,21 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		// Gemini's review 2026-12-15: the launcher can import a Store cloak after this game loaded its library, and then
+		// the file names an id no bundle in LIBRARY carries - LIBRARY.get(id) is null, so the cloak is neither drawn nor
+		// published even though the file is on disk. Pick the new bundles up, and read the whole library again if the id
+		// is still unknown.
+		if (equippedCapeId != null && LIBRARY.values().stream().noneMatch(d -> d.id().equals(equippedCapeId))) {
+			int adopted = adoptNewBundles();
+			capeDebug("reloadEquipped adopted " + adopted + " new bundle(s) for id=" + equippedCapeId
+					+ " library=" + LIBRARY.size()
+					+ " inLibrary=" + LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId)));
+			if (LIBRARY.values().stream().noneMatch(d -> d.id().equals(equippedCapeId))) {
+				loaded = false;
+				loadLibrary();
+				return;
+			}
+		}
 		capeDebug("loadLibrary read file-id=" + equippedCapeId + " library=" + LIBRARY.size()
 				+ " inLibrary=" + (equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId)))
 				+ " moduleOn=" + moduleOn("cape-cosmetics"));
@@ -108,16 +123,27 @@ public final class CapeManager {
 	 * restored a freshly granted cloak and it showed up twice (1.5.1.1).
 	 */
 	public static synchronized boolean adoptFromDisk(String itemId) {
+		adoptNewBundles();
+		return LIBRARY.values().stream().anyMatch(def -> java.util.Objects.equals(def.sourceItemId(), itemId));
+	}
+
+	/** Reads every .velocape in the capes folder that isn't in {@link #LIBRARY} yet; the number added. */
+	private static int adoptNewBundles() {
 		java.util.Set<Path> known = new java.util.HashSet<>();
 		LIBRARY.values().forEach(def -> known.add(def.bundleFile()));
+		int added = 0;
 		try (var files = Files.list(VeloPaths.capes())) {
 			for (Path file : files.filter(p -> p.toString().endsWith(".velocape") && !known.contains(p)).toList()) {
-				readBundleMetadata(file).ifPresent(def -> LIBRARY.put(def.id(), def));
+				var definition = readBundleMetadata(file).orElse(null);
+				if (definition != null) {
+					LIBRARY.put(definition.id(), definition);
+					added++;
+				}
 			}
 		} catch (IOException ignored) {
 			// nothing new
 		}
-		return LIBRARY.values().stream().anyMatch(def -> java.util.Objects.equals(def.sourceItemId(), itemId));
+		return added;
 	}
 
 	/** TEMPORARY INSTRUMENT (locker proof): the game's stdout is not captured by the launcher, so cape decisions go

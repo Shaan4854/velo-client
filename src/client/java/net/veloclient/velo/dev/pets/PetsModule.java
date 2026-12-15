@@ -106,6 +106,40 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		}
 		npcPets = Map.copyOf(m);
 	}
+	/**
+	 * TEMPORARY INSTRUMENT (locker proof, Gemini's review 2026-12-15): the pet someone else wears, from the online list,
+	 * and whether its art resolved on this client - the same model and textures {@link PetRenderer} draws from. Lives
+	 * here because {@link PetModel}'s fields are package-private. Remove with the other instruments.
+	 */
+	public static String artStatus(java.util.UUID uuid) {
+		String id = remotePetFor(uuid);
+		if (id == null) {
+			return "none";
+		}
+		PetModel model = PetModel.load(id);
+		if (model == null) {
+			return "id=" + id + " MISSING model";
+		}
+		int missing = 0;
+		for (String path : model.textures) {
+			if (net.veloclient.velo.client.cosmetics.RemoteAssets.texture(path, false) == null) {
+				missing++;
+			}
+		}
+		return "id=" + id + (missing > 0 ? " MISSING textures=" + missing + "/" + model.textures.length
+				: " RESOLVED textures=" + model.textures.length);
+	}
+
+	/** The pet id the online list gives someone else (null: no pet). */
+	public static String remotePetFor(java.util.UUID uuid) {
+		if (uuid == null) {
+			return null;
+		}
+		String key = uuid.toString().replace("-", "").toLowerCase(java.util.Locale.ROOT);
+		String id = remotePets.get(key);
+		return id != null ? id : npcPets.get(key);
+	}
+
 	private static final Map<String, PetBrain> REMOTE_BRAINS = new HashMap<>();
 	private static final Map<String, Long> REMOTE_LAST = new HashMap<>();
 	/** Performance: other players' pets only this close, and at most this many at once (the nearest). */

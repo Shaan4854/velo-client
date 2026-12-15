@@ -269,6 +269,9 @@ public final class CosmeticsCatalog {
 				if (!lowRes) {
 					Files.deleteIfExists(preview);
 				}
+				// TEMPORARY INSTRUMENT (locker proof): the proof run empties B's art cache before launch, so a line here is
+				// a file this client pulled over the network - the answer to "a cached .preview passed silently".
+				RenderProof.fetch(sha256, lowRes, bytes.length, target.getFileName().toString());
 				pending.remove(sha256);
 				version++;
 				// An owned server-only cape can be put in the library now.
