@@ -94,6 +94,8 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		WingsManager.Worn worn = tag != null ? tag.worn() : self ? WingsManager.wornByLocalPlayer()
 				: WingsManager.parseNetworkValue(net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(player.getUuid(), player.getGameProfile().name()));
 		String id = worn == null ? null : worn.id();
+		// the art of a worn pair is remote since 652548e4; ask for it here, for us and for every player we draw
+		net.veloclient.velo.client.cosmetics.CosmeticsArt.ensure("wings_", id);
 		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
 		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
 		String wingsDebug = System.getProperty("velo.debugWings", System.getenv("VELO_DEBUG_WINGS"));
