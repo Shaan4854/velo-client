@@ -170,6 +170,15 @@ launch() { # name home display instance
   echo $!
 }
 
+for side in A B; do
+  d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
+  if [ -e "$d/velo/guide-pending" ]; then
+    say "GUIDE $side marker STILL PRESENT at $d/velo/guide-pending - the setup guide will cover the frames"
+  else
+    say "GUIDE $side marker gone before launch ($d/velo)"
+  fi
+done
+
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
   VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
   VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
@@ -209,6 +218,14 @@ for side in a b; do
   [ -n "$f" ] && say "SERVER $side: $(grep -oE 'https?://[a-z0-9.-]*workers\.dev|https://api\.velo-client\.com' "$f" 2>/dev/null | sort -u | tr '\n' ' ')"
 done
 say "STAGE 4 PASS - both in survival, B two blocks behind A (B sees A's back)"
+for side in A B; do
+  d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
+  if [ -e "$d/velo/guide-pending" ]; then
+    say "GUIDE $side marker came BACK after the join ($d/velo/guide-pending)"
+  else
+    say "GUIDE $side marker gone after the join"
+  fi
+done
 
 # ---- GATE: the whole run is worthless if the clients are not on $BASE. Check before spending 20 more minutes.
 sleep 20
@@ -235,7 +252,7 @@ else
   probe() { # <label> <file> <json>
     printf '%s' "$3" > "$cdir/$2" 2>/dev/null || { say "TRACK1 $1 FAIL - could not write $cdir/$2"; return; }
     say "TRACK1 wrote $2 = $3"
-    sleep 14
+    sleep 20
     feed=$(curl -s "$BASE/v1/online")
     echo "$feed" > "$work/online-$1.json"
     entry=$(echo "$feed" | jq -c --arg u "$uuidA" '.users[]? | select((.uuid|gsub("-";""))==$u)' 2>/dev/null)
@@ -331,7 +348,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   for i in $(seq 1 90); do grep -q "lag_step $cat" "$perf" 2>/dev/null && break; sleep 2; done
   if ! grep -q "lag_step $cat" "$perf" 2>/dev/null; then say "CAT $cat SKIP - the tour never reached this step"; continue; fi
   missed_before=$(grep -c "lag_missing" "$perf" 2>/dev/null || true); missed_before=${missed_before:-0}
-  sleep 14
+  sleep 20
   shot "$cat-b.png" :98
   sleep 18
   shot "$cat-b-late.png" :98
@@ -449,6 +466,17 @@ if [ -n "$win" ]; then
 else
   say "CAT killfx SKIP - A's game window not found for the attack clicks"
 fi
+
+say "== nearest labels for every click that missed"
+python3 - "$perf" >> "$proof" <<'PY' 2>/dev/null || say "(could not compare labels)"
+import sys, re, difflib, pathlib
+lines = pathlib.Path(sys.argv[1]).read_text(errors="ignore").splitlines()
+labels = sorted({l.split("| ", 1)[1].strip() for l in lines if " lag_text " in l and "| " in l})
+missed = sorted({m.group(1).strip() for m in (re.search(r"lag_missing click:text:(.*)$", l) for l in lines) if m})
+for want in missed:
+    near = difflib.get_close_matches(want, labels, n=3, cutoff=0.3)
+    print("MISS %r -> nearest labels: %s" % (want, ", ".join(near) if near else "(no labels in the dump)"))
+PY
 
 # ---- final frames with the launcher gone: killing its window leaves the game as the only thing on the display
 echo "== final frames, launcher closed"
