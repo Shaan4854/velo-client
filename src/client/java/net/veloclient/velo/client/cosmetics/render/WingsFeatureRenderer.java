@@ -40,6 +40,28 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	private static final java.util.Map<String, String> WINGS_DEBUG_SEEN = new java.util.concurrent.ConcurrentHashMap<>();
 	/** TEMPORARY INSTRUMENT (locker proof run 26): one "renderer alive" line per session. Remove. */
 	private static volatile boolean ALIVE_LOGGED;
+	/** TEMPORARY INSTRUMENT (locker proof run 27): writes to <gameDir>/velo/wings-debug.log, at most once a second. */
+	private static final java.util.Map<String, Long> DEBUG_AT = new java.util.concurrent.ConcurrentHashMap<>();
+
+	static void wingsDebug(String message) {
+		long now = System.currentTimeMillis();
+		String kind = message.length() > 40 ? message.substring(0, 40) : message;
+		Long last = DEBUG_AT.get(kind);
+		if (last != null && now - last < 1000L) {
+			return;
+		}
+		DEBUG_AT.put(kind, now);
+		try {
+			java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+			java.nio.file.Files.createDirectories(dir);
+			java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
+					"[VELO WINGS DEBUG] " + message + System.lineSeparator(),
+					java.nio.charset.StandardCharsets.UTF_8,
+					java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+		} catch (Throwable ignored) {
+			// best effort
+		}
+	}
 	private float[][] scratch;
 
 	private float[][] posed(int key, WingModel model, WingAnimator.Pose pose, WingsManager.Worn worn, float offsetY) {
@@ -81,7 +103,11 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	public void render(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue, int light,
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
+		// ===== TEMPORARY INSTRUMENT (locker proof run 27): the first call, and every early return, go to the log, so
+		// "the file is missing" can no longer mean two different things. Remove with the rest. =====
+		wingsDebug("enter state.id=" + state.id + " invisible=" + state.invisible + " world=" + (client.world != null));
 		if (state.invisible) {
+			wingsDebug("return: state.invisible for " + state.id);
 			return;
 		}
 		// The title screen's menu avatar has no entity: it's you, standing still.
@@ -89,28 +115,13 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		net.minecraft.entity.player.PlayerEntity player = menu || client.world == null ? null
 				: client.world.getEntityById(state.id) instanceof net.minecraft.entity.player.PlayerEntity p ? p : null;
 		if (player == null && !menu) {
+			wingsDebug("return: no player entity for state.id=" + state.id);
 			return;
 		}
 		boolean self = menu || player == client.player;
 		net.veloclient.velo.client.cosmetics.wings.WingsPreview.Tag tag = net.veloclient.velo.client.cosmetics.wings.WingsPreview.get(state);
 		WingsManager.Worn worn = tag != null ? tag.worn() : self ? WingsManager.wornByLocalPlayer()
 				: WingsManager.parseNetworkValue(net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(player.getUuid(), player.getGameProfile().name()));
-		// ===== TEMPORARY INSTRUMENT (locker proof run 26): prove the renderer runs at all, once, before any gate. =====
-		if (!ALIVE_LOGGED) {
-			ALIVE_LOGGED = true;
-			try {
-				java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
-				java.nio.file.Files.createDirectories(dir);
-				java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
-						"[VELO WINGS DEBUG] renderer alive; gameDir=" + net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir()
-								+ " marker=" + java.nio.file.Files.exists(dir.resolve("debug-wings"))
-								+ System.lineSeparator(),
-						java.nio.charset.StandardCharsets.UTF_8,
-						java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
-			} catch (Throwable ignored) {
-				// best effort
-			}
-		}
 		String id = worn == null ? null : worn.id();
 		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
 		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
