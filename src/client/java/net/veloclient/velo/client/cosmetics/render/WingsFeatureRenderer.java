@@ -122,9 +122,21 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 				String modelState = (modelNow == null ? "model=NULL" : "model=ok");
 				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + modelState;
 				if (!key.equals(WINGS_DEBUG_SEEN.put(who, key))) {
-					System.out.println("[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
+					String line = "[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
 							+ " shows=" + showsNow + " type=" + (typeNow == null ? "none" : typeNow.id())
-							+ " mesh=" + mesh + " file=" + have + " " + modelState);
+							+ " mesh=" + mesh + " file=" + have + " " + modelState;
+					System.out.println(line);
+					// The launcher starts the game as its own process and nothing captures that process's stdout, so the
+					// line also goes to a file in the game directory, which the proof run copies into the artifact.
+					try {
+						java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+						java.nio.file.Files.createDirectories(dir);
+						java.nio.file.Files.writeString(dir.resolve("wings-debug.log"), line + System.lineSeparator(),
+								java.nio.charset.StandardCharsets.UTF_8,
+								java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+					} catch (Throwable ignored) {
+						// best effort: the print still happened
+					}
 				}
 			} catch (Throwable t) {
 				System.out.println("[VELO WINGS DEBUG] failed: " + t);

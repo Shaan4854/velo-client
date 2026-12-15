@@ -203,6 +203,9 @@ grep -q 'IngameB joined the game' "$work/server/server.log" 2>/dev/null || {
   die "B's client never reached the world"; }
 say "STAGE 3 PASS - B is in the world too"
 
+echo "gamerule doImmediateRespawn true" > "$work/server/cmd"; sleep 1
+echo "gamerule doImmediateRespawn" > "$work/server/cmd"; sleep 1
+say "KILL respawn rule: $(grep -E 'Gamerule doImmediateRespawn' "$work/server/server.log" | tail -1)"
 echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 # Run 49398965204 lost both players to fall damage mid-proof ("IngameA fell from a high place") because they were
@@ -279,10 +282,8 @@ else
   say "A's game window not found: its own checkpoint will be a first-person frame"
 fi
 
-gm() { # label - prints both players' gamemode (0 survival, 1 creative) from the server's own answer
-  echo "data get entity IngameA playerGameType" > "$work/server/cmd"; sleep 0.8
-  echo "data get entity IngameB playerGameType" > "$work/server/cmd"; sleep 0.8
-  say "GAMEMODE $1: $(grep -E 'playerGameType' "$work/server/server.log" 2>/dev/null | tail -2 | tr '\n' ' | ')"
+gm() { # label - the server's own acknowledgement of the last gamemode changes
+  say "GAMEMODE $1: $(grep -E 'game mode to|playerGameType' "$work/server/server.log" 2>/dev/null | tail -2 | tr '\n' ' | ')"
 }
 
 shot() { # name display
@@ -459,7 +460,7 @@ echo "== a kill for the kill effect"
 echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 echo "tp IngameA 0.5 -60 0.5 0 0" > "$work/server/cmd"; sleep 1
-echo "tp IngameB 0.5 -60 -1.2 0 0" > "$work/server/cmd"; sleep 1
+echo "tp IngameB 0.5 -60 1.5 180 0" > "$work/server/cmd"; sleep 1
 echo "item replace entity IngameA weapon.mainhand with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "item replace entity IngameA hotbar.0 with diamond_sword" > "$work/server/cmd"; sleep 1
 echo "effect give IngameA resistance 120 4 true" > "$work/server/cmd"; sleep 1
@@ -521,13 +522,17 @@ for f in final-b.png final-a.png; do
 done
 
 # ---- what each side logged about cosmetics, and the Worker's own answer
+for side in A B; do
+  d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
+  [ -f "$d/velo/wings-debug.log" ] && cp "$d/velo/wings-debug.log" "$work/logs/$side-wings-debug.log" 2>/dev/null || true
+done
 say "== the wings debug lines (temporary instrument)"
 # The game is a child of the launcher: its System.out goes to the launcher's own stdout file, not to a log the
 # workflow uploads. Bring those two files into logs/ so they reach the artifact.
 for side in A B; do
   [ -f "$work/Ingame$side.launcher.out" ] && cp "$work/Ingame$side.launcher.out" "$work/logs/$side-launcher.out" 2>/dev/null || true
 done
-for f in "$work/logs/a-launcher.out" "$work/logs/b-launcher.out" "$work/logs/a-launcher.log" "$work/logs/b-launcher.log" "$work/logs/a-latest.log" "$work/logs/b-latest.log"; do
+for f in "$work/logs/A-wings-debug.log" "$work/logs/B-wings-debug.log" "$work/logs/a-launcher.out" "$work/logs/b-launcher.out" "$work/logs/a-launcher.log" "$work/logs/b-launcher.log" "$work/logs/a-latest.log" "$work/logs/b-latest.log"; do
   [ -f "$f" ] && { echo "--- $(basename "$f")" >> "$proof"; grep -h 'VELO WINGS DEBUG' "$f" >> "$proof" 2>/dev/null || true; }
 done
 say "== cosmetics lines in B's game log"
