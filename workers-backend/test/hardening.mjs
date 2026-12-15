@@ -112,5 +112,26 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("a signed-in caller is capped at 1200 polls a minute", firstAuth429 > 1_150 && firstAuth429 <= 1_210, `first 429 at ${firstAuth429}`);
 }
 
+// 7. /v1/online reports Velo+ from the wallet, not a hardcoded false.
+{
+  const plusUser = uuid(0xbeef04), plainUser = uuid(0xbeef05);
+  const tp = await session(plusUser), tn = await session(plainUser);
+  // A wallet row has to exist first: the admin plus route refuses an unknown uuid rather than inventing a row.
+  await get("/v1/store/wallet", { authorization: `Bearer ${tp}` });
+  await get("/v1/store/wallet", { authorization: `Bearer ${tn}` });
+  const grant = await post("/v1/admin/plus", { uuid: plusUser, mode: "extend", days: 1, reason: "hardening test" }, { "x-admin-token": ADMIN });
+  ok("admin grants Velo+", grant.status === 200, JSON.stringify(grant.body).slice(0, 160));
+  await post("/v1/heartbeat", { sessionToken: tp, wingsId: "phoenix" });
+  await post("/v1/heartbeat", { sessionToken: tn, wingsId: "phoenix" });
+  const on = await get("/v1/online?since=-1");
+  const plusRow = (on.body.users ?? []).find((u) => u.uuid === plusUser);
+  const plainRow = (on.body.users ?? []).find((u) => u.uuid === plainUser);
+  ok("a Velo+ player shows plus:true in /v1/online", !!plusRow && plusRow.plus === true, JSON.stringify(plusRow));
+  ok("a normal player shows plus:false", !!plainRow && plainRow.plus === false, JSON.stringify(plainRow));
+}
+
+// Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.
+await hook({ op: "catalog-clear" });
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

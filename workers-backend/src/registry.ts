@@ -2222,11 +2222,16 @@ export class RegistryDO {
 
   private onlineUsers(): OnlineUser[] {
     const now = Date.now();
+    // Velo+ is stored in the wallet; one query per call keeps it real without a per-player read.
+    const plusNow = this.nowMs();
+    const plusSet = new Set<string>(
+      this.sql.exec(`SELECT uuid FROM wallets WHERE plusUntil > ?`, plusNow).toArray().map((r) => String(r.uuid)),
+    );
     const out = new Map<string, OnlineUser>();
     for (const s of this.sessions.values()) {
       if (s.kind !== "game" || s.expires < now) continue;
       out.set(s.uuid, {
-        uuid: s.uuid, username: s.username, capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, plus: false,
+        uuid: s.uuid, username: s.username, capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, plus: plusSet.has(s.uuid),
         nameStyle: s.nameStyle, emote: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emote : null,
         emoteAtMillis: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emoteAt : undefined, wear: s.wear, pet: s.pet, og: false, petAct: s.petAct,
         shield: s.shield ?? null,
