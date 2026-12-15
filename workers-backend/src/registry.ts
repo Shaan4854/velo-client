@@ -348,9 +348,10 @@ export class RegistryDO {
         return this.heartbeat(request);
       case "/v1/online":
         need("GET");
-        // Public and unauthenticated: its own per-ip bucket, enforced in tests too. No cached answer here - the version
-        // only moves when something recomputes the list, so a cached/short-circuited reply would hide a change.
-        this.limited(request, "online", 240, "Slow down - too many online polls", true);
+        // The bucket is for anonymous loops, which is the actual cost risk. A signed-in client is already identified and
+        // polling on its own schedule, and several players can share one ip behind NAT, so it is not counted here.
+        // No cached answer: the version only moves when something recomputes the list, so a cached reply hides a change.
+        if (!this.bearer(request)) this.limited(request, "online", 600, "Slow down - too many online polls", true);
         return json(200, this.onlineAnswer(Number(url.searchParams.get("since") ?? "-1")), { "cache-control": "no-store" });
       case "/v1/cosmetics/of":
         need("POST");
@@ -2274,9 +2275,10 @@ export class RegistryDO {
   }
 
   private async cosmeticsOf(request: Request): Promise<Response> {
-    // Public, unauthenticated, and it walks up to 200 uuids: give it its own per-ip bucket so a loop cannot sit on the
-    // object. 240/min is far above what a client asking about the players around it needs.
-    this.limited(request, "cosmetics", 240, "Slow down - too many lookups", true);
+    // Public, and it walks up to 200 uuids: anonymous calls get their own per-ip bucket so a loop cannot sit on the
+    // object. 240/min is far above what a signed-in client asking about the players around it needs, and a signed-in
+    // client is not counted (one ip can be a whole household).
+    if (!this.bearer(request)) this.limited(request, "cosmetics", 240, "Slow down - too many lookups", true);
     const b = await this.body(request);
     const includeOnline = b.includeOnline === true;
     const uuids = Array.isArray(b.uuids) ? (b.uuids as unknown[]).slice(0, 200) : [];

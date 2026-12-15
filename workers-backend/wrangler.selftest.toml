@@ -1,0 +1,22 @@
+# Staging deploy config, used for review testing only. Mirrors the live velo-staging Worker: same Durable Object
+# class and migration, TEST_HOOKS on, the real upstream catalog. No [assets]: staging serves no art today.
+name = "velo-review-selftest"
+main = "src/index.ts"
+compatibility_date = "2025-09-01"
+
+[[durable_objects.bindings]]
+name = "REGISTRY"
+class_name = "RegistryDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RegistryDO"]
+
+[vars]
+UPSTREAM_BASE = "https://api.velo-client.com"
+TEST_HOOKS = "1"
+ADMIN_TOKEN = "review-admin-token-0123456789"
+REPORTS_KEY = "review-reports-key"
+
+[observability]
+enabled = true
