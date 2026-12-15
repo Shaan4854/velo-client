@@ -206,6 +206,17 @@ say "STAGE 3 PASS - B is in the world too"
 echo "gamerule doImmediateRespawn true" > "$work/server/cmd"; sleep 1
 echo "gamerule doImmediateRespawn" > "$work/server/cmd"; sleep 1
 say "KILL respawn rule: $(grep -E 'Gamerule doImmediateRespawn' "$work/server/server.log" | tail -1)"
+# B never leaves the death screen (a grabbed Minecraft window ignores synthetic clicks), so its last world frame is
+# taken here, before the kill, rather than after it.
+shot "final-world-b.png" :98
+# Back to first person on A: the kill effect spawns where B dies, in front of A, and a third-person view from behind
+# puts A's own body over it. F5 cycles first -> third-back -> third-front -> first.
+aw=$(DISPLAY=:99 xdotool search --name Minecraft | head -1)
+if [ -n "$aw" ]; then
+  DISPLAY=:99 xdotool windowactivate --sync "$aw" 2>/dev/null || true
+  DISPLAY=:99 xdotool key F5; sleep 1; DISPLAY=:99 xdotool key F5; sleep 2
+  say "KILL A switched to first person for the kill"
+fi
 echo "gamemode survival IngameA" > "$work/server/cmd"; sleep 1
 echo "gamemode survival IngameB" > "$work/server/cmd"; sleep 1
 # Run 49398965204 lost both players to fall damage mid-proof ("IngameA fell from a high place") because they were

@@ -72,6 +72,16 @@ public final class CapeManager {
 
 	/** Only the equipped cloak changed on disk - no need to read every bundle again. */
 	public static synchronized void reloadEquipped() {
+		// TEMPORARY INSTRUMENT (locker proof run 31): entry, before the early return, so "reload never ran" and
+		// "reload ran but the library did not have it" are different lines.
+		try {
+			EquipState probe = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape entry: loaded={} library={} file-id={} inLibrary={}",
+					loaded, LIBRARY.size(), probe.equippedCapeId(),
+					probe.equippedCapeId() != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(probe.equippedCapeId())));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape entry: instrument failed {}", t.toString());
+		}
 		if (!loaded) {
 			loadLibrary();
 			return;
