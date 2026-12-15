@@ -305,6 +305,9 @@ public final class VeloServerClient {
 			if (realtimeAdvertised) {
 				VeloRealtime.ensure(base, token);
 			}
+			// The Locker writes the cosmetics files; read them again before publishing, so an equip the tick watcher
+			// missed still reaches the server on this heartbeat (run 37-39: cloak and the second wear slot never did).
+			net.veloclient.velo.client.cosmetics.LockerFileSync.syncNow();
 			String capeId = publishedCapeId(base, token);
 			try {
 				String accepted = heartbeat(base, token, capeId);

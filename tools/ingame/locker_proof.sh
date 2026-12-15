@@ -697,12 +697,20 @@ for side in A B; do
 done
 # ---- PASS/FAIL for every online-visible category, from the feed the Worker actually serves
 final=$(curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}")
-say "== ONLINE VISIBILITY PASS/FAIL (feed: $final)"
-python3 - "$final" <<'PYEOF' >> "$proof" 2>/dev/null || true
+# nameStyle and emote are carried by /v1/online, not by /v1/cosmetics/of (verified against staging 2026-12-15): reading
+# only cosmetics/of reported them as failures when the Worker had stored them all along.
+onlineA=$(curl -s "$BASE/v1/online")
+say "== ONLINE VISIBILITY PASS/FAIL (cosmetics/of: $final)"
+say "== ONLINE VISIBILITY /v1/online: $(echo "$onlineA" | head -c 600)"
+python3 - "$final" "$onlineA" <<'PYEOF' >> "$proof" 2>/dev/null || true
 import json,sys
 try: users=json.loads(sys.argv[1]).get("users",[])
 except Exception: users=[]
 u=users[0] if users else {}
+try: on=json.loads(sys.argv[2]).get("users",[])
+except Exception: on=[]
+o=[x for x in on if str(x.get("uuid","")).replace("-","").lower()=="'"$uuidA"'"]
+o=o[0] if o else {}
 def line(cat, ok, why): print(("PASS " if ok else "FAIL ")+cat+": "+why)
 line("wings", bool(u.get("wingsId")), "wingsId="+str(u.get("wingsId")))
 line("cloak", bool(u.get("capeId")), "capeId="+str(u.get("capeId")))
@@ -710,8 +718,8 @@ line("aura", bool(u.get("auraId")), "auraId="+str(u.get("auraId")))
 line("headwear", bool(u.get("wear")), "wear="+str(u.get("wear")))
 line("bodywear", bool(u.get("wear") and "," in str(u.get("wear"))), "wear="+str(u.get("wear"))+" (two slots = comma)")
 line("pet", bool(u.get("pet")), "pet="+str(u.get("pet")))
-line("namestyle", bool(u.get("nameStyle")), "nameStyle="+str(u.get("nameStyle")))
-line("emote", bool(u.get("emote")), "emote="+str(u.get("emote")))
+line("namestyle", bool(o.get("nameStyle")), "nameStyle="+str(o.get("nameStyle"))+" (from /v1/online)")
+line("emote", bool(o.get("emote")), "emote="+str(o.get("emote"))+" (from /v1/online)")
 line("shield", bool(u.get("shield")), "shield="+str(u.get("shield")))
 print("INFO killfx: local-only by design, never in the feed")
 print("INFO badges: not an equipable look")
