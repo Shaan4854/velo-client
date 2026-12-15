@@ -94,17 +94,12 @@ jobs:
           ADMIN_TOKEN: ci-admin-token-0123456789
         run: node --experimental-strip-types test/admin.mjs 2>&1 | tee "$GITHUB_WORKSPACE/admin.log"
 
-      - name: Discount suite (g1-g6)
+      - name: Discount suite (g1-g7)
         working-directory: workers-backend
         env:
           BASE: http://127.0.0.1:8799
           ADMIN_TOKEN: ci-admin-token-0123456789
-        run: |
-          set -euo pipefail
-          for g in test/discounts/g1.mjs test/discounts/g2.mjs test/discounts/g3.mjs test/discounts/g4.mjs test/discounts/g5.mjs test/discounts/g6.mjs; do
-            echo "== $g"
-            node --experimental-strip-types "$g" 2>&1 | tee -a "$GITHUB_WORKSPACE/discounts.log"
-          done
+        run: node --experimental-strip-types test/discounts/run.mjs 2>&1 | tee "$GITHUB_WORKSPACE/discounts.log"
 
       - name: Coin suite (g1-g8 + extras)
         working-directory: workers-backend
