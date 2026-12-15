@@ -132,7 +132,7 @@ wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix
 cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;wait:2500;nodes;shot:locker-cloaks-after | 4000
 auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;wait:2500;nodes;shot:locker-auras-after | 4000
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
-killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:2000;click:text:Equip;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
+killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Totem Shatter;wait:3500;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
 bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:2000;click:text:Sandals;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
@@ -386,7 +386,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
     cloaks) ilabel="Wildfire"; ifield=capeId;;
     auras) ilabel="Celestial Orbit"; ifield=auraId;;
     emotes) ilabel="Wave"; ifield="";;
-    killfx) ilabel="Shatter"; ifield="";;
+    killfx) ilabel="Totem Shatter"; ifield="";;
     headwear) ilabel="Top Hat"; ifield=wear;;
     bodywear) ilabel="High-Tops"; ifield="";;
     pets) ilabel="Ember Drake"; ifield=pet;;
@@ -420,6 +420,14 @@ print(json.dumps({k:v for k,v in (u[0] if u else {}).items() if k in ("wingsId",
   elif [ "$cat" = "bodywear" ]; then
     nslots=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("slots",{})))' "$cdir/cosmetics-wear.json" 2>/dev/null || echo 0)
     say "CAT bodywear VERDICT: the wear file holds ${nslots:-0} slot(s) - 1 means only the hat, so the bodywear click did not land"
+  elif [ "$cat" = "killfx" ]; then
+    # The online feed has no kill-effect field at all: this cosmetic is local-only, so the file is the only verdict.
+    kfe=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("effectId"))' "$cdir/cosmetics-killfx.json" 2>/dev/null || echo "")
+    if [ -n "$kfe" ] && [ "$kfe" != "None" ]; then
+      say "CAT killfx VERDICT: equipped locally (effectId=$kfe) - kill effects are local-only, the feed never carries them"
+    else
+      say "CAT killfx VERDICT: NOT equipped (the killfx file holds no effectId) - the tile click did not equip"
+    fi
   elif [ "$cat" = "badges" ]; then
     say "CAT badges VERDICT: not an equipable look (the feed only carries the plus/og flags)"
   elif [ -n "$ifield" ]; then
@@ -489,6 +497,12 @@ if [ -n "$win" ]; then
   fi
   sleep 2
   shot "killfx-kill-b.png" :98
+  # B stays on the death screen whatever doImmediateRespawn says (run 26, final-b.png): press its own button again.
+  DISPLAY=:98 xdotool mousemove 640 443 click 1 2>/dev/null || true
+  sleep 4
+  DISPLAY=:98 xdotool mousemove 640 443 click 1 2>/dev/null || true
+  sleep 3
+  say "KILL B respawn clicked on :98 after the kill"
   kf=$(best_frame "killfx-kill-b.png")
   frame_ok "$kf" 2>/dev/null && say "CAT killfx FRAME ok - $(basename "$kf") $(frame_ok "$kf")" || say "CAT killfx FRAME black or missing - $(basename "$kf")"
   if grep -q 'IngameB was slain by IngameA' "$work/server/server.log" 2>/dev/null; then
