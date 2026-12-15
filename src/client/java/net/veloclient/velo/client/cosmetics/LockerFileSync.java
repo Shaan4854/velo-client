@@ -44,40 +44,15 @@ public final class LockerFileSync {
 		FILES.put("cosmetics-shield.json", net.veloclient.velo.dev.shields.ShieldCosmetics::reloadFromDisk);
 		// a launcher equipped something: its module goes on (equipped means visible)
 		FILES.put(LockerVisibility.FILE, LockerVisibility::applyRequests);
+		// Gemini's review: name-style.json was outside the shared-file set and its own reader compared mtime only, so a
+		// Locker write in the same clock tick was never seen. It is watched here now, by content like the rest.
+		FILES.put("name-style.json", net.veloclient.velo.client.namestyle.NameStyles::reloadFromDisk);
 	}
 
 	private LockerFileSync() {
 	}
 
-	/**
-	 * Reads every shared cosmetics file again if its content differs from what this process last saw here, and returns
-	 * how many it reloaded. The tick watcher above depends on {@link SharedFileState} baselines taken at startup and on
-	 * a change being noticed within a tick window; when that misses a write the value never reaches the heartbeat and the
-	 * cosmetic never publishes. The publish path calls this first, so "the Locker equipped it" always means "the server
-	 * has it" within one heartbeat.
-	 */
-	public static int syncNow() {
-		int reloaded = 0;
-		for (Map.Entry<String, Runnable> entry : FILES.entrySet()) {
-			Path file = VeloPaths.accountConfig(entry.getKey());
-			byte[] bytes;
-			try {
-				bytes = Files.readAllBytes(file);
-			} catch (IOException e) {
-				continue;
-			}
-			int hash = java.util.Arrays.hashCode(bytes);
-			Integer before = SEEN.put(entry.getKey(), hash);
-			if (before == null || before != hash) {
-				run(entry.getValue());
-				reloaded++;
-			}
-		}
-		return reloaded;
-	}
 
-	/** Content hash of each shared file as this process last read it here (the publish path's own baseline). */
-	private static final Map<String, Integer> SEEN = new java.util.concurrent.ConcurrentHashMap<>();
 
 	/** Client tick: try-on previews every tick, the files every 10 ticks (a few stat calls). */
 	public static void tick() {
@@ -108,6 +83,11 @@ public final class LockerFileSync {
 						+ " account=" + now + " started=" + started);
 			}
 			capesStamp = capesStamp();
+			// A baseline taken now says "known"; without this the first write after startup was swallowed for good,
+			// because the file never changes again and nothing re-read it (runs 37-39: cloak and the second wear slot).
+			for (Runnable reload : FILES.values()) {
+				run(reload);
+			}
 			// equips a launcher made while this game wasn't running (or for this account) switch their modules on now
 			run(LockerVisibility::applyRequests);
 			if (switched) {

@@ -419,7 +419,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   case "$cat" in
     wings) cfile=cosmetics-wings.json;; cloaks) cfile=cosmetics-cape.json;; auras) cfile=cosmetics-aura.json;;
     emotes) cfile=cosmetics-emotes.json;; killfx) cfile=cosmetics-killfx.json;; headwear|bodywear) cfile=cosmetics-wear.json;;
-    pets) cfile=cosmetics-pet.json;; shield) cfile=cosmetics-shield.json;; namestyle) cfile=cosmetics-namestyle.json;;
+    pets) cfile=cosmetics-pet.json;; shield) cfile=cosmetics-shield.json;; namestyle) cfile=name-style.json;;
     *) cfile="";;
   esac
   if [ -n "$cfile" ] && [ -n "${cdir:-}" ]; then
@@ -438,7 +438,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
     pets) ilabel="Ember Drake"; ifield=pet;;
     shield) ilabel="Lionheart"; ifield=shield;;
     badges) ilabel="Velo"; ifield="";;
-    namestyle) ilabel="Rainbow"; ifield=nameStyle;;
+    namestyle) ilabel="RAINBOW"; ifield=nameStyle;;
     *) ilabel=""; ifield="";;
   esac
   if [ -n "$ilabel" ]; then

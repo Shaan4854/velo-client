@@ -305,9 +305,30 @@ public final class VeloServerClient {
 			if (realtimeAdvertised) {
 				VeloRealtime.ensure(base, token);
 			}
-			// The Locker writes the cosmetics files; read them again before publishing, so an equip the tick watcher
-			// missed still reaches the server on this heartbeat (run 37-39: cloak and the second wear slot never did).
-			net.veloclient.velo.client.cosmetics.LockerFileSync.syncNow();
+			// Safety net (Gemini's plan): pull the four publish-relevant files before the body is built, so a change the
+			// tick watcher missed still reaches the server on this heartbeat. pull() is the existing thread-safe read.
+			for (String shared : new String[] {"cosmetics-cape.json", "cosmetics-wear.json", "name-style.json", "cosmetics-emotes.json"}) {
+				net.veloclient.velo.client.cosmetics.LockerFileSync.pull(shared);
+			}
+			// TEMPORARY INSTRUMENT (locker proof): the built value and the gate behind it, for the four categories that
+			// were not reaching the feed. Remove with the wings instrument.
+			try {
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES cape: moduleOn=" + net.veloclient.velo.client.cosmetics.CapeManager.moduleOn("cape-cosmetics")
+						+ " equipped=" + net.veloclient.velo.client.cosmetics.CapeManager.equipped().map(d -> d.id()).orElse("-")
+						+ " published=" + publishedCapeId(base, token));
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES wear: built=" + net.veloclient.velo.client.cosmetics.wear.WearManager.networkValue());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES namestyle: ownEnabled=" + net.veloclient.velo.client.namestyle.NameStyles.ownEnabled()
+						+ " plus=" + net.veloclient.velo.client.namestyle.NameStyles.plus()
+						+ " own=" + net.veloclient.velo.client.namestyle.NameStyles.own().encode()
+						+ " networkValue=" + net.veloclient.velo.client.namestyle.NameStyles.networkValue());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES emote: networkValue=" + net.veloclient.velo.client.emotes.Emotes.networkValue());
+			} catch (Throwable t) {
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("GATES failed: " + t);
+			}
 			String capeId = publishedCapeId(base, token);
 			try {
 				String accepted = heartbeat(base, token, capeId);

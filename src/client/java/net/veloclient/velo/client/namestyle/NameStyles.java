@@ -84,6 +84,13 @@ public final class NameStyles {
 	}
 
 	/** Rereads {@code name-style.json} if it changed (the launcher may have edited it); cheap, checked at most twice a second. */
+	/** TEMPORARY/PERMANENT hook for {@code LockerFileSync}: forget the mtime stamp so the next read happens now. */
+	public static void reloadFromDisk() {
+		fileStamp = Long.MIN_VALUE;
+		nextFileCheck = 0;
+		refreshOwn();
+	}
+
 	private static void refreshOwn() {
 		long now = System.currentTimeMillis();
 		if (now < nextFileCheck) {
