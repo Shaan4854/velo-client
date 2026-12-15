@@ -132,7 +132,7 @@ wings | nav:locker;wait:6000;nodes;click:text:Wings;wait:2500;click:text:Phoenix
 cloaks | nav:locker;wait:6000;click:text:Cloaks;wait:2500;click:text:Wildfire;wait:3000;wait:2500;nodes;shot:locker-cloaks-after | 4000
 auras | nav:locker;wait:6000;click:text:Auras;wait:2500;click:text:Celestial Orbit;wait:3000;wait:2500;nodes;shot:locker-auras-after | 4000
 emotes | nav:locker;wait:6000;click:text:Emotes;wait:2500;click:text:Wave;wait:3000;wait:2500;nodes;shot:locker-emotes-after | 4000
-killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
+killfx | nav:locker;wait:6000;click:text:Kill effect;wait:2500;click:text:Shatter;wait:2000;click:text:Equip;wait:3000;wait:2500;nodes;shot:locker-killfx-after | 4000
 headwear | nav:locker;wait:6000;click:text:Headwear;wait:2500;click:text:Top Hat;wait:3000;wait:2500;nodes;shot:locker-headwear-after | 4000
 bodywear | nav:locker;wait:6000;click:text:Bodywear;wait:2500;click:text:High-Tops;wait:2000;click:text:Sandals;wait:3000;wait:2500;nodes;shot:locker-bodywear-after | 4000
 pets | nav:locker;wait:6000;click:text:Pets;wait:2500;click:text:Ember;wait:3000;wait:2500;nodes;shot:locker-pets-after | 4000
@@ -525,6 +525,18 @@ done
 for side in A B; do
   d=$([ "$side" = A ] && echo "$instA" || echo "$instB")
   [ -f "$d/velo/wings-debug.log" ] && cp "$d/velo/wings-debug.log" "$work/logs/$side-wings-debug.log" 2>/dev/null || true
+done
+say "== the cosmetics art cache on each side"
+for side in A B; do
+  root=$([ "$side" = A ] && echo "$work/appA" || echo "$work/appB")/.velo-client/cache/cosmetics
+  if [ -d "$root" ]; then
+    say "CACHE $side root=$root"
+    find "$root" -type f -printf '%s %p\n' 2>/dev/null | head -30 >> "$proof"
+    say "CACHE $side files=$(find "$root/files" -type f 2>/dev/null | wc -l) catalog_json=$(stat -c%s "$root/catalog.json" 2>/dev/null || echo none)"
+    [ -f "$root/catalog.json" ] && head -c 400 "$root/catalog.json" >> "$proof" && echo >> "$proof"
+  else
+    say "CACHE $side MISSING ($root does not exist - no catalog and no art was ever fetched)"
+  fi
 done
 say "== the wings debug lines (temporary instrument)"
 # The game is a child of the launcher: its System.out goes to the launcher's own stdout file, not to a log the

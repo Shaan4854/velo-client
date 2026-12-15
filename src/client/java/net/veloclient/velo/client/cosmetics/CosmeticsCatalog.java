@@ -276,6 +276,19 @@ public final class CosmeticsCatalog {
 			} catch (Exception e) {
 				pending.put(sha256, System.currentTimeMillis());
 				VeloClient.LOGGER.debug("Couldn't download cosmetic file {}: {}", sha256, e.toString());
+				// ===== TEMPORARY INSTRUMENT - locker proof run 26. Remove with the wings debug block. The download
+				// failure is the one thing that would explain wings and capes not drawing while hat and aura do. =====
+				try {
+					java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+					java.nio.file.Files.createDirectories(dir);
+					java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
+							"[VELO ASSET DEBUG] sha=" + sha256 + " base=" + VeloServerClient.serverBaseUrl()
+									+ " error=" + e + System.lineSeparator(),
+							java.nio.charset.StandardCharsets.UTF_8,
+							java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+				} catch (Throwable ignored) {
+					// best effort
+				}
 			}
 		});
 		return allowPreview && previewAge >= 0 ? preview : null;
