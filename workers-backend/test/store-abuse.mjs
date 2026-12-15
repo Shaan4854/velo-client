@@ -195,8 +195,13 @@ add("a bundle is never dearer than its parts", async () => {
   const rejected = await admin("/v1/admin/bundle", { id: "bun3", name: "b3", items: [a, b], price: 500 });
   // a legacy row that predates the admin check still gets clamped at the charge
   await hook({ op: "bundle-raw", id: "bun3raw", name: "b3r", items: [a, b], price: 500 });
+  const cat = await get("/v1/store/catalog");
+  const shown = (cat.j.bundles ?? []).find((x) => x.id === "bun3raw") ?? {};
   const r = await buy(t, { bundleId: "bun3raw" });
-  return { pass: rejected.s === 400 && r.s === 200 && r.j.price === 100, detail: `admin ${rejected.s}, buy ${r.s}/${r.j?.price}` };
+  return {
+    pass: rejected.s === 400 && r.s === 200 && r.j.price === 100 && shown.originalPrice <= 100 && shown.price <= 100,
+    detail: `admin ${rejected.s}, buy ${r.s}/${r.j?.price}, catalog ${shown.originalPrice}/${shown.price}`,
+  };
 });
 add("bundle proration is whole coins and sums to the price", async () => {
   const { t, u } = await fresh();

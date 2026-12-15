@@ -1195,9 +1195,13 @@ export class RegistryDO {
     });
     const bundles = this.allBundles().map((b) => {
       const quote = this.bundleQuote(b, owned, now);
+      // Never advertise a bundle above its parts: a legacy row (or a mis-set price) must not show a "was" price the
+      // player could beat by buying the items one by one, and the shown price matches what storeBuy will charge.
+      const partsTotal = b.items.reduce((a, item) => a + (this.basePriceOf(item) ?? 0), 0);
+      const shownPrice = Math.max(0, Math.min(quote.price, partsTotal));
       return {
         id: b.id, name: b.name, description: b.description ?? "", items: b.items,
-        price: quote.price, originalPrice: b.price, finalPrice: quote.price,
+        price: shownPrice, originalPrice: Math.min(b.price, partsTotal), finalPrice: shownPrice,
         allOwned: quote.allOwned, remaining: quote.remaining, owned: quote.allOwned,
       };
     });
