@@ -642,6 +642,9 @@ for side in A B; do
   for dbg in wings-debug cape-debug; do
     found=$(find "$work/app$side" -name "$dbg.log" -type f 2>/dev/null | head -1)
     [ -n "$found" ] && cp "$found" "$work/logs/$side-$dbg.log" 2>/dev/null
+    # The game's own game dir is not necessarily the instance folder: search the whole disk and say where it landed.
+    everywhere=$(find / -name "$dbg.log" -type f 2>/dev/null | grep -v "^$work/logs/" | head -3)
+    say "DEBUG search $side $dbg: ${everywhere:-NOT FOUND ANYWHERE}"
   done
 done
 say "== the cosmetics art cache on each side"
