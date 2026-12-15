@@ -503,6 +503,27 @@ public final class WingsManager {
 		return model.withRig(id, type.scale(), type.style() == Style.TENTACLE, texture);
 	}
 
+	/**
+	 * TEMPORARY INSTRUMENT (locker proof): why a pair's model is or is not ready on this client - the cached model, the
+	 * catalog entry behind it, a recent build failure (a 30 s penalty), and whether the mesh and texture files are here.
+	 * B logged "MISSING model" for a pair it had the id for, and this says which of those four it was.
+	 */
+	public static synchronized String modelState(String id) {
+		if (id == null) {
+			return "no-id";
+		}
+		StringBuilder out = new StringBuilder("model=").append(MODELS.containsKey(id) ? "ok" : "null");
+		out.append(" type=").append(type(id).isPresent() ? "ok" : "missing");
+		out.append(" failedRecent=").append(failedRecently(id));
+		if (!MODELS.containsKey(id)) {
+			String mesh = "cosmetics/wings/" + id + ".vmesh";
+			out.append(" remote=").append(net.veloclient.velo.client.cosmetics.RemoteAssets.remote(mesh));
+			out.append(" meshFile=").append(net.veloclient.velo.client.cosmetics.RemoteAssets.file(mesh) != null ? "ok" : "none");
+			out.append(" texture=").append(texture(id) != null ? "ok" : "none");
+		}
+		return out.toString();
+	}
+
 	public static synchronized WingModel model(String id) {
 		WingModel model = MODELS.get(id);
 		if (model != null || failedRecently(id)) {

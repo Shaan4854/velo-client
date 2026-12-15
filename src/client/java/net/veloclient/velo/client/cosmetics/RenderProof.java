@@ -68,8 +68,9 @@ public final class RenderProof {
 		} else {
 			var model = net.veloclient.velo.client.cosmetics.wings.WingsManager.model(wingsId);
 			var texture = net.veloclient.velo.client.cosmetics.wings.WingsManager.texture(wingsId);
-			say("wings", who, "id=" + wingsId + (model == null ? " MISSING model"
-					: texture == null ? " MISSING texture" : " RESOLVED model+texture=" + texture));
+			say("wings", who, "id=" + wingsId + (model == null || texture == null ? " MISSING" : " RESOLVED")
+					+ " texture=" + texture + " ["
+					+ net.veloclient.velo.client.cosmetics.wings.WingsManager.modelState(wingsId) + "]");
 		}
 
 		// ---- aura: the effect kind the particle builder switches on
