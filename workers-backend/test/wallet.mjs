@@ -36,8 +36,9 @@ ok(a.status === 200 && !!a.token, "seed: account A claims a session");
 let w = await wallet(a.token);
 ok(w.s === 200 && w.j.balance === 600, "seed: A reads 600 (500 starting + 100 daily login)", `status ${w.s} balance ${w.j?.balance}`);
 const seeded = (w.j.owned ?? []).length;
-ok(seeded > 0, "seed: the one-time grant gave A the catalog items", `owned ${seeded}`);
-ok((w.j.owned ?? []).includes(cheapest.id), "seed: A owns the cheapest catalog item");
+// The seed records that the catalog was seen; it no longer grants items (a fresh database used to hand the first
+// account every catalog item). A new account therefore owns nothing.
+ok(seeded === 0, "seed: a new account owns nothing", `owned ${seeded}`);
 
 // a second read must not grant anything again
 w = await wallet(a.token);

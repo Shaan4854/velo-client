@@ -128,10 +128,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
     if (url.pathname.startsWith("/v1/admin/") && !OWN.test(url.pathname)) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
     if (!OWN.test(url.pathname)) return passthrough(request, url, env);
     const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
-    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(request);
-    const ip = request.headers.get("cf-connecting-ip") ?? "";
+    // The client ip is stamped on BOTH paths. This used to sit below the upgrade check, so a request carrying
+    // `Upgrade: websocket` reached the object with the caller's own x-client-ip and every per-ip limiter inside it
+    // got a fresh bucket per request.
     const headers = new Headers(request.headers);
-    headers.set("x-client-ip", ip);
+    headers.set("x-client-ip", request.headers.get("cf-connecting-ip") ?? "");
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(new Request(request, { headers }));
     const res = await stub.fetch(new Request(request.url, { method: request.method, headers, body: request.body }));
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);

@@ -1,8 +1,7 @@
 name: Backend tests
 
-# Runs the fork backend locally (wrangler dev, no deploy, no production traffic) and executes the test suites against
-# it: the wallet cases (seed, buying with coins, claim reset), the smoke suite and the social suite. Every case prints
-# PASS or FAIL with its numbers, and the job fails if any case fails.
+# Runs the fork backend locally (wrangler dev, no deploy, no production traffic) and executes every suite against it.
+# The triggers are the same two branches as before: main is never tested here (owner rule, 2026-11-28).
 on:
   push:
     branches:
@@ -13,7 +12,7 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -30,30 +29,96 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p public
-          nohup npx wrangler dev --port 8787 --ip 127.0.0.1 > "$GITHUB_WORKSPACE/wrangler.log" 2>&1 &
+          nohup npx wrangler dev --port 8799 --ip 127.0.0.1 \
+            --var TEST_HOOKS:1 \
+            --var "ADMIN_TOKEN:ci-admin-token-0123456789" \
+            --var "REPORTS_KEY:ci-reports-key" \
+            --var UPSTREAM_BASE:"" > "$GITHUB_WORKSPACE/wrangler.log" 2>&1 &
           for i in $(seq 1 60); do
-            if curl -sf --max-time 2 http://127.0.0.1:8787/v1/health >/dev/null; then echo "backend up"; exit 0; fi
+            if curl -sf --max-time 2 http://127.0.0.1:8799/v1/health >/dev/null; then echo "backend up"; exit 0; fi
             sleep 2
           done
           tail -40 "$GITHUB_WORKSPACE/wrangler.log"; exit 1
 
+      # Every suite below runs against the one instance above. BASE, ADMIN_TOKEN and REPORTS_KEY are what the suites read.
       - name: Wallet tests (seed, buying, claim reset)
         working-directory: workers-backend
         env:
-          BASE: http://127.0.0.1:8787
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
         run: node --experimental-strip-types test/wallet.mjs 2>&1 | tee "$GITHUB_WORKSPACE/wallet.log"
 
       - name: Smoke tests
         working-directory: workers-backend
         env:
-          BASE: http://127.0.0.1:8787
+          BASE: http://127.0.0.1:8799
         run: node --experimental-strip-types test/smoke.mjs 2>&1 | tee "$GITHUB_WORKSPACE/smoke.log"
 
       - name: Social tests
         working-directory: workers-backend
         env:
-          BASE: http://127.0.0.1:8787
+          BASE: http://127.0.0.1:8799
         run: node --experimental-strip-types test/social.mjs 2>&1 | tee "$GITHUB_WORKSPACE/social.log"
+
+      - name: Realtime tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+        run: node --experimental-strip-types test/realtime.mjs 2>&1 | tee "$GITHUB_WORKSPACE/realtime.log"
+
+      - name: Notes tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: node --experimental-strip-types test/notes.mjs 2>&1 | tee "$GITHUB_WORKSPACE/notes.log"
+
+      - name: Reports tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          REPORTS_KEY: ci-reports-key
+        run: node --experimental-strip-types test/reports.mjs 2>&1 | tee "$GITHUB_WORKSPACE/reports.log"
+
+      - name: Velo+ tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: node --experimental-strip-types test/plus.mjs 2>&1 | tee "$GITHUB_WORKSPACE/plus.log"
+
+      - name: Admin tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: node --experimental-strip-types test/admin.mjs 2>&1 | tee "$GITHUB_WORKSPACE/admin.log"
+
+      - name: Discount suite (g1-g6)
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: |
+          set -euo pipefail
+          for g in test/discounts/g1.mjs test/discounts/g2.mjs test/discounts/g3.mjs test/discounts/g4.mjs test/discounts/g5.mjs test/discounts/g6.mjs; do
+            echo "== $g"
+            node --experimental-strip-types "$g" 2>&1 | tee -a "$GITHUB_WORKSPACE/discounts.log"
+          done
+
+      - name: Coin suite (g1-g8 + extras)
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: node --experimental-strip-types test/coins/run.mjs 2>&1 | tee "$GITHUB_WORKSPACE/coins.log"
+
+      - name: Hardening regressions (review round 2)
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8799
+          ADMIN_TOKEN: ci-admin-token-0123456789
+        run: node --experimental-strip-types test/hardening.mjs 2>&1 | tee "$GITHUB_WORKSPACE/hardening.log"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -63,4 +128,12 @@ jobs:
             wallet.log
             smoke.log
             social.log
+            realtime.log
+            notes.log
+            reports.log
+            plus.log
+            admin.log
+            discounts.log
+            coins.log
+            hardening.log
             wrangler.log

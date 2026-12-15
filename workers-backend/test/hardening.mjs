@@ -1,0 +1,101 @@
+// Regression tests for the review-round-2 hardening (fix/worker-review-hardening).
+// Needs wrangler dev with TEST_HOOKS=1, ADMIN_TOKEN set and UPSTREAM_BASE empty.
+const BASE = process.env.BASE ?? "http://localhost:8799";
+const ADMIN = process.env.ADMIN_TOKEN ?? "";
+
+let pass = 0, fail = 0;
+const ok = (name, cond, detail = "") => {
+  if (cond) { pass++; console.log(`PASS ${name}`); }
+  else { fail++; console.log(`FAIL ${name} ${detail}`); }
+};
+const post = async (path, body, headers = {}) => {
+  const r = await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body ?? {}) });
+  let j = null; try { j = await r.json(); } catch { /* empty */ }
+  return { status: r.status, body: j };
+};
+const get = async (path, headers = {}) => {
+  const r = await fetch(BASE + path, { headers });
+  let j = null; try { j = await r.json(); } catch { /* empty */ }
+  return { status: r.status, body: j };
+};
+const hook = (body) => post("/v1/__test/hook", body, { "x-admin-token": ADMIN });
+
+const uuid = (n) => n.toString(16).padStart(32, "0");
+
+async function session(u) {
+  const r = await hook({ op: "session", uuid: u });
+  return r.body.sessionToken;
+}
+
+if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }
+
+// 1. A refunded purchase cannot be replayed from its idempotency key.
+{
+  const u = uuid(0xbeef01);
+  const t = await session(u);
+  await hook({ op: "catalog", prices: { wings_a: 100 } });
+  await hook({ op: "set", uuid: u, balance: 1000 });
+  const buy = await post("/v1/store/buy", { itemId: "wings_a", idempotencyKey: "k1" }, { authorization: `Bearer ${t}` });
+  ok("buy debits and grants", buy.status === 200 && buy.body.owned.includes("wings_a"), JSON.stringify(buy.body));
+  const refund = await post("/v1/store/refund", { itemId: "wings_a" }, { authorization: `Bearer ${t}` });
+  ok("refund credits back", refund.status === 200 && refund.body.owned.length === 0, JSON.stringify(refund.body));
+  // Read the wallet once after the refund so the day's login bonus is out of the way, then replay the same key.
+  const beforeReplay = await get("/v1/store/wallet", { authorization: `Bearer ${t}` });
+  const replay = await post("/v1/store/buy", { itemId: "wings_a", idempotencyKey: "k1" }, { authorization: `Bearer ${t}` });
+  ok("replay after refund is a fresh purchase, not the stale body",
+    replay.status === 200 && replay.body.alreadyOwned === false && replay.body.balance === beforeReplay.body.balance - replay.body.price,
+    `before=${beforeReplay.body.balance} replay=${JSON.stringify(replay.body)}`);
+  ok("replay after refund re-grants the item", replay.status === 200 && replay.body.owned.includes("wings_a"), JSON.stringify(replay.body));
+}
+
+// 2. A missing store body is a 503, not an empty 200.
+{
+  await hook({ op: "catalog-clear" });
+  await hook({ op: "catalog-fail" });
+  const r = await get("/v1/store/catalog");
+  ok("store catalog answers 503 when the store body is missing", r.status === 503, `status=${r.status} body=${JSON.stringify(r.body)}`);
+}
+
+// 3. Bulk price writes land in the audit log, one row per entry.
+{
+  const before = await get("/v1/admin/audit?limit=500", { "x-admin-token": ADMIN });
+  const beforeCount = before.body.rows.length;
+  const batch = await post("/v1/admin/pricing-batch", {
+    prices: [{ item: "audit_item_a", price: 11 }],
+    discounts: [{ id: "audit_dsc_a", item: "audit_item_a", percent: 10, starts: 1, ends: 9_999_999_999_999 }],
+  }, { "x-admin-token": ADMIN });
+  ok("pricing batch accepted", batch.status === 200, JSON.stringify(batch.body));
+  const after = await get("/v1/admin/audit?limit=500", { "x-admin-token": ADMIN });
+  const added = after.body.rows.slice(0, after.body.rows.length - beforeCount);
+  ok("pricing batch wrote two audit rows", added.length === 2, JSON.stringify(added.map((r) => r.action)));
+  ok("audit rows name the item and the discount",
+    added.some((r) => r.action === "PRICE_SET" && r.target === "audit_item_a") && added.some((r) => r.action === "DISCOUNT_SAVE" && r.target === "audit_dsc_a"),
+    JSON.stringify(added.map((r) => [r.action, r.target])));
+  const orphan = await post("/v1/admin/pricing-batch", { discounts: [{ id: "audit_dsc_b", percent: 10, starts: 1, ends: 9_999_999_999_999 }] }, { "x-admin-token": ADMIN });
+  ok("a discount with no item is refused", orphan.status === 400, `status=${orphan.status}`);
+}
+
+// 4. /v1/online answers a current caller without rebuilding the list.
+{
+  const first = await get("/v1/online?since=-1");
+  const v = first.body.version;
+  const again = await get(`/v1/online?since=${v}`);
+  ok("a current since gets an empty delta", again.status === 200 && again.body.delta === true && again.body.users.length === 0 && again.body.version === v,
+    JSON.stringify(again.body));
+  const stale = await get("/v1/online?since=1");
+  ok("an old since still gets a full snapshot", stale.status === 200 && Array.isArray(stale.body.users) && stale.body.delta !== true, JSON.stringify(stale.body).slice(0, 120));
+}
+
+// 5. /v1/cosmetics/of has its own per-ip bucket, enforced even under TEST_HOOKS.
+{
+  let last = 0;
+  for (let i = 0; i < 241; i++) {
+    const r = await post("/v1/cosmetics/of", { uuids: [uuid(0xbeef02)] }, { "x-client-ip": "10.5.5.5" });
+    last = r.status;
+    if (r.status === 429) break;
+  }
+  ok("cosmetics lookup is rate limited", last === 429, `last=${last}`);
+}
+
+console.log(`\n${pass} passed, ${fail} failed`);
+if (fail) process.exit(1);

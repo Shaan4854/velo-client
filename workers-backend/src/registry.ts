@@ -348,6 +348,9 @@ export class RegistryDO {
         return this.heartbeat(request);
       case "/v1/online":
         need("GET");
+        // Public and unauthenticated: its own per-ip bucket, enforced in tests too. No cached answer here - the version
+        // only moves when something recomputes the list, so a cached/short-circuited reply would hide a change.
+        this.limited(request, "online", 240, "Slow down - too many online polls", true);
         return json(200, this.onlineAnswer(Number(url.searchParams.get("since") ?? "-1")), { "cache-control": "no-store" });
       case "/v1/cosmetics/of":
         need("POST");
@@ -967,7 +970,16 @@ export class RegistryDO {
     if (body.idempotencyKey !== undefined && (!idem || idem.length > 120)) throw new HttpError(400, "idempotencyKey must be 1-120 characters");
     if (idem) {
       const seen = this.sql.exec(`SELECT body FROM buy_idem WHERE k = ?`, uuid + "|" + idem).toArray()[0];
-      if (seen) return json(200, JSON.parse(String(seen.body)) as unknown, { "cache-control": "no-store" });
+      if (seen) {
+        // A stored answer is only worth replaying while its purchase still stands: a refund since then deleted the
+        // items, and handing the old body back would tell the client it owns something it no longer does.
+        const cached = JSON.parse(String(seen.body)) as Record<string, unknown>;
+        const granted = Array.isArray(cached.granted) ? (cached.granted as unknown[]).filter((g): g is string => typeof g === "string") : [];
+        const stillOwned = granted.length > 0 && granted.every((item) =>
+          this.sql.exec(`SELECT 1 AS x FROM wallet_items WHERE uuid = ? AND item = ?`, uuid, item).toArray().length > 0);
+        if (stillOwned) return json(200, cached, { "cache-control": "no-store" });
+        this.sql.exec(`DELETE FROM buy_idem WHERE k = ?`, uuid + "|" + idem);
+      }
     }
     const now = this.nowMs();
     this.syncDailyDeal(now);
@@ -1090,6 +1102,7 @@ export class RegistryDO {
           removed += Number(res?.rowsWritten ?? 0);
         }
         if (removed === 0) throw new HttpError(409, "That bundle was already refunded");
+        this.sql.exec(`DELETE FROM buy_idem WHERE uuid = ? AND item = ?`, uuid, bundleId);
         this.sql.exec(`UPDATE wallets SET balance = balance + ?, updated = ? WHERE uuid = ?`, credit, Date.now(), uuid);
       });
       return json(200, { ok: true, bundleId, refunded: mine.map((r) => r.item), credit, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid) }, { "cache-control": "no-store" });
@@ -1103,6 +1116,7 @@ export class RegistryDO {
     this.state.storage.transactionSync(() => {
       const res = this.sql.exec(`DELETE FROM wallet_items WHERE uuid = ? AND item = ? AND bundle_id IS NULL`, uuid, itemId) as { rowsWritten?: number };
       if (Number(res?.rowsWritten ?? 0) !== 1) throw new HttpError(409, "That item was already refunded");
+      this.sql.exec(`DELETE FROM buy_idem WHERE uuid = ? AND item = ?`, uuid, itemId);
       this.sql.exec(`UPDATE wallets SET balance = balance + ?, updated = ? WHERE uuid = ?`, row.paid, Date.now(), uuid);
     });
     return json(200, { ok: true, itemId, refunded: [itemId], credit: row.paid, balance: this.wallet(uuid).balance, owned: this.ownedItems(uuid) }, { "cache-control": "no-store" });
@@ -1140,8 +1154,11 @@ export class RegistryDO {
   private async storeCatalog(request: Request): Promise<Response> {
     const now = this.nowMs();
     const catalog = await this.catalogData();
-    const store = (await this.storeCatalogBody()) ?? { items: [] };
-    if (!catalog && !store) throw new HttpError(503, "The store is unavailable right now - try again");
+    // A missing store body is an outage, not an empty store: a 200 with items: [] hides the difference and leaves the
+    // client nothing to retry.
+    const storeBody = await this.storeCatalogBody();
+    if (!storeBody) throw new HttpError(503, "The store is unavailable right now - try again");
+    const store = storeBody;
     this.syncDailyDeal(now);
     const token = this.bearer(request);
     const session = token ? this.session(token) : null;
@@ -1257,7 +1274,10 @@ export class RegistryDO {
       const flat = d?.flat === undefined || d?.flat === null ? null : Number(d.flat);
       const starts = Number(d?.starts);
       const ends = Number(d?.ends);
-      const item = typeof d?.item === "string" ? d.item.trim() : null;
+      const item = typeof d?.item === "string" ? d.item.trim() : "";
+      // This route writes item discounts only (category is stored NULL), so an entry with no item would insert a row
+      // that discounts nothing.
+      if (!item) throw new HttpError(400, "a discount needs an item");
       if ((percent === null) === (flat === null)) throw new HttpError(400, "a discount takes one of percent or flat");
       if (percent !== null && (!Number.isSafeInteger(percent) || percent <= 0 || percent > 100)) throw new HttpError(400, "percent must be 1-100");
       if (flat !== null && (!Number.isSafeInteger(flat) || flat <= 0)) throw new HttpError(400, "flat must be above 0");
@@ -1265,13 +1285,23 @@ export class RegistryDO {
       checkedDiscounts.push({ id: typeof d?.id === "string" && d.id.trim() ? d.id.trim() : "dsc_" + randomHex(6), item, percent, flat, starts, ends });
     }
     if (!checkedPrices.length && !checkedDiscounts.length) throw new HttpError(400, "nothing to apply");
+    const reason = adminReason(body);
     this.state.storage.transactionSync(() => {
-      for (const p of checkedPrices) this.sql.exec(`INSERT OR REPLACE INTO store_prices (item, price, updated) VALUES (?, ?, ?)`, p.item, p.price, Date.now());
+      // Each entry gets its own audit row, read before it is written, so a bulk change is as traceable as a single one.
+      for (const p of checkedPrices) {
+        const had = this.sql.exec(`SELECT price FROM store_prices WHERE item = ?`, p.item).toArray()[0];
+        this.sql.exec(`INSERT OR REPLACE INTO store_prices (item, price, updated) VALUES (?, ?, ?)`, p.item, p.price, Date.now());
+        this.audit("PRICE_SET", p.item, null, { price: had ? Number(had.price) : null }, { price: p.price }, reason);
+      }
       for (const d of checkedDiscounts) {
+        const had = this.sql.exec(`SELECT percent, flat, starts, ends FROM discounts WHERE id = ?`, d.id).toArray()[0];
         this.sql.exec(
           `INSERT OR REPLACE INTO discounts (id, kind, item, category, percent, flat, starts, ends, label, active) VALUES (?, 'sale', ?, NULL, ?, ?, ?, ?, 'Sale', 1)`,
           d.id, d.item, d.percent, d.flat, d.starts, d.ends,
         );
+        this.audit("DISCOUNT_SAVE", d.id, null,
+          had ? { percent: had.percent === null ? null : Number(had.percent), flat: had.flat === null ? null : Number(had.flat), starts: Number(had.starts), ends: Number(had.ends) } : null,
+          { percent: d.percent, flat: d.flat, starts: d.starts, ends: d.ends }, reason);
       }
     });
     return json(200, { ok: true, prices: checkedPrices.length, discounts: checkedDiscounts.length, catalogVersion: this.bumpCatalogVersion() });
@@ -1963,15 +1993,18 @@ export class RegistryDO {
     }
   }
 
-  private limited(request: Request, action: string): void {
-    // The rate limiter is per client ip with 40 sign-in attempts a minute. The coin suite claims a fresh offline
-    // account per test from one ip, so the dev-only test seam turns the limiter off; production never sets TEST_HOOKS.
-    if (this.env.TEST_HOOKS === "1") return;
+  /**
+   * Per-ip limiter, one bucket per action. Sign-in keeps the 40/min default; the public read routes pass their own cap.
+   * The coin suite claims a fresh offline account per test from one ip, so the dev-only seam turns the limiter off
+   * unless the caller asks for it to stay on (a limiter test needs it enforced). Production never sets TEST_HOOKS.
+   */
+  private limited(request: Request, action: string, max = 40, message = "Too many sign-in attempts - try again in a minute", enforceInTests = false): void {
+    if (!enforceInTests && this.env.TEST_HOOKS === "1") return;
     const ip = request.headers.get("x-client-ip") ?? "?";
     const key = action + "|" + ip;
     const now = Date.now();
     const hits = (this.rate.get(key) ?? []).filter((t) => now - t < 60_000);
-    if (hits.length >= 40) throw new HttpError(429, "Too many sign-in attempts - try again in a minute");
+    if (hits.length >= max) throw new HttpError(429, message);
     hits.push(now);
     this.rate.set(key, hits);
   }
@@ -2063,9 +2096,10 @@ export class RegistryDO {
     if (!existing) {
       this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
     }
-    // A wallet belongs to the account (the uuid), never to the name and never to the secret: re-claiming a name does
-    // not touch it, so a stranger cannot wipe someone else's coins by claiming their name. A proper sign-up flow will
-    // replace offline names later.
+    // A wallet belongs to the account (the uuid), never to the name and never to the secret - but the offline uuid is
+    // derived from the name alone, so a stranger who claims this name gets a session for the same uuid, and with it the
+    // wallet, the DMs and the notes. That is the owner's open-claim decision (2026-11-29), not a safety property. A
+    // proper sign-up flow will replace offline names later.
     const kind: Kind = b.kind === "launcher" ? "launcher" : "game";
     return json(200, this.openSession(uuid, username, kind));
   }
@@ -2240,6 +2274,9 @@ export class RegistryDO {
   }
 
   private async cosmeticsOf(request: Request): Promise<Response> {
+    // Public, unauthenticated, and it walks up to 200 uuids: give it its own per-ip bucket so a loop cannot sit on the
+    // object. 240/min is far above what a client asking about the players around it needs.
+    this.limited(request, "cosmetics", 240, "Slow down - too many lookups", true);
     const b = await this.body(request);
     const includeOnline = b.includeOnline === true;
     const uuids = Array.isArray(b.uuids) ? (b.uuids as unknown[]).slice(0, 200) : [];
