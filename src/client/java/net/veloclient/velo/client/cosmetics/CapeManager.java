@@ -78,6 +78,15 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
+		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
+		try {
+			boolean inLibrary = equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: file-id={} library={} inLibrary={} moduleOn={}",
+					equippedCapeId, LIBRARY.size(), inLibrary, moduleOn("cape-cosmetics"));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: instrument failed {}", t.toString());
+		}
 	}
 
 	/**
@@ -114,6 +123,15 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
+		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
+		try {
+			boolean inLibrary = equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: file-id={} library={} inLibrary={} moduleOn={}",
+					equippedCapeId, LIBRARY.size(), inLibrary, moduleOn("cape-cosmetics"));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: instrument failed {}", t.toString());
+		}
 	}
 
 	/**
