@@ -290,9 +290,22 @@ else
   probe wings cosmetics-wings.json '{"wingsId":"phoenix"}'
   say "WALLET A owned: $(curl -s "$BASE/v1/wallet" -H "Authorization: Bearer $tokenA" | head -c 400)"
   probe aura cosmetics-aura.json '{"auraId":"aura_orbit"}'
-  # Same class of mistake as the wing id: the client's cape EquipState field is "equippedCapeId"
-  # (CapeManager.java:953), not "capeId". Track 1 wrote "capeId" and the client read null, which is why the
-  # feed said capeId null. Write the field the client actually reads.
+  # The client's cape EquipState field is "equippedCapeId" (CapeManager.java:953), not "capeId".
+  # Runs 30 and 31 wrote the same correct field and disagreed (null vs cape_wildfire), which is the shape of
+  # reloadEquipped()'s !loaded early return (CapeManager.java:74-78) swallowing the first change after startup.
+  # So write it twice - once now, once 30 s later - and print the feed after each. First lost + second lands = that bug.
+  capecap() { curl -s -X POST "$BASE/v1/cosmetics/of" -H 'content-type: application/json' -H "Authorization: Bearer $tokenA" -d "{\"uuids\":[\"$uuidA\"],\"includeOnline\":true}" | python3 -c 'import json,sys
+try: users=json.load(sys.stdin).get("users",[])
+except Exception: users=[]
+u=[x for x in users if x.get("uuid")=="'"$uuidA"'"]
+print("capeId=" + str(u[0].get("capeId")) if u else "A NOT IN THE ANSWER")' 2>/dev/null; }
+  printf '%s' '{"equippedCapeId":"cape_wildfire"}' > "$cdir/cosmetics-cape.json"
+  say "CAPE write 1 (t=0s): $(capecap)"
+  sleep 15; say "CAPE read at 15s: $(capecap)"
+  sleep 15; say "CAPE read at 30s: $(capecap)"
+  printf '%s' '{"equippedCapeId":"cape_wildfire"}' > "$cdir/cosmetics-cape.json"
+  say "CAPE write 2 (t=30s): $(capecap)"
+  sleep 15; say "CAPE read at 45s: $(capecap)"
   probe cape cosmetics-cape.json '{"equippedCapeId":"cape_wildfire"}'
 fi
 
