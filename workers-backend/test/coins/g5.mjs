@@ -12,6 +12,10 @@ const G = 5;
 const ripe = () => Date.now() - C.minGap - 500;
 
 test(67, G, "admin routes fail closed when ADMIN_TOKEN is unset", "FM34", async () => {
+  // This is the ONLY test that may use BASE2, and it is here to prove one thing: a worker started without ADMIN_TOKEN
+  // refuses admin routes. BASE2 is a separate instance with its own Durable Object, so any test that seeds state through
+  // the admin token has to run on BASE - pointing those at BASE2 silently tests an empty world and passes for the wrong
+  // reason (caught 2026-12-16, when a same-instance BASE2 made this very check meaningless).
   if (!BASE2) throw new Error("BASE2 is not set: this test needs a worker started without ADMIN_TOKEN");
   const l = await get("/v1/admin/wallets", adminH(), BASE2);
   eq(l.s, 401, "list status with no secret configured");

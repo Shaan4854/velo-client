@@ -1,5 +1,6 @@
 // Bug-report tests against `wrangler dev` (BASE env, default http://localhost:8799) or the live Worker.
-// Needs REPORTS_KEY in the environment for the owner-read checks (local dev: .dev.vars sets "local-test-key").
+// Needs REPORTS_KEY in the environment for the owner-read checks. That value is a harness constant for local workerd
+// only - the local test config sets "local-test-key" - and must never be read from or compared with anything deployed.
 import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 const BASE = process.env.BASE ?? "http://localhost:8799";
@@ -48,6 +49,8 @@ r = await call("GET", "/v1/reports");
 ok(r.s === 401 || r.s === 404, "reading without a key is refused");
 r = await call("GET", "/v1/reports", { key: "wrong-key" });
 ok(r.s === 401, "a wrong key is refused");
+r = await call("GET", "/v1/reports?after=0", {});
+ok(r.s === 401 || r.s === 403, "no key at all is refused (" + r.s + ")");
 
 r = await call("GET", "/v1/reports", { key: KEY });
 ok(r.s === 200 && Array.isArray(r.j.reports), "owner key lists reports");

@@ -16,7 +16,7 @@ mk() { # $1 = out file, $2 = extra [vars] line
 import sys
 p, extra = sys.argv[1], sys.argv[2]
 s = open(p).read()
-s = s.replace('TEST_HOOKS = "1"', 'TEST_HOOKS = "1"\n' + (extra + "\n" if extra else ""), 1)
+s = s.replace('TEST_HOOKS = "1"', 'TEST_HOOKS = "1"\nREPORTS_KEY = "local-test-key"\n' + (extra + "\n" if extra else ""), 1)
 open(p, "w").write(s)
 PY
 }
@@ -31,7 +31,8 @@ wait_health() { # $1 = port
 }
 
 boot() { # $1 = port, $2 = admin token ("" for none)
-  mk "wrangler.local-$1.toml" "$([ -n "$2" ] && echo "ADMIN_TOKEN = \"$2\"")"
+  mk "wrangler.local-$1.toml" "$([ -n "$2" ] && echo "ADMIN_TOKEN = \"$2\"")
+  # REPORTS_KEY is a harness constant for local workerd, never a real key and never read from anything deployed.
   npx wrangler dev --config "wrangler.local-$1.toml" --port "$1" --inspector-port "$(( $1 + 1000 ))" \
     --local --persist-to "/tmp/wstate-$1-$$-$(date +%s%N)" >"/tmp/dev-$1.log" 2>&1 &
   eval "pid_$1=$!"
