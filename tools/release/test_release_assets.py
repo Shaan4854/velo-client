@@ -126,3 +126,71 @@ class Aliasing(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The real v1.6.7-5 asset list, read from the GitHub API on 2026-12-16: 21 files, both names of every app zip.
+V1675_HEALTHY = """
+Velo-Client-Setup-1.6.7.5.exe
+Velo.Client.Launcher-1.6.7.exe
+velo-client-1.6.7-5+1.21.1.jar
+velo-client-1.6.7-5+1.21.10.jar
+velo-client-1.6.7-5+1.21.11.jar
+velo-client-1.6.7-5+1.21.4.jar
+velo-client-1.6.7-5+26.1.jar
+velo-client-1.6.7-5+26.2.jar
+velo-client-1.6.7-5+26.3.jar
+velo-client-launcher-1.6.7-5-app-linux-x64.zip
+velo-client-launcher-1.6.7-5-app-macos-arm64.zip
+velo-client-launcher-1.6.7-5-app-macos-x64.zip
+velo-client-launcher-1.6.7-5-app-windows-x64.zip
+velo-client-launcher-1.6.7.5-app-linux-x64.zip
+velo-client-launcher-1.6.7.5-app-macos-arm64.zip
+velo-client-launcher-1.6.7.5-app-macos-x64.zip
+velo-client-launcher-1.6.7.5-app-windows-x64.zip
+velo-client-launcher-1.6.7.5-linux-x64.tar.gz
+velo-client-launcher-1.6.7.5-macos-arm64.dmg
+velo-client-launcher-1.6.7.5-macos-x64.dmg
+velo-client-launcher_1.6.7.5_amd64.deb
+""".split()
+
+
+class InstallerNames(unittest.TestCase):
+    """The names package-launcher.yml actually uploads: the app version the build used, not the tag."""
+
+    def test_installer_names_are_the_ones_the_build_writes(self):
+        self.assertEqual(ra.java_installers(DASH), {
+            "windows-wix": "Velo.Client.Launcher-1.6.7.exe",  # jpackage: three numbers
+            "windows": "Velo-Client-Setup-1.6.7.5.exe",
+            "linux-deb": "velo-client-launcher_1.6.7.5_amd64.deb",
+            "linux-tar": "velo-client-launcher-1.6.7.5-linux-x64.tar.gz",
+            "macos-arm64": "velo-client-launcher-1.6.7.5-macos-arm64.dmg",
+            "macos-x64": "velo-client-launcher-1.6.7.5-macos-x64.dmg",
+        })
+
+    def test_a_dotted_tag_keeps_its_own_version(self):
+        self.assertEqual(ra.java_installers(DOTTED)["windows"], f"Velo-Client-Setup-{DOTTED}.exe")
+        self.assertEqual(ra.java_installers(DOTTED)["windows-wix"], "Velo.Client.Launcher-1.6.7.exe")
+
+    def test_the_older_jpackage_exe_name_is_accepted(self):
+        """v1.6.7-2 went out as Velo.Client.Launcher-1.6.7.2.exe: the same installer to every updater."""
+        names = [n for n in V1675_HEALTHY if n != "Velo.Client.Launcher-1.6.7.exe"] + ["Velo.Client.Launcher-1.6.7.5.exe"]
+        self.assertEqual(ra.check(names, DASH, "java"), [])
+
+    def test_a_release_missing_an_installer_still_fails(self):
+        names = [n for n in V1675_HEALTHY if not n.endswith("-macos-x64.dmg")]
+        errors = ra.check(names, DASH, "java")
+        self.assertTrue(any("missing velo-client-launcher-1.6.7.5-macos-x64.dmg" in e for e in errors), errors)
+
+    def test_the_healthy_live_release_passes_clean(self):
+        """The publish gate has to be silent on a good release, or nobody reads it."""
+        self.assertEqual(ra.check(V1675_HEALTHY, DASH, "java"), [])
+
+    def test_the_release_before_the_aliases_fails_on_the_app_zips(self):
+        """v1.6.7-5 as it was published: every other file right, and four app zips a launcher cannot find."""
+        names = [n for n in V1675_HEALTHY if not n.startswith(f"velo-client-launcher-{DASH}-app-")]
+        errors = ra.check(names, DASH, "java")
+        missing = [e for e in errors if e.startswith(f"missing velo-client-launcher-{DASH}-app-")]
+        no_zip = [e for e in errors if e.startswith("no java zip for ")]
+        aliases = [e for e in errors if " alias - " in e]
+        self.assertEqual((len(missing), len(no_zip), len(aliases)), (4, 4, 4), errors)
+        self.assertEqual(len(errors), 12, errors)

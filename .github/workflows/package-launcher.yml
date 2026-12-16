@@ -215,12 +215,16 @@ jobs:
       - name: Both names of every app zip are on the release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ needs.decide.outputs.release }}
         shell: bash
         run: |
           set -euo pipefail
           V="${GITHUB_REF_NAME#v}"
           gh release view "${GITHUB_REF_NAME}" --json assets > assets.json
           python3 tools/release/release_assets.py check-app-aliases --version "$V" --json assets.json
+          # The full name check too, where the release carries its installers: it is silent on a healthy release, which is
+          # the only way a gate stays read. Mode both parks the installers, so there it would only produce noise.
+          if [ "$MODE" = java ]; then python3 tools/release/release_assets.py check --version "$V" --mode java --json assets.json; fi
 
   # HARD REQUIREMENT (owner, 2026-12-14): every release carries a jar for every supported Minecraft version, and a
   # release cannot go live without one. The tag creates a DRAFT (tools/release/go.sh release); this job is the only
