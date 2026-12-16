@@ -5,6 +5,8 @@ name: Backend down proof (throwaway)
 # with a real vanilla server to join, and reports whether the player still gets in, whether anything crashes or
 # hangs, and whether the retries back off instead of hammering. Nothing here is part of the release pipeline.
 on:
+  push:
+    branches: [ci/locker-proof]
   workflow_dispatch:
 
 permissions:
