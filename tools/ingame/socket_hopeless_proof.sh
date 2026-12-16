@@ -112,6 +112,15 @@ run_phase() {
     nohup "$exe" >"$work/launcher-$name.out" 2>&1 & echo $!)
   say "PHASE $name launcher pid $pid ($prop)"
   sleep "$secs"
+  # the client's own words: the poll period it chose, the gate's input, the socket attempts
+  gamedir=$(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | head -1)
+  gamelog=$(find "$gamedir" -name latest.log -type f 2>/dev/null | head -1)
+  if [ -n "$gamelog" ]; then
+    cp "$gamelog" "$work/logs/$name-latest.log" 2>/dev/null || true
+    grep -E 'Velo poll:|Velo realtime' "$gamelog" 2>/dev/null | tail -12 >> "$proof" || true
+  else
+    say "PHASE $name - no game log found under $gamedir"
+  fi
   pkill -f 'velo-launcher' 2>/dev/null || true
   pkill -f 'fabric-loader' 2>/dev/null || true
   pkill -f 'net.minecraft' 2>/dev/null || true
