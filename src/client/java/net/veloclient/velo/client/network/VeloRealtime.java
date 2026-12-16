@@ -197,6 +197,13 @@ public final class VeloRealtime {
 					lastNudgeAt = System.currentTimeMillis();
 					nudges++;
 					SocialClient.nudge();
+				} else if (type.equals("notes")) {
+					// a note was saved, checked, deleted, left, reported, given an image or a board was cleared: ask for
+					// the list now instead of waiting for the 300 s safety net. Drawing strokes (/v1/notes/live) and
+					// seen marks are deliberately not nudged - they fire many times a second and coalesce on the write.
+					lastNudgeAt = System.currentTimeMillis();
+					nudges++;
+					net.veloclient.velo.dev.notes.NoteStore.requestRefresh();
 				}
 			} catch (Exception ignored) {
 				// a malformed nudge is not worth anything
