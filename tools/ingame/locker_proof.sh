@@ -111,8 +111,13 @@ say "STAGE 0 PASS - profiles and both names claimed on staging (A=$uuidA B=$uuid
 
 # ---- what A will wear: bought with coins (a purchase, not the thing under test) so the Locker has tiles to click
 if [ -n "$ADMIN" ]; then
-  say "wallet: $(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")"
-  say "plus:   $(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")"
+  wres=$(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")
+  say "wallet: $wres"
+  pres=$(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")
+  say "plus:   $pres"
+  # Run 57 proved the trap: a refused grant left the run alive on state from earlier runs, so A "owned" everything and
+  # nothing was really granted. A refused or missing grant is a failed run, not a quiet fallback.
+  case "$wres$pres" in *'"error"'*) die "the admin grant was refused (wallet=$wres plus=$pres) - this run would only be proving state left by an earlier one";; esac
   # The launcher's own Velo+ check is GET /v1/plus/status (velo-net/src/social/store.rs:392-395), and the name style
   # page writes enabled:false unless that answers plus:true (name_style_editor.rs:44-53). /v1/plus/status is not in the
   # Worker's OWN list (workers-backend/src/index.ts:17), so it is proxied upstream: ask it here and print the answer.
@@ -126,7 +131,12 @@ if [ -n "$ADMIN" ]; then
     say "buy $item -> $(echo "$r" | head -c 160)"
   done
 else
-  say "NO ADMIN TOKEN - A owns nothing and the Locker tiles will be empty"
+  # The local Worker gets the token from the CI's own --var, so an empty token is only fatal when the proof is aimed at a
+  # real Worker: there the admin routes need the deployed token and nothing else will do.
+  case "$BASE" in
+    *127.0.0.1*|*localhost*) say "NO ADMIN TOKEN - local Worker, so the grant is skipped and the Locker tiles will be empty";;
+    *) die "no ADMIN_TOKEN for $BASE - pass the Worker's admin token as the admin_token input; without it the grant is refused and the run would prove nothing";;
+  esac
 fi
 
 # ---- the tour: one line per category, `lag_step <name>` marks it in the perf log

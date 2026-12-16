@@ -14,6 +14,10 @@ on:
         description: "Worker base URL the clients talk to (default: a local wrangler dev on this runner)"
         required: false
         default: "http://127.0.0.1:8787"
+      admin_token:
+        description: "Admin token for that Worker's /v1/admin routes. Required for any base other than the local Worker; the step stops if it is missing."
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -139,7 +143,9 @@ jobs:
       - name: The Locker proof
         shell: bash
         env:
-          ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
+          # The dispatch's own token wins: a missing repo secret used to make the grant 401 and the run then lived off
+          # whatever the account already had, which is not a proof. The script stops if the grant is refused.
+          ADMIN_TOKEN: ${{ inputs.admin_token || secrets.STAGING_ADMIN_TOKEN }}
           # a push run uses the local Worker; a dispatch can point the same proof at staging
           BASE: ${{ inputs.base || 'http://127.0.0.1:8787' }}
           GAMEJARS: ${{ github.workspace }}/gamejars
