@@ -130,6 +130,27 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("a normal player shows plus:false", !!plainRow && plainRow.plus === false, JSON.stringify(plainRow));
 }
 
+// 8. /v1/plus/status is owned and answers from our wallets row (the launcher gates name style on `plus`).
+{
+  const plusUser = uuid(0xbeef06), plainUser = uuid(0xbeef07);
+  const tp = await session(plusUser), tn = await session(plainUser);
+  await get("/v1/store/wallet", { authorization: `Bearer ${tp}` });
+  await get("/v1/store/wallet", { authorization: `Bearer ${tn}` });
+  const grant = await post("/v1/admin/plus", { uuid: plusUser, mode: "extend", days: 1, reason: "plus status test" }, { "x-admin-token": ADMIN });
+  ok("admin grants Velo+ for the status route", grant.status === 200, JSON.stringify(grant.body).slice(0, 160));
+  const a = await get("/v1/plus/status", { authorization: `Bearer ${tp}` });
+  const b = await get("/v1/plus/status", { authorization: `Bearer ${tn}` });
+  // This suite runs with UPSTREAM_BASE empty, so a route we did not own would be a 404 here, not a body.
+  ok("/v1/plus/status is owned (answers with no upstream)", a.status === 200 && b.status === 200, `${a.status}/${b.status}`);
+  ok("a Velo+ player reads plus:true with an until date", a.body.plus === true && a.body.until > Date.now(), JSON.stringify(a.body));
+  ok("a normal player reads plus:false", b.body.plus === false && b.body.until === 0, JSON.stringify(b.body));
+  const keys = ["plus", "until", "price", "currency", "monthlyCoins", "periodDays", "checkoutEnabled", "trialDays", "trialAvailable", "yearlyPrice", "addons"];
+  ok("the launcher's whole plus shape is present", keys.every((k) => k in a.body), keys.filter((k) => !(k in a.body)).join(","));
+  ok("Velo+ is not sold here, so checkout stays closed", a.body.checkoutEnabled === false, String(a.body.checkoutEnabled));
+  const anon = await get("/v1/plus/status");
+  ok("/v1/plus/status needs a session", anon.status === 401, String(anon.status));
+}
+
 // Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.
 await hook({ op: "catalog-clear" });
 

@@ -373,6 +373,9 @@ export class RegistryDO {
         return this.skinRemove(request);
       case "/v1/reports":
         return this.reportsRoute(request, url);
+      case "/v1/plus/status": {
+        return this.plusStatus(request);
+      }
       case "/v1/store/wallet":
         need("GET");
         return this.storeWallet(request);
@@ -740,6 +743,33 @@ export class RegistryDO {
    * The player's wallet: their own stored balance and their own owned list (owner request 2026-12-14). No fixed
    * number and no "everyone owns everything" shortcut - what comes back is what is in the database for this uuid.
    */
+  /**
+   * Velo+ status for the signed-in player, answered from our own wallets row (plusUntil) instead of being proxied to
+   * the upstream server, where our players do not exist. The launcher reads `plus` for every gate (name style, addons,
+   * the store badge) and the rest of the shape for the store's price line, so the whole upstream shape is answered
+   * here: the fork does not sell Velo+ (the admin page grants it), hence checkoutEnabled false and no trial.
+   */
+  private async plusStatus(request: Request): Promise<Response> {
+    const uuid = this.authed(request);
+    const now = this.nowMs();
+    const until = this.plusUntilOf(uuid);
+    const plus = until > now;
+    return json(200, {
+      plus,
+      until: plus ? until : 0,
+      addons: false,
+      price: 0,
+      currency: "EUR",
+      monthlyCoins: 0,
+      periodDays: 30,
+      checkoutEnabled: false,
+      trialDays: 0,
+      trialAvailable: false,
+      yearlyPrice: 0,
+      serverTime: now,
+    }, { "cache-control": "no-store" });
+  }
+
   private async storeWallet(request: Request): Promise<Response> {
     const uuid = this.authed(request);
     await this.seedCatalogOnce();
