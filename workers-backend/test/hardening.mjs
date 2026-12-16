@@ -252,6 +252,33 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("and the socket said hello first", frames.includes("hello"), `frames: ${frames.join(",")}`);
 }
 
+// 12. A nudge carries the change, so a client that understands it needs no follow-up read.
+{
+  const watcher = uuid(0xbeef0d), mover = uuid(0xbeef0e);
+  const tw = await session(watcher);
+  const tm = await session(mover);
+  const frames = [];
+  await new Promise((resolve) => {
+    const ws = new WebSocket(BASE.replace("http", "ws") + "/v1/ws", { headers: { authorization: `Bearer ${tw}` } });
+    ws.on("message", (data) => { try { frames.push(JSON.parse(String(data))); } catch { /* ignore */ } });
+    ws.on("open", async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      await post("/v1/heartbeat", { sessionToken: tm, wingsId: "phoenix" });
+      await new Promise((r) => setTimeout(r, 800));
+      try { ws.close(); } catch { /* gone */ }
+      resolve();
+    });
+    ws.on("error", () => resolve());
+    setTimeout(() => { try { ws.close(); } catch { /* gone */ } resolve(); }, 6000);
+  });
+  const nudge = frames.find((f) => f.t === "online");
+  ok("an online nudge arrives", !!nudge, JSON.stringify(frames.map((f) => f.t)));
+  ok("the nudge carries the version it always did", !!nudge && typeof nudge.v === "number", JSON.stringify(nudge));
+  ok("the nudge carries the changed player in users", !!nudge && Array.isArray(nudge.users) && nudge.users.some((u) => u.uuid === mover),
+    JSON.stringify(nudge?.users?.map((u) => u.uuid)));
+  ok("the nudge says whether it is a full list or a delta", !!nudge && typeof nudge.full === "boolean", JSON.stringify(nudge?.full));
+}
+
 // Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.
 await hook({ op: "catalog-clear" });
 

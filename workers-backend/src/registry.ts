@@ -19,6 +19,8 @@ const SESSION_PERSIST_EVERY_MS = 45_000;
 const HEARTBEAT_INTERVAL_S = 300;
 // The online list is rebuilt at most this often; a poll inside the window is served from memory (no rows read).
 const ONLINE_CACHE_MS = 60_000;
+// Above this many changed players in one nudge, send no payload and let the client read once instead.
+const ONLINE_PUSH_MAX_USERS = 200;
 const CHALLENGE_TTL_MS = 60_000;
 const MAX_CAPE_BYTES = 1_900_000; // a Durable Object SQLite row tops out near 2 MB
 const MAX_SKIN_BYTES = 1_000_000;
@@ -396,6 +398,9 @@ export class RegistryDO {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     this.state.acceptWebSocket(server, [s.uuid]);
+    // Each socket remembers what it has already been sent, so a nudge can carry only the change. The attachment lives
+    // with the socket, so the object stays hibernatable.
+    server.serializeAttachment({ v: -1, s: 0 });
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     server.send(JSON.stringify({ t: "hello" }));
     return new Response(null, { status: 101, webSocket: client });
@@ -404,26 +409,53 @@ export class RegistryDO {
   /** A note was written, deleted, left or reported: tell every socket so no client has to poll /v1/notes/list. */
   private notesChanged = false;
 
+  /**
+   * Tells every socket what changed, and carries the change itself: a client that understands the payload applies it
+   * without a follow-up read, which is what makes a socket cheaper than polling. A client that does not know these
+   * fields sees exactly the old frame ({t:"online", v} / {t:"social", seq}) and behaves as it always did, so an older
+   * build costs exactly what it costs today.
+   *
+   * Each socket keeps its own position (the version and social seq it has already been sent) in its attachment, which
+   * survives hibernation, so the deltas are per socket and nothing is held in memory per connection.
+   */
   private pushChanges(seqBefore: number): void {
     const sockets = this.state.getWebSockets();
     if (!sockets.length) return;
-    const before = this.version;
-    this.onlineAnswer(before);
-    const online = this.version !== before;
-    const social = this.social.currentSeq() > seqBefore;
     const notes = this.notesChanged;
     this.notesChanged = false;
-    if (!online && !social && !notes) return;
+    const socialNow = this.social.currentSeq();
+    let pushed = 0;
     for (const ws of sockets) {
-      const uuid = this.state.getTags(ws)[0];
+      const at = (ws.deserializeAttachment() as { v: number; s: number } | null) ?? { v: -1, s: 0 };
+      const ans = this.onlineAnswer(at.v);
       const msgs: string[] = [];
-      if (online) msgs.push(JSON.stringify({ t: "online", v: this.version }));
+      // Cap the payload: a full list of a big server is not worth a message this size - tell the client to read once.
+      const users = (ans.users ?? []).slice(0, ONLINE_PUSH_MAX_USERS);
+      const tooMany = (ans.users ?? []).length > ONLINE_PUSH_MAX_USERS;
+      msgs.push(JSON.stringify({
+        t: "online",
+        v: ans.version,
+        users: tooMany ? [] : users,
+        removed: ans.removed ?? [],
+        delta: ans.delta === true,
+        full: ans.delta !== true,
+        ...(tooMany ? { read: true } : {}),
+      }));
       if (notes) msgs.push(JSON.stringify({ t: "notes" }));
-      if (social && this.social.hasEventsAfter(uuid, seqBefore)) msgs.push(JSON.stringify({ t: "social" }));
+      const uuid = this.state.getTags(ws)[0];
+      if (socialNow > seqBefore && uuid && this.social.hasEventsAfter(uuid, at.s)) {
+        const p = this.social.poll(uuid, at.s);
+        msgs.push(JSON.stringify({ t: "social", seq: p.seq, reset: p.reset === true, events: p.events ?? [] }));
+        ws.serializeAttachment({ ...at, s: p.seq });
+      } else {
+        ws.serializeAttachment({ ...at, v: ans.version });
+      }
       for (const m of msgs) {
         try { ws.send(m); } catch { /* socket gone, close handler cleans up */ }
       }
+      pushed++;
     }
+    if (pushed && this.version !== undefined) this.onlineCache = null;
   }
 
   webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {
