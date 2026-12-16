@@ -694,7 +694,9 @@ public final class NoteStore {
 			return;
 		}
 		long now = System.currentTimeMillis();
-		boolean due = !server.equals(sharedFor) || refreshWanted && now - lastFetch > 700 || now - lastFetch > 90_000;
+		// Quota (2026-12-16): 90 s here was 960 requests a day for one client on a notes-sharing server, with
+		// nothing on screen asking for it. 300 s is 288, and a notes screen still asks for a refresh by itself.
+		boolean due = !server.equals(sharedFor) || refreshWanted && now - lastFetch > 700 || now - lastFetch > 300_000;
 		if (!due || fetching) {
 			return;
 		}
