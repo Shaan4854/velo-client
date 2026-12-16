@@ -126,6 +126,12 @@ async function handle(request: Request, env: Env): Promise<Response> {
       });
     }
     if (url.pathname.startsWith("/v1/admin/") && !OWN.test(url.pathname)) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    // Cosmetics art is served by the static-asset layer from workers-backend/public. A hash that is not there is ours
+    // to answer: falling through to the upstream proxy turned a missing asset into a 502 ("Sign in to load cosmetics"),
+    // which looked like an auth failure and hid the real cause. Say plainly that this server does not have the file.
+    if (url.pathname.startsWith("/v1/assets/")) {
+      return new Response(JSON.stringify({ error: "No such asset on this server" }), { status: 404, headers: { "content-type": "application/json", ...CORS } });
+    }
     if (!OWN.test(url.pathname)) return passthrough(request, url, env);
     const stub = env.REGISTRY.get(env.REGISTRY.idFromName("global"));
     // The client ip is stamped on BOTH paths. This used to sit below the upgrade check, so a request carrying
