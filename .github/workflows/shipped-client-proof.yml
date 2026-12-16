@@ -89,7 +89,11 @@ jobs:
             grep -n -A 20 -E 'What went wrong|FAILURE:' /tmp/gradle-tag.log | head -60 || true
             sleep 30
           done
-          if [ "$ok" != 1 ]; then tail -40 /tmp/gradle-tag.log; exit 1; fi
+          if [ "$ok" != 1 ]; then
+            tail -60 /tmp/gradle-tag.log || true
+            cp /tmp/gradle-tag.log "$GITHUB_WORKSPACE/tag-build.log" 2>/dev/null || true
+            exit 1
+          fi
           tagjar=$(ls -t versions/1.21.11/build/libs/velo-client-*.jar | grep -v -- '-sources' | head -1)
           echo "shipped jar: $tagjar md5=$(md5sum "$tagjar" | cut -d' ' -f1)"
           cp "$tagjar" "$GITHUB_WORKSPACE/gamejars/1.21.11.jar"

@@ -63,6 +63,8 @@ public final class VeloServerClient {
 	private static volatile long tickIntervalMillis = TICK_INTERVAL_SECONDS * 1000;
 	private static volatile long lastTickAt;
 	private static volatile long lastPollAt;
+	/** The poll period last written to the log, so a proof sees the branch that was chosen without spamming. */
+	private static long loggedPollEvery = -1;
 	/** Consecutive failed online polls, and the earliest time the next one may run (see {@link #pollFailed}). */
 	private static int pollFailures;
 	private static volatile long pollRetryAt;
@@ -258,6 +260,12 @@ public final class VeloServerClient {
 				// either way, so the poll slows to 60 s instead of spending 13,200 requests a day at 8 s. Any successful
 				// connect puts it straight back to the normal cadence.
 				every = VeloRealtime.noSocketPollMillis(POLL_BUSY_MILLIS, POLL_IDLE_MILLIS, ONLINE.size() > 1);
+			}
+			if (every != loggedPollEvery) {
+				loggedPollEvery = every;
+				VeloClient.LOGGER.info("Velo poll: every={}s socket={} hopeless={} connectFailures={} players={}",
+						every / 1000, VeloRealtime.connected(), VeloRealtime.socketHopeless(),
+						VeloRealtime.connectFailureCount(), ONLINE.size());
 			}
 			long now = System.currentTimeMillis();
 			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {

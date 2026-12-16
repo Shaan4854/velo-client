@@ -61,6 +61,11 @@ public final class VeloRealtime {
 		return !connected && HOPELESS_AFTER > 0 && connectFailures >= HOPELESS_AFTER;
 	}
 
+	/** How many consecutive connects have failed - read by the poll log so a proof can see the gate's input. */
+	public static int connectFailureCount() {
+		return connectFailures;
+	}
+
 	/** The poll period to use when there is no socket: 8 s/20 s normally, 60 s once the socket has given up. */
 	public static long noSocketPollMillis(long busyMillis, long idleMillis, boolean busy) {
 		return socketHopeless() ? HOPELESS_POLL_MILLIS : busy ? busyMillis : idleMillis;

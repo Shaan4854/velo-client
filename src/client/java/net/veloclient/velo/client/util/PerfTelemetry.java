@@ -473,6 +473,11 @@ public final class PerfTelemetry {
 					.filter(id -> !id.startsWith("java@") && !id.startsWith("minecraft@") && !id.startsWith("fabricloader@"))
 					.sorted().forEach(modList::add);
 			r.add("modList", modList);
+			// Logged before the send, not after: a server with no telemetry route throws on the POST and the report
+			// used to be lost with it, which is exactly when a measurement run needs it.
+			if (TEST_SECONDS > 0) {
+				net.veloclient.velo.VeloClient.LOGGER.info("[Velo] test report: {}", r);
+			}
 			if (base == null) {
 				return;
 			}
