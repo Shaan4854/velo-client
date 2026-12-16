@@ -5,6 +5,10 @@ import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 const BASE = process.env.BASE ?? "http://localhost:8799";
 const KEY = process.env.REPORTS_KEY ?? "local-test-key";
+// A report without a session is accepted on purpose: a player whose session is refused is the one most likely to have
+// something to report, and a report route that needs the broken thing is useless. The cost is that anonymous submits
+// share one per-ip bucket, so running this suite twice back to back 429s the second run - that is the limiter, not a
+// regression. Give it a fresh worker (test/local.sh does) rather than loosening the limit.
 let fails = 0;
 const ok = (c, m) => { console.log((c ? "PASS " : "FAIL ") + m); if (!c) fails++; };
 const offUuid = (n) => { const m = createHash("md5").update("OfflinePlayer:" + n).digest(); m[6] = (m[6] & 0x0f) | 0x30; m[8] = (m[8] & 0x3f) | 0x80; return m.toString("hex"); };
