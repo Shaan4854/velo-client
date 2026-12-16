@@ -20,7 +20,7 @@ public abstract class VulkanDeviceCloseMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "com.mojang.blaze3d.vulkan.VulkanDevice")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanDeviceCloseMixin {
 	// No Vulkan renderer before 26.2 - never applied (VeloMixinPlugin skips it).
 }

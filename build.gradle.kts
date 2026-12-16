@@ -43,6 +43,29 @@ repositories {
 loom {
 	splitEnvironmentSourceSets()
 
+	// Refmaps. Without one, every string target in an injection annotation
+	// (method = "renderWidget", at = @At(target = "Lnet/minecraft/...;drawGuiTexture(...)"))
+	// stays in dev names and never matches the intermediary names the game actually runs,
+	// so the injector scans 0 targets and a required one kills the client at bootstrap:
+	// "Critical injection failure ... Scanned 0 target(s). No refmap loaded."
+	// (player crash report rmx7d2y6keaca04, Velo 1.6.6 on 1.21.11, 2026-12-03).
+	// The @Mixin class values are class literals and were always remapped; only the
+	// strings need this.
+	// Yarn-mapped nodes only: on 26.1+ (Mojang mappings) Loom's legacy mixin AP asks for a
+	// 'mappingsFinal' configuration that the Mojmap path does not create, and configuration of
+	// :26.1 fails with "Configuration with name 'mappingsFinal' not found". Those nodes also do
+	// not need it the same way, since there the dev names are the runtime names.
+	// 1.21.11 only for now. The AP resolves every target at compile time, and the older Yarn nodes fail that check on
+	// mixins whose targets are optional dependencies or do not exist in that version (sodium's SimpleFrustum,
+	// RenderSectionManager and SodiumWorldRenderer on 1.21.1/1.21.4, GuiRenderState$Layer on 1.21.1). Those builds
+	// keep the behaviour they shipped with; 1.21.11 is the version with the reported crash and the one proven here.
+	if (sc.current.parsed >= "1.21.11" && sc.current.parsed < "26.1") {
+		mixin {
+			useLegacyMixinAp.set(true)
+			defaultRefmapName.set("velo-client-refmap.json")
+		}
+	}
+
 	mods {
 		create("velo-client") {
 			sourceSet(sourceSets["main"])

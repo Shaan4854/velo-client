@@ -18,13 +18,13 @@ public class VertexFormatAlignMixin {
 	@Shadow
 	private int offset;
 
-	@Inject(method = "add", at = @At("HEAD"))
+	@Inject(method = "add", at = @At("HEAD"), remap = false)
 	private void velo$alignElement(String name, VertexFormatElement element, CallbackInfoReturnable<VertexFormat.Builder> cir) {
 		int size = element.type().size();
 		offset = (offset + size - 1) / size * size;
 	}
 
-	@Inject(method = "build", at = @At("HEAD"))
+	@Inject(method = "build", at = @At("HEAD"), remap = false)
 	private void velo$alignStride(CallbackInfoReturnable<VertexFormat> cir) {
 		offset = offset + 3 & ~3;
 	}

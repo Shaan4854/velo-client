@@ -139,7 +139,7 @@ public final class CosmeticsCatalog {
 				RemoteAssets.prefetchPublic("textures/gui/title/");
 				RemoteAssets.prefetchPublic("textures/skybox/preview/");
 				RemoteAssets.prefetchPublic("textures/pets/thumb/");
-				RemoteAssets.prefetchOwned();
+				// RemoteAssets.prefetchOwned(): off. It queued every owned item's manifest files on each refresh.
 			} catch (Exception e) {
 				VeloClient.LOGGER.debug("Couldn't load the cosmetics catalog: {}", e.toString());
 			}
@@ -154,20 +154,15 @@ public final class CosmeticsCatalog {
 		if (files == null) {
 			return;
 		}
-		boolean owned = net.veloclient.velo.client.network.StoreClient.owns(item.id());
-		if (owned) {
-			files.values().forEach(CosmeticsCatalog::dropPreview); // bought since: the whole file now, not the watermarked stand-in
-		}
-		boolean cardOnly = "cape".equals(item.type()) && files.containsKey("card");
+		// Small store art only (cards, previews, sheets, thumbs): the full meshes and textures of what you own are
+		// fetched when an item is worn, opened or equipped, not for every owned item on every catalog refresh. That
+		// eager fetch pulled 183 files and 303 MB into the cache in one session on a fresh account.
 		files.forEach((role, sha) -> {
 			boolean storeArt = "card".equals(role) || "preview".equals(role) || "sheet".equals(role) || "thumb".equals(role);
-			if (storeArt || owned && (!cardOnly || "card".equals(role))) {
+			if (storeArt) {
 				file(sha);
 			}
 		});
-		if (owned) {
-			RemoteAssets.prefetchItem(item.id());
-		}
 	}
 
 	/** Looks up an item that isn't in your catalog (someone else wears it); arrives later via {@link #version()}. */

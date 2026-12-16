@@ -210,7 +210,7 @@ pub fn ensure_default_profile(
     }
 }
 
-const DEFAULT_VERSION: &str = "26.2";
+const DEFAULT_VERSION: &str = "1.21.11";
 
 /// `Instant.now().toString()`.
 fn instant_now() -> String {

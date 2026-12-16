@@ -38,6 +38,9 @@ jobs:
           print("release=" + d["release"])
           print("appimage=" + str(bool(d.get("appimage"))).lower())
           PY
+      # the release tooling decides the asset names every updater parses: its tests run before anything is built
+      - name: Release tooling tests
+        run: python3 -m unittest discover -s tools/release -p "test_*.py" -v
 
   package:
     needs: decide
@@ -85,6 +88,40 @@ jobs:
         shell: bash
         run: ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build -q
 
+      - name: Build the legacy 1.8.9 jar
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
+        shell: bash
+        working-directory: legacy
+        run: |
+          chmod +x ./gradlew
+          ./gradlew build -x test --max-workers=2 2>&1 | tail -20
+
+      # The launcher downloads a game jar by exact name: velo-client-<release version>+<minecraft>.jar (see
+      # pick_game_jar in launcher-rs/velo-system/src/update_service.rs). Nothing else attaches these, so without this
+      # step Play has no jar to fetch for any version and the launcher shows "No Velo Client release has a jar for
+      # Minecraft <version>". One runner carries all eight jars, the 1.8.9 build included: the legacy jar is built on
+      # windows-latest only, so the upload cannot live on another runner.
+      - name: Attach the game jars for every supported version
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          rm -rf /tmp/jarout && mkdir -p /tmp/jarout
+          for dir in versions/*/; do
+            mc=$(basename "$dir")
+            jar=$(ls -t "$dir"build/libs/velo-client-*.jar 2>/dev/null | grep -v -- '-sources' | grep -v -- '-dev+' | head -1 || true)
+            [ -n "$jar" ] || { echo "::error::no jar built for $mc"; exit 1; }
+            cp "$jar" "/tmp/jarout/velo-client-${V}+${mc}.jar"
+            echo "$mc <- $jar"
+          done
+          legacy=$(ls -t legacy/build/libs/velo-client-*+mc1.8.9.jar 2>/dev/null | head -1 || true)
+          [ -n "$legacy" ] || { echo "::error::no 1.8.9 velo-client jar in legacy/build/libs"; exit 1; }
+          ls -l /tmp/jarout "$legacy"
+          gh release upload "${GITHUB_REF_NAME}" /tmp/jarout/*.jar "$legacy" --clobber
+
       - name: Build launcher installer
         shell: bash
         env:
@@ -108,6 +145,11 @@ jobs:
         shell: bash
         run: |
           if [ "$MODE" = native ]; then files="launcher/build/jpackage-dist/*-app-*.zip"; else files="${{ matrix.asset-glob }}"; fi
+          V="${GITHUB_REF_NAME#v}"
+          # A dash-form tag (v1.6.7-5) builds its app zips as 1.6.7.5, while a launcher asks for the name built from the tag
+          # (release_assets.app_zip_aliases). Upload the tag form too, or every older launcher misses the app zip and falls
+          # back to the installer - that is what stranded 1.6.7.2 players on 2026-12-13/16.
+          python3 tools/release/release_assets.py alias --version "$V" --dir launcher/build/jpackage-dist
           gh release upload "${{ github.ref_name }}" $files --clobber
 
   # the native (Rust) launcher: built on the four runners by package-launcher-native.yml, only when the switch says both / native
@@ -155,3 +197,89 @@ jobs:
           test -s files.txt
           grep -c -- '-native-' files.txt | grep -qx 4 || { echo "::error::expected the four native zips"; exit 1; }
           xargs -a files.txt gh release upload "${GITHUB_REF_NAME}" --clobber
+
+  # The app zips have to be on the release under BOTH names when the tag is dash-form: the build writes the dotted app
+  # version (1.6.7.5), a launcher asks for the name built from the tag (1.6.7-5). Without both, an older launcher finds no
+  # app zip, falls back to the installer, and the installer cannot move a 1.6.7.x install to another 1.6.7.x (same MSI
+  # version). This is the release-time guard; verify-jars, the publish gate, waits for it.
+  verify-app-names:
+    needs: [decide, package, native, attach-native]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/release
+      - name: Both names of every app zip are on the release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODE: ${{ needs.decide.outputs.release }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          gh release view "${GITHUB_REF_NAME}" --json assets > assets.json
+          python3 tools/release/release_assets.py check-app-aliases --version "$V" --json assets.json
+          # The full name check too, where the release carries its installers: it is silent on a healthy release, which is
+          # the only way a gate stays read. Mode both parks the installers, so there it would only produce noise.
+          if [ "$MODE" = java ]; then python3 tools/release/release_assets.py check --version "$V" --mode java --json assets.json; fi
+
+  # HARD REQUIREMENT (owner, 2026-12-14): every release carries a jar for every supported Minecraft version, and a
+  # release cannot go live without one. The tag creates a DRAFT (tools/release/go.sh release); this job is the only
+  # thing that publishes it, and it does so only after tools/release/verify_release_jars.py has seen a jar for every
+  # version and rejected any empty or truncated one. A failed check leaves the draft unpublished.
+  verify-jars:
+    needs: [decide, package, native, attach-native, verify-app-names]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/release
+
+      # go.sh creates the draft right after pushing the tag, so this normally finds it on the first try.
+      - name: Wait for the release the tag's script created
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            if gh release view "${GITHUB_REF_NAME}" --json assets >/dev/null 2>&1; then
+              echo "release ${GITHUB_REF_NAME} is there"
+              exit 0
+            fi
+            echo "waiting for the draft release (${i}/30)"
+            sleep 10
+          done
+          echo "::error::no release named ${GITHUB_REF_NAME} after five minutes - the tag exists but nothing was created"
+          exit 1
+
+      - name: Every supported Minecraft version has a jar, and none is empty or truncated
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/release/verify_release_jars.py --tag "${GITHUB_REF_NAME}"
+
+      # Reached only when the check above passed: this step is what makes a jar-less release impossible.
+      # Set the repository variable RELEASE_DRAFT_ONLY=true to run the whole guard on a throwaway tag and leave the
+      # release a draft - the one way to exercise this job end to end without putting a release in front of players.
+      - name: Publish the draft
+        if: vars.RELEASE_DRAFT_ONLY != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          draft=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)
+          if [ "$draft" = "true" ]; then
+            gh release edit "${GITHUB_REF_NAME}" --draft=false --latest
+            echo "published ${GITHUB_REF_NAME}"
+          else
+            echo "${GITHUB_REF_NAME} was already published by hand - the jars checked above are what it carries"
+          fi
+
+      - name: Draft-only mode
+        if: vars.RELEASE_DRAFT_ONLY == 'true'
+        run: echo 'RELEASE_DRAFT_ONLY is set - the jar check passed and the draft is left unpublished on purpose'

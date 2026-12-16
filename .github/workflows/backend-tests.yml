@@ -1,0 +1,66 @@
+name: Backend tests
+
+# Runs the fork backend locally (wrangler dev, no deploy, no production traffic) and executes the test suites against
+# it: the wallet cases (seed, buying with coins, claim reset), the smoke suite and the social suite. Every case prints
+# PASS or FAIL with its numbers, and the job fails if any case fails.
+on:
+  push:
+    branches:
+      - ops/maintenance-backend
+      - ci/backend-tests
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend deps
+        working-directory: workers-backend
+        run: npm ci --no-audit --no-fund
+
+      - name: Start wrangler dev
+        working-directory: workers-backend
+        run: |
+          set -euo pipefail
+          mkdir -p public
+          nohup npx wrangler dev --port 8787 --ip 127.0.0.1 > "$GITHUB_WORKSPACE/wrangler.log" 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -sf --max-time 2 http://127.0.0.1:8787/v1/health >/dev/null; then echo "backend up"; exit 0; fi
+            sleep 2
+          done
+          tail -40 "$GITHUB_WORKSPACE/wrangler.log"; exit 1
+
+      - name: Wallet tests (seed, buying, claim reset)
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8787
+        run: node --experimental-strip-types test/wallet.mjs 2>&1 | tee "$GITHUB_WORKSPACE/wallet.log"
+
+      - name: Smoke tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8787
+        run: node --experimental-strip-types test/smoke.mjs 2>&1 | tee "$GITHUB_WORKSPACE/smoke.log"
+
+      - name: Social tests
+        working-directory: workers-backend
+        env:
+          BASE: http://127.0.0.1:8787
+        run: node --experimental-strip-types test/social.mjs 2>&1 | tee "$GITHUB_WORKSPACE/social.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-test-logs
+          path: |
+            wallet.log
+            smoke.log
+            social.log
+            wrangler.log

@@ -526,7 +526,7 @@ public abstract class VulkanDrawStateMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.renderer.chunk.ChunkSectionsToRender")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanDrawStateMixin {
 }
 //?}

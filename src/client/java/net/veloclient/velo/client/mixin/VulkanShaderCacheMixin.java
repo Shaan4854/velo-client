@@ -141,7 +141,7 @@ public abstract class VulkanShaderCacheMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "com.mojang.blaze3d.vulkan.glsl.GlslCompiler")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanShaderCacheMixin {
 	// No Vulkan renderer before 26.2 - never applied (VeloMixinPlugin skips it).
 }

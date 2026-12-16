@@ -34,7 +34,7 @@ public abstract class VulkanFrameProfileMixin {
 	}
 }
 *///?} else {
-@Mixin(targets = "net.minecraft.client.renderer.GameRenderer")
+@Mixin(targets = "net.minecraft.client.MinecraftClient")
 public abstract class VulkanFrameProfileMixin {
 }
 //?}
