@@ -207,7 +207,21 @@ export class RegistryDO {
               }
               throw new Error("Exceeded allowed rows read in Durable Objects free tier.");
             }
-            const res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
+            // Past the 30 s retry window the real database is tried again, and a spent quota makes that read throw.
+            // Letting it out of here is what still turned offline-claim and heartbeat into a 503 on production even
+            // after the sweep was fixed: the route's first read was the throw. A refused READ answers "nothing" and
+            // marks the object degraded, so the next 30 s are quiet again; a refused WRITE still throws, so nothing
+            // silently half-lands.
+            let res: { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number };
+            try {
+              res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
+            } catch (e) {
+              const refused = /rows read|Exceeded allowed/i.test(String((e as Error)?.message ?? e));
+              if (!refused || !/^\s*(SELECT|EXPLAIN|PRAGMA|WITH)\b/i.test(query)) throw e;
+              self.markDegraded("database refused a read");
+              self.sqlQueries++;
+              return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator](), rowsWritten: 0 };
+            }
             if (self.degraded) {
               self.degraded = false;
               console.log("velo: RECOVERED - the database answers again");
