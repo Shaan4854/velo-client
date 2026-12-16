@@ -192,7 +192,14 @@ public final class VeloRealtime {
 				if (type.equals("online")) {
 					lastNudgeAt = System.currentTimeMillis();
 					nudges++;
-					VeloServerClient.pollNow();
+					// The nudge carries the feed version it announces. If this client already read that version (its own
+					// change came back on a timer read, or two changes landed inside one read), the read would return
+					// nothing - so skip it instead of spending a request to learn that. Measured 3.75 polls a minute for
+					// /v1/online in run 49712410313, most of them nudges.
+					long version = json.has("v") && json.get("v").isJsonPrimitive() ? json.get("v").getAsLong() : -1;
+					if (version < 0 || version > VeloServerClient.onlineVersionSeen()) {
+						VeloServerClient.pollNow();
+					}
 				} else if (type.equals("social")) {
 					lastNudgeAt = System.currentTimeMillis();
 					nudges++;

@@ -89,8 +89,12 @@ public final class VeloServerClient {
 	private static final long POLL_BACKOFF_MAX_MILLIS = 300_000;
 	private static volatile boolean staffRouteAdvertised = true;
 
-	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */
-	static void pollNow() {
+	/** The online feed version this client has already read, so a nudge for a version we hold costs nothing. */
+	static long onlineVersionSeen() {
+		return onlineVersion;
+	}
+
+	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */	static void pollNow() {
 		ScheduledExecutorService s = scheduler;
 		String base = serverBaseUrl();
 		if (s == null || base == null || sessionToken.get() == null) {
