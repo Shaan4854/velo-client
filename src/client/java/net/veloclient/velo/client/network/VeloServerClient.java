@@ -670,66 +670,7 @@ public final class VeloServerClient {
 				}
 			}
 			JsonObject json = JsonParser.parseString(new String(body, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-			boolean delta = json.has("delta") && json.get("delta").isJsonPrimitive() && json.get("delta").getAsBoolean();
-			boolean changed = false;
-			if (!delta) {
-				Map<String, JsonObject> full = new java.util.LinkedHashMap<>();
-				for (var element : json.getAsJsonArray("users")) {
-					JsonObject user = element.getAsJsonObject();
-					String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
-					if (uuid != null) {
-						full.put(uuid, user);
-					}
-				}
-				changed = !full.equals(ONLINE);
-				ONLINE.clear();
-				ONLINE.putAll(full);
-			} else {
-				for (var element : json.getAsJsonArray("users")) {
-					JsonObject user = element.getAsJsonObject();
-					String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
-					if (uuid != null) {
-						changed |= !user.equals(ONLINE.put(uuid, user));
-					}
-				}
-				if (json.has("removed")) {
-					for (var element : json.getAsJsonArray("removed")) {
-						changed |= ONLINE.remove(normalizeUuid(element.getAsString())) != null;
-					}
-				}
-			}
-			onlineVersion = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
-			if (!changed && onlineSeen) {
-				return; // nothing new: the registry, emotes and pets are already up to date
-			}
-			onlineSeen = true;
-			Map<String, VeloUserRegistry.Entry> entries = new HashMap<>();
-			Map<String, String> emotes = new HashMap<>();
-			com.google.gson.JsonArray users = new com.google.gson.JsonArray();
-			for (Map.Entry<String, JsonObject> e : ONLINE.entrySet()) {
-				String uuid = e.getKey();
-				JsonObject user = e.getValue();
-				users.add(user);
-				String username = user.has("username") && !user.get("username").isJsonNull() ? user.get("username").getAsString() : null;
-				// Fork backend stamps when the emote started (server clock): one that began over 8 s before this answer is
-				// too old to play now, so skip it instead of replaying it late.
-				boolean staleEmote = user.has("emoteAtMillis") && json.has("serverTimeMillis")
-						&& json.get("serverTimeMillis").getAsLong() - user.get("emoteAtMillis").getAsLong() > 8_000;
-				if (!staleEmote && user.has("emote") && !user.get("emote").isJsonNull()) {
-					emotes.put(uuid, user.get("emote").getAsString());
-				}
-				if (username != null) {
-					boolean plus = user.has("plus") && !user.get("plus").isJsonNull() && user.get("plus").getAsBoolean();
-					boolean og = user.has("og") && !user.get("og").isJsonNull() && user.get("og").getAsBoolean();
-					entries.put(uuid, new VeloUserRegistry.Entry(username, str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), plus,
-							str(user, "nameStyle"), str(user, "wear"), og));
-				}
-			}
-			VeloUserRegistry.replaceAll(entries);
-			net.veloclient.velo.client.emotes.Emotes.onOnline(emotes);
-			for (var listener : ONLINE_LISTENERS) {
-				listener.accept(users);
-			}
+			mergeOnlineFrame(json);
 			pollFailures = 0;
 			pollRetryAt = 0;
 		} catch (Exception e) {
@@ -737,6 +678,90 @@ public final class VeloServerClient {
 			VeloClient.LOGGER.debug("Velo Network online-list poll failed", e);
 			pollFailed(0);
 		}
+	}
+
+	/**
+	 * Applies an online frame. The HTTP read and a socket nudge carry the same shape, so both come through
+	 * here: {@code users} with {@code delta:true} merges into what this client holds, without it the list is
+	 * replaced. Returns false when the frame is not usable - no user list, or the server said to read - so the
+	 * caller can fall back to the HTTP read exactly as before.
+	 */
+	private static synchronized boolean mergeOnlineFrame(JsonObject json) {
+		if (json == null || !json.has("users") || !json.get("users").isJsonArray()) {
+			return false;
+		}
+		if (json.has("read") && json.get("read").isJsonPrimitive() && json.get("read").getAsBoolean()) {
+			return false;
+		}
+		boolean delta = json.has("delta") && json.get("delta").isJsonPrimitive() && json.get("delta").getAsBoolean();
+		boolean changed = false;
+		if (!delta) {
+			Map<String, JsonObject> full = new java.util.LinkedHashMap<>();
+			for (var element : json.getAsJsonArray("users")) {
+				JsonObject user = element.getAsJsonObject();
+				String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
+				if (uuid != null) {
+					full.put(uuid, user);
+				}
+			}
+			changed = !full.equals(ONLINE);
+			ONLINE.clear();
+			ONLINE.putAll(full);
+		} else {
+			for (var element : json.getAsJsonArray("users")) {
+				JsonObject user = element.getAsJsonObject();
+				String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
+				if (uuid != null) {
+					changed |= !user.equals(ONLINE.put(uuid, user));
+				}
+			}
+			if (json.has("removed")) {
+				for (var element : json.getAsJsonArray("removed")) {
+					changed |= ONLINE.remove(normalizeUuid(element.getAsString())) != null;
+				}
+			}
+		}
+		onlineVersion = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
+		if (!changed && onlineSeen) {
+			return true; // nothing new: the registry, emotes and pets are already up to date
+		}
+		onlineSeen = true;
+		Map<String, VeloUserRegistry.Entry> entries = new HashMap<>();
+		Map<String, String> emotes = new HashMap<>();
+		com.google.gson.JsonArray users = new com.google.gson.JsonArray();
+		for (Map.Entry<String, JsonObject> e : ONLINE.entrySet()) {
+			String uuid = e.getKey();
+			JsonObject user = e.getValue();
+			users.add(user);
+			String username = user.has("username") && !user.get("username").isJsonNull() ? user.get("username").getAsString() : null;
+			// Fork backend stamps when the emote started (server clock): one that began over 8 s before this answer is
+			// too old to play now, so skip it instead of replaying it late.
+			boolean staleEmote = user.has("emoteAtMillis") && json.has("serverTimeMillis")
+					&& json.get("serverTimeMillis").getAsLong() - user.get("emoteAtMillis").getAsLong() > 8_000;
+			if (!staleEmote && user.has("emote") && !user.get("emote").isJsonNull()) {
+				emotes.put(uuid, user.get("emote").getAsString());
+			}
+			if (username != null) {
+				boolean plus = user.has("plus") && !user.get("plus").isJsonNull() && user.get("plus").getAsBoolean();
+				boolean og = user.has("og") && !user.get("og").isJsonNull() && user.get("og").getAsBoolean();
+				entries.put(uuid, new VeloUserRegistry.Entry(username, str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), plus,
+						str(user, "nameStyle"), str(user, "wear"), og));
+			}
+		}
+		VeloUserRegistry.replaceAll(entries);
+		net.veloclient.velo.client.emotes.Emotes.onOnline(emotes);
+		for (var listener : ONLINE_LISTENERS) {
+			listener.accept(users);
+		}
+		return true;
+	}
+
+	/**
+	 * A socket nudge that carries the change itself: apply it and skip the HTTP read. False means the frame was not
+	 * usable (an older server, or one that said "read"), so the caller falls back to the read exactly as before.
+	 */
+	static boolean applyPushedOnline(JsonObject frame) {
+		return mergeOnlineFrame(frame);
 	}
 
 	/**

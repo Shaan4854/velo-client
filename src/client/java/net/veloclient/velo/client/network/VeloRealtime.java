@@ -192,18 +192,24 @@ public final class VeloRealtime {
 				if (type.equals("online")) {
 					lastNudgeAt = System.currentTimeMillis();
 					nudges++;
-					// The nudge carries the feed version it announces. If this client already read that version (its own
-					// change came back on a timer read, or two changes landed inside one read), the read would return
-					// nothing - so skip it instead of spending a request to learn that. Measured 3.75 polls a minute for
-					// /v1/online in run 49712410313, most of them nudges.
-					long version = json.has("v") && json.get("v").isJsonPrimitive() ? json.get("v").getAsLong() : -1;
-					if (version < 0 || version > VeloServerClient.onlineVersionSeen()) {
-						VeloServerClient.pollNow();
+					// Worker 9ff5030b carries the change in the frame: apply it and skip the read. An older server sends
+					// only {t:"online", v} and falls through to the read, so both behave exactly as they did before.
+					if (!VeloServerClient.applyPushedOnline(json)) {
+						long version = json.has("v") && json.get("v").isJsonPrimitive() ? json.get("v").getAsLong() : -1;
+						if (version < 0 || version > VeloServerClient.onlineVersionSeen()) {
+							VeloServerClient.pollNow();
+						}
 					}
 				} else if (type.equals("social")) {
 					lastNudgeAt = System.currentTimeMillis();
 					nudges++;
-					SocialClient.nudge();
+					if (json.has("events") && json.get("events").isJsonArray()) {
+						long seq = json.has("seq") && json.get("seq").isJsonPrimitive() ? json.get("seq").getAsLong() : -1;
+						boolean reset = json.has("reset") && json.get("reset").isJsonPrimitive() && json.get("reset").getAsBoolean();
+						SocialClient.applyPushed(seq, reset, json.getAsJsonArray("events"));
+					} else {
+						SocialClient.nudge();
+					}
 				} else if (type.equals("notes")) {
 					// a note was saved, checked, deleted, left, reported, given an image or a board was cleared: ask for
 					// the list now instead of waiting for the 300 s safety net. Drawing strokes (/v1/notes/live) and

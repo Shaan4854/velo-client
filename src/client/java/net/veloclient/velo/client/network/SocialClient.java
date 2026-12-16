@@ -238,6 +238,9 @@ public final class SocialClient {
 					lastError = null;
 					publish(new Event("state", null, null, null, null));
 				}
+				if (pushedSeq > since) {
+					since = pushedSeq; // a socket frame already delivered up to here
+				}
 				JsonObject result = get("/v1/social/poll?since=" + since, Duration.ofSeconds(40));
 				if (result.has("reset") && result.get("reset").getAsBoolean()) {
 					since = 0;
@@ -282,6 +285,39 @@ public final class SocialClient {
 
 	private static final Object NUDGE = new Object();
 	private static boolean nudged;
+	/** The newest social seq a socket frame has already delivered, so the loop can skip a read it would repeat. */
+	private static volatile long pushedSeq = -1;
+
+	/**
+	 * The socket carried the events themselves (worker 9ff5030b): run them through the same handler the poll loop uses
+	 * and move the cursor, so the loop can stay asleep instead of spending a request to fetch what just arrived. A reset,
+	 * or an event this build does not understand, falls back to the read.
+	 */
+	static void applyPushed(long seq, boolean reset, com.google.gson.JsonArray events) {
+		if (reset) {
+			nudge();
+			return;
+		}
+		boolean reload = false;
+		if (events != null) {
+			for (JsonElement element : events) {
+				try {
+					if (element != null && element.isJsonObject()) {
+						reload |= handleEvent(element.getAsJsonObject());
+					}
+				} catch (Exception e) {
+					reload = true; // unreadable event: let the loop do the full read
+				}
+			}
+		}
+		if (reload) {
+			nudge();
+			return;
+		}
+		if (seq > 0) {
+			pushedSeq = seq;
+		}
+	}
 
 	/** The realtime socket says there is something to fetch: end the wait between polls now. */
 	static void nudge() {
