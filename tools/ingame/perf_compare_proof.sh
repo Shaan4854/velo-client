@@ -116,6 +116,7 @@ run_phase() {
     printf '60' > "$idir/velo/perf-report-seconds.txt"
     printf '60' > "$idir/config/velo-client/perf-report-seconds.txt"
   done
+  printf '60' > "$home/.velo-client/perf-report-seconds.txt"
   say "$name knob written to $(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | wc -l) instance(s)"
   say "$name focused window: ${win:-none} focus-now=$(DISPLAY=:99 xdotool getwindowfocus 2>/dev/null) name=$(DISPLAY=:99 xdotool getwindowname "$win" 2>/dev/null)"
   local log=""

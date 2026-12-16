@@ -128,6 +128,11 @@ run_phase() {
       rm -f "$idir/config/velo-client/socket-hopeless-after.txt" "$idir/velo/socket-hopeless-after.txt"
     fi
   done
+  if [ -n "$gateval" ]; then
+    printf '%s' "$gateval" > "$home/.velo-client/socket-hopeless-after.txt"
+  else
+    rm -f "$home/.velo-client/socket-hopeless-after.txt"
+  fi
   say "PHASE $name knob written to $(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | wc -l) instance(s) value=${gateval:-absent}"
   echo "PHASE $name started $(date -u +%H:%M:%S)" >> "$reqlog"
   pid=$(HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
