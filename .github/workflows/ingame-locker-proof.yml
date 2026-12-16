@@ -88,12 +88,12 @@ jobs:
         env:
           ADMIN_TOKEN: ${{ secrets.STAGING_ADMIN_TOKEN }}
         run: |
-          # The Worker to run locally: fix/worker-review-hardening @ 8d64d82 owns GET /v1/plus/status, answered from the
+          # The Worker to run locally: fix/worker-review-hardening @ 9aff6f57 owns GET /v1/plus/status and the nameStyle validator, answered from the
           # same wallets row as /v1/store/wallet, so a Velo+ grant made here is visible to the launcher's Name Style gate
           # (name_style_editor.rs:44-53 reads plus from plus/status, store.rs:392-395). origin/main does not own that
           # route, so it proxied upstream and the launcher's plus() stayed false: A was Velo+ in our own wallet and the
           # page still wrote enabled:false. Pinned by commit; WORKER_REF overrides when the review branch moves.
-          WORKER_REF="${WORKER_REF:-8d64d82e0721c99a4bce26fd3e5cda94b4803eca}"
+          WORKER_REF="${WORKER_REF:-9aff6f570177e4a8ad17f33128ec932b8c779a11}"
           if ! git fetch --depth=1 origin "$WORKER_REF"; then
             echo "FATAL: could not fetch the Worker ref $WORKER_REF"
             exit 1
