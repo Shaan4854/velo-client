@@ -146,8 +146,13 @@ public final class LockerFileSync {
 	}
 
 	private static boolean onClientThread() {
+		//? if <26.1 {
 		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();
 		return client == null || client.isOnThread();
+		//?} else {
+		/*net.minecraft.client.Minecraft client = net.minecraft.client.Minecraft.getInstance();
+		return client == null || client.isSameThread();
+		*///?}
 	}
 
 	private static void changedOutside() {

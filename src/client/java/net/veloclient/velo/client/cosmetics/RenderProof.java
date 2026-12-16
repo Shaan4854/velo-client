@@ -26,7 +26,7 @@ public final class RenderProof {
 
 	/** Client thread: what this client can resolve for the other players in its world. Every 20 ticks. */
 	public static void tick() {
-		//? if >=1.21.11 {
+		//? if >=1.21.11 && <26.1 {
 		if (++ticks % 5 != 0) {
 			return;
 		}
@@ -42,6 +42,7 @@ public final class RenderProof {
 		//?}
 	}
 
+	//? if >=1.21.11 && <26.1 {
 	private static void probe(net.minecraft.client.network.AbstractClientPlayerEntity p) {
 		//? if >=1.21.11 {
 		String who = p.getGameProfile().name();
@@ -133,6 +134,7 @@ public final class RenderProof {
 		say("emote", who, emitter == null ? "none" : "RESOLVED emitter");
 		//?}
 	}
+	//?}
 
 	private static void say(String category, String who, String state) {
 		String key = category + "|" + who;
