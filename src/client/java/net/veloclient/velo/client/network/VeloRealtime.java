@@ -40,6 +40,17 @@ public final class VeloRealtime {
 	 *  old 8 s/20 s behaviour with the same build. */
 	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", envInt("VELO_SOCKET_HOPELESS_AFTER", 5));
 
+	static {
+		StringBuilder veloProperties = new StringBuilder();
+		for (String key : System.getProperties().stringPropertyNames()) {
+			if (key.startsWith("velo.")) {
+				veloProperties.append(key).append('=').append(System.getProperty(key)).append(' ');
+			}
+		}
+		net.veloclient.velo.VeloClient.LOGGER.info("Velo realtime: hopelessAfter={} env={} properties=[{}]",
+				HOPELESS_AFTER, System.getenv("VELO_SOCKET_HOPELESS_AFTER"), veloProperties);
+	}
+
 	/** The environment variable, for when the JVM property did not arrive. */
 	private static int envInt(String name, int fallback) {
 		String value = System.getenv(name);
