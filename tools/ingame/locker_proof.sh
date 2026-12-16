@@ -454,7 +454,7 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
     say "CLOAK clear: A now $(curl -s "$BASE/v1/online" | jq -c --arg u "$uuidA" '[.users[]?|select((.uuid|gsub("-";""))==$u)|{wingsId,pet}]' 2>/dev/null)"
   fi
   case "$cat" in
-    cloaks) echo "execute at IngameA run tp IngameB ~2.3 ~ ~-2.3 45 0" > "$work/server/cmd";;
+    cloaks) echo "execute at IngameA run tp IngameB ~ ~ ~-2.4 0 0" > "$work/server/cmd";;
     wings)  echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
     *)            echo "execute at IngameA run tp IngameB ~ ~ ~2.4 180 -8" > "$work/server/cmd";;
   esac
@@ -612,8 +612,10 @@ if [ -n "$win" ]; then
   DISPLAY=:99 xdotool keydown b; sleep 1
   # A's own screen right after the key: if the wheel is open it is in this frame, and if it is not the key never landed
   DISPLAY=:99 import -window root "$work/wheel-a-open.png" 2>/dev/null || true
-  # the wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel
-  DISPLAY=:99 xdotool mousemove 700 300; sleep 1
+  # The wheel picks the slot under the pointer: a click takes it, a bare release only closes the wheel. The wheel is
+  # centred on the crosshair and the owned emote sits in the top slot, so the pointer goes there - run 55's own
+  # wheel-a-open.png shows the Wave tile at about (620, 245) while the pointer was sitting in an empty slot at (700, 300).
+  DISPLAY=:99 xdotool mousemove 620 245; sleep 1
   DISPLAY=:99 xdotool click 1; sleep 1
   DISPLAY=:99 xdotool keyup b; sleep 1
   say "ONLINE right after the wheel: $(curl -s "$BASE/v1/online" | python3 -c 'import json,sys
