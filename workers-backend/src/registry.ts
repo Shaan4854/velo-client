@@ -144,6 +144,16 @@ const EMOTE_TTL_MS = 30_000; // longer than the slowest poll so one-shot emotes 
 const cleanId = (v: unknown, max = 120): string | null =>
   typeof v === "string" && v.length > 0 && v.length <= max && /^[A-Za-z0-9_:;.,#-]+$/.test(v) ? v : null;
 
+// A name style is a pipe-delimited fixed-format string ("1|rainbow|10|b|ffffff|0|ctn"). cleanId rejects the pipe, so
+// every style the client ever sent was thrown away here and no name style reached a second player. It gets its own
+// validator instead of loosening cleanId for the other look fields.
+const NAME_STYLE_MAX = 120;
+const cleanNameStyle = (v: unknown): string | null => {
+  if (typeof v !== "string" || v.length === 0 || v.length > NAME_STYLE_MAX) return null;
+  if (/[\u0000-\u001f\u007f]/.test(v)) return null;
+  return /^[A-Za-z0-9_:;.,#|+-]+$/.test(v) ? v : null;
+};
+
 export class RegistryDO {
   private sql: SqlStorage;
   private social: Social;
@@ -2252,7 +2262,7 @@ export class RegistryDO {
     if (s.kind === "game") {
       s.wingsId = cleanId(b.wingsId);
       s.auraId = cleanId(b.auraId);
-      s.nameStyle = cleanId(b.nameStyle);
+      s.nameStyle = cleanNameStyle(b.nameStyle);
       const emote = cleanId(b.emote);
       if (emote !== s.emote) s.emoteAt = emote ? Date.now() : 0;
       s.emote = emote;

@@ -151,6 +151,38 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("/v1/plus/status needs a session", anon.status === 401, String(anon.status));
 }
 
+// 9. A pipe-delimited name style survives the heartbeat, and nothing else gets looser.
+{
+  const u = uuid(0xbeef08);
+  const t = await session(u);
+  const style = "1|rainbow|10|b|ffffff|0|ctn";
+  await post("/v1/heartbeat", { sessionToken: t, nameStyle: style, wingsId: "wings_phoenix" });
+  const on = await get("/v1/online?since=-1");
+  const row = (on.body.users ?? []).find((x) => x.uuid === u);
+  ok("a pipe-delimited name style reaches /v1/online unchanged", !!row && row.nameStyle === style, JSON.stringify(row?.nameStyle));
+
+  const tooLong = "1|" + "a".repeat(119);
+  await post("/v1/heartbeat", { sessionToken: t, nameStyle: tooLong });
+  const on2 = await get("/v1/online?since=-1");
+  const row2 = (on2.body.users ?? []).find((x) => x.uuid === u);
+  ok("a name style over 120 characters is dropped", !!row2 && row2.nameStyle === null, JSON.stringify(row2?.nameStyle));
+
+  await post("/v1/heartbeat", { sessionToken: t, nameStyle: "1|rain\u0007bow" });
+  const on3 = await get("/v1/online?since=-1");
+  const row3 = (on3.body.users ?? []).find((x) => x.uuid === u);
+  ok("a name style with a control character is dropped", !!row3 && row3.nameStyle === null, JSON.stringify(row3?.nameStyle));
+
+  // The other look fields keep the old, stricter rule: a pipe there is still refused.
+  await post("/v1/heartbeat", { sessionToken: t, wingsId: "wings|phoenix" });
+  const on4 = await get("/v1/online?since=-1");
+  const row4 = (on4.body.users ?? []).find((x) => x.uuid === u);
+  ok("an ordinary field is still cleaned as before (pipe refused)", !!row4 && row4.wingsId === null, JSON.stringify(row4?.wingsId));
+  await post("/v1/heartbeat", { sessionToken: t, wingsId: "wings_phoenix" });
+  const on5 = await get("/v1/online?since=-1");
+  const row5 = (on5.body.users ?? []).find((x) => x.uuid === u);
+  ok("and still accepts a normal id", !!row5 && row5.wingsId === "wings_phoenix", JSON.stringify(row5?.wingsId));
+}
+
 // Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.
 await hook({ op: "catalog-clear" });
 
