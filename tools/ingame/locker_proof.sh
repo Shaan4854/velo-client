@@ -434,6 +434,17 @@ frame_ok() { # png
 }
 
 perf=$work/appA/perf.log
+# B's HUD sits exactly where A's feet are: in run 56 every front frame cut the Court Sneakers off behind the hotbar, so
+# the bodywear category had no picture of its own item. F1 hides the HUD on B's client for the whole tour.
+bw=$(DISPLAY=:98 xdotool search --name "Minecraft" 2>/dev/null | awk '{print $NF}')
+if [ -n "$bw" ]; then
+  DISPLAY=:98 xdotool windowfocus --sync "$bw" 2>/dev/null || true
+  DISPLAY=:98 xdotool mousemove 640 400; sleep 1
+  DISPLAY=:98 xdotool key F1; sleep 2
+  say "HUD B: F1 sent to window $bw, input focus now $(DISPLAY=:98 xdotool getwindowfocus getwindowname 2>/dev/null || echo none)"
+else
+  say "HUD B: no Minecraft window on :98 - the hotbar stays in the frames"
+fi
 for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges namestyle; do
   printf "CATSTEP %s\n" "$cat" >> "$proof"
   gm "$cat"
@@ -463,6 +474,9 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   echo "tp IngameA ~ ~ ~ 0 0" > "$work/server/cmd"
   sleep 1
   say "CAMERA $cat: $(grep -c 'Teleported' "$work/server/server.log" 2>/dev/null) teleport line(s) so far"
+  # name style is the last tour step and its own clicks (RAINBOW, the toggle, the checkbox) run past the 17s every other
+  # step needs, so its frame was taken before the launcher had written enabled:true at all.
+  [ "$cat" = namestyle ] && sleep 25
   sleep 17
   shot "$cat-b.png" :98
   sleep 18
