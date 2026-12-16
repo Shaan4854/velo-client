@@ -263,9 +263,9 @@ public final class VeloServerClient {
 			}
 			if (every != loggedPollEvery) {
 				loggedPollEvery = every;
-				VeloClient.LOGGER.info("Velo poll: every={}s socket={} hopeless={} connectFailures={} players={}",
+				VeloClient.LOGGER.info("Velo poll: every={}s socket={} hopeless={} connectFailures={} players={} hopelessAfter={}",
 						every / 1000, VeloRealtime.connected(), VeloRealtime.socketHopeless(),
-						VeloRealtime.connectFailureCount(), ONLINE.size());
+						VeloRealtime.connectFailureCount(), ONLINE.size(), VeloRealtime.hopelessAfter());
 			}
 			long now = System.currentTimeMillis();
 			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {

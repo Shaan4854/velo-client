@@ -38,7 +38,20 @@ public final class VeloRealtime {
 	private static volatile int connectFailures;
 	/** How many consecutive failures make the socket hopeless. 0 disables the gate, which is how the proof measures the
 	 *  old 8 s/20 s behaviour with the same build. */
-	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", 5);
+	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", envInt("VELO_SOCKET_HOPELESS_AFTER", 5));
+
+	/** The environment variable, for when the JVM property did not arrive. */
+	private static int envInt(String name, int fallback) {
+		String value = System.getenv(name);
+		if (value == null) {
+			return fallback;
+		}
+		try {
+			return Integer.parseInt(value.trim());
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
 	private static final long HOPELESS_POLL_MILLIS = 60_000;
 	/** Latency probe for tests: millis of the last nudge received. */
 	public static volatile long lastNudgeAt;
@@ -57,6 +70,11 @@ public final class VeloRealtime {
 	 * True when the socket has failed to connect {@value #HOPELESS_AFTER} times in a row: real-time is not working for
 	 * this player whatever the timer does, so the caller should poll slowly instead of at the busy 8 s pace.
 	 */
+	/** The configured failure count at which the online poll drops, 0 when the gate is off. */
+	public static int hopelessAfter() {
+		return HOPELESS_AFTER;
+	}
+
 	public static boolean socketHopeless() {
 		return !connected && HOPELESS_AFTER > 0 && connectFailures >= HOPELESS_AFTER;
 	}

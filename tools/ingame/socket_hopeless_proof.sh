@@ -104,11 +104,15 @@ fi
 # ---- two phases with the SAME build: the gate off (what the client did before), then the gate at 5
 run_phase() {
   local name="$1" prop="$2" secs="$3"
+  local gate=""
+  case "$prop" in *-Dvelo.socketHopelessAfter=*) gate="${prop##*-Dvelo.socketHopelessAfter=}" ;; esac
+  say "PHASE $name gate env VELO_SOCKET_HOPELESS_AFTER=${gate:-unset}"
   echo "PHASE $name started $(date -u +%H:%M:%S)" >> "$reqlog"
   pid=$(HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
     VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$(basename "$inst")" \
     VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
     JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client $prop" \
+    VELO_SOCKET_HOPELESS_AFTER="$gate" \
     nohup "$exe" >"$work/launcher-$name.out" 2>&1 & echo $!)
   say "PHASE $name launcher pid $pid ($prop)"
   sleep "$secs"

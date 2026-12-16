@@ -49,7 +49,20 @@ import java.util.Map;
  */
 public final class PerfTelemetry {
 
-	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", 0);
+	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", envInt("VELO_PERF_REPORT_TEST", 0));
+
+	/** The environment variable, for when the JVM property did not arrive. */
+	private static int envInt(String name, int fallback) {
+		String value = System.getenv(name);
+		if (value == null) {
+			return fallback;
+		}
+		try {
+			return Integer.parseInt(value.trim());
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
 	private static final int FPS_SECONDS = TEST_SECONDS > 0 ? TEST_SECONDS : 60;
 	private static final boolean AB = PerfAB.listed("telemetry");
 	/** Ticks of play before frames count: after entering a world (chunks loading), and after a menu or tabbing back. */
