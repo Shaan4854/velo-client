@@ -111,6 +111,13 @@ run_phase() {
   # extraJvmArgs did not arrive either. The launcher reads its JVM arguments through its flag store, which falls back
   # to the environment as VELO_GAME_JVM_ARGS (flags.rs:23-27, game.rs:276), so the knob goes there.
   say "PHASE $name launcher flag VELO_GAME_JVM_ARGS=${prop:-unset}"
+  # Files in the instance are the one channel the client always reads: write the gate value there.
+  mkdir -p "$inst/velo"
+  case "$prop" in
+    *-Dvelo.socketHopelessAfter=*) printf '%s' "${prop##*-Dvelo.socketHopelessAfter=}" > "$inst/velo/socket-hopeless-after.txt" ;;
+    *) rm -f "$inst/velo/socket-hopeless-after.txt" ;;
+  esac
+  say "PHASE $name instance velo/socket-hopeless-after.txt=$(cat "$inst/velo/socket-hopeless-after.txt" 2>/dev/null || echo absent)"
   echo "PHASE $name started $(date -u +%H:%M:%S)" >> "$reqlog"
   pid=$(HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
     VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$(basename "$inst")" \

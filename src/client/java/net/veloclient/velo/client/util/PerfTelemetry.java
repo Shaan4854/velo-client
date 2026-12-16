@@ -49,7 +49,20 @@ import java.util.Map;
  */
 public final class PerfTelemetry {
 
-	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", envInt("VELO_PERF_REPORT_TEST", 0));
+	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", envInt("VELO_PERF_REPORT_TEST", fileInt("perf-report-seconds.txt", 0)));
+
+	/** The knob a proof can always set: {@code <gameDir>/velo/perf-report-seconds.txt}. */
+	private static int fileInt(String fileName, int fallback) {
+		try {
+			java.nio.file.Path path = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo").resolve(fileName);
+			if (!java.nio.file.Files.exists(path)) {
+				return fallback;
+			}
+			return Integer.parseInt(java.nio.file.Files.readString(path).trim());
+		} catch (Throwable ignored) {
+			return fallback;
+		}
+	}
 
 	/** The environment variable, for when the JVM property did not arrive. */
 	private static int envInt(String name, int fallback) {

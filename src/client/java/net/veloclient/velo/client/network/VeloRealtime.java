@@ -38,7 +38,7 @@ public final class VeloRealtime {
 	private static volatile int connectFailures;
 	/** How many consecutive failures make the socket hopeless. 0 disables the gate, which is how the proof measures the
 	 *  old 8 s/20 s behaviour with the same build. */
-	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", envInt("VELO_SOCKET_HOPELESS_AFTER", 5));
+	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", envInt("VELO_SOCKET_HOPELESS_AFTER", fileInt("socket-hopeless-after.txt", 5)));
 
 	static {
 		StringBuilder veloProperties = new StringBuilder();
@@ -49,6 +49,23 @@ public final class VeloRealtime {
 		}
 		net.veloclient.velo.VeloClient.LOGGER.info("Velo realtime: hopelessAfter={} env={} properties=[{}]",
 				HOPELESS_AFTER, System.getenv("VELO_SOCKET_HOPELESS_AFTER"), veloProperties);
+	}
+
+	/**
+	 * The last resort, and the only one a proof can always set: a file in the instance. The game JVM receives neither
+	 * JAVA_TOOL_OPTIONS nor the launcher's environment (the launcher passes only its own properties), so a knob a proof
+	 * must control is read from {@code <gameDir>/velo/}.
+	 */
+	private static int fileInt(String fileName, int fallback) {
+		try {
+			java.nio.file.Path path = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo").resolve(fileName);
+			if (!java.nio.file.Files.exists(path)) {
+				return fallback;
+			}
+			return Integer.parseInt(java.nio.file.Files.readString(path).trim());
+		} catch (Throwable ignored) {
+			return fallback;
+		}
 	}
 
 	/** The environment variable, for when the JVM property did not arrive. */
