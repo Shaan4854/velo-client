@@ -248,6 +248,7 @@ public final class CosmeticsCatalog {
 		IO.execute(() -> {
 			try {
 				// /v1/assets/file: public art for anyone, a cosmetic's own art with the session (AssetRoutes on the server)
+				net.veloclient.velo.client.network.RequestCounts.hit("/v1/assets/file/" + sha256);
 				HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(VeloServerClient.serverBaseUrl() + "/v1/assets/file/" + sha256))
 						.timeout(Duration.ofSeconds(60)).GET();
 				String token = VeloServerClient.sessionToken();

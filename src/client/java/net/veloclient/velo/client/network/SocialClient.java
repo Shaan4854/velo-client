@@ -980,6 +980,7 @@ public final class SocialClient {
 	}
 
 	private static JsonObject send(HttpRequest request) throws Exception {
+		RequestCounts.hit(request.uri().getPath());
 		HttpResponse<String> response = VeloServerClient.HTTP.send(request, HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() / 100 != 2) {
 			throw new VeloServerClient.HttpStatusException(response.statusCode(), response.body());

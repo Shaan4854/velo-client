@@ -898,6 +898,18 @@ print("RENDER N/A badges: not an equipable look (the name badge follows Velo+/OG
 PYEOF
 fi
 
+# ---- REQUEST COUNTS: what one client actually costs the Worker, per route per minute (quota audit, 2026-12-16)
+for side in a b; do
+  rclog=$(find "$work/app$(echo $side | tr 'ab' 'AB')" -name request-counts.log -type f 2>/dev/null | head -1)
+  if [ -n "$rclog" ]; then
+    cp "$rclog" "$work/logs/$side-request-counts.log" 2>/dev/null || true
+    say "REQUEST COUNTS $side: $(wc -l < "$rclog") minute(s), log copied to logs/$side-request-counts.log"
+    tail -5 "$rclog" >> "$proof"
+  else
+    say "REQUEST COUNTS $side: no request-counts.log (the instrument did not run)"
+  fi
+done
+
 cp "$work/appA/.velo-client/logs/launcher.log" "$work/logs/a-launcher.log" 2>/dev/null || true
 cp "$work/appB/.velo-client/logs/launcher.log" "$work/logs/b-launcher.log" 2>/dev/null || true
 

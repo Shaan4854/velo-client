@@ -601,6 +601,7 @@ public final class VeloServerClient {
 				ONLINE.clear();
 			}
 			String url = base + "/v1/online" + (onlineVersion >= 0 ? "?since=" + onlineVersion : "");
+			RequestCounts.hit(url);
 			HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 					.timeout(Duration.ofSeconds(10))
 					.header("Accept-Encoding", "gzip")
@@ -734,6 +735,7 @@ public final class VeloServerClient {
 	}
 
 	static JsonObject postJson(String url, JsonObject payload) throws Exception {
+		RequestCounts.hit(url);
 		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 				.header("Content-Type", "application/json")
 				.header("Accept", "application/json")
