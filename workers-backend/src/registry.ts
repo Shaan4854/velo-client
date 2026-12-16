@@ -156,6 +156,40 @@ const cleanNameStyle = (v: unknown): string | null => {
 
 export class RegistryDO {
   private sql: SqlStorage;
+  /** Rows-read accounting: every statement is counted, and every row it materialises. Used by the test hook only. */
+  private sqlQueries = 0;
+  private sqlRows = 0;
+
+  /**
+   * Wraps the SQLite handle so rows read can be measured per route (Durable Objects bill rows read, and on the free
+   * tier that budget is what takes the server down). Statements are materialised once, which is what toArray() does
+   * anyway; rowsWritten and size pass through untouched.
+   */
+  private countingSql(sql: SqlStorage): SqlStorage {
+    const self = this;
+    return new Proxy(sql, {
+      get(target, prop) {
+        if (prop === "exec") {
+          return (query: string, ...args: unknown[]) => {
+            const res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
+            let rows: unknown[] = [];
+            try { rows = res.toArray(); } catch { rows = []; }
+            self.sqlQueries++;
+            self.sqlRows += rows.length;
+            return {
+              toArray: () => rows,
+              [Symbol.iterator]: () => rows[Symbol.iterator](),
+              rowsWritten: res.rowsWritten,
+              rowsRead: res.rowsRead,
+              size: res.size,
+            };
+          };
+        }
+        const value = (target as unknown as Record<string | symbol, unknown>)[prop as string];
+        return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+      },
+    }) as unknown as SqlStorage;
+  }
   private social: Social;
   private parties: Parties;
   private reports: Reports;
@@ -178,7 +212,7 @@ export class RegistryDO {
   private removedAt = new Map<string, { v: number; t: number }>();
 
   constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string; TEST_HOOKS?: string; NOTES_PLUS_ONLY?: string }) {
-    this.sql = state.storage.sql;
+    this.sql = this.countingSql(state.storage.sql);
     this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
     this.parties = new Parties(this.social);
     this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
@@ -707,9 +741,22 @@ export class RegistryDO {
       case "catalog-version": {
         return json(200, { version: this.catalogVersion() });
       }
+      case "sqlstats": {
+        const out = { queries: this.sqlQueries, rows: this.sqlRows };
+        if (b.reset === true) { this.sqlQueries = 0; this.sqlRows = 0; }
+        return json(200, out);
+      }
       case "counters": {
-        const out = { discountQueries: this.discountQueries };
-        if (b.reset === true) this.discountQueries = 0;
+        const out = {
+          discountQueries: this.discountQueries,
+          plusLookupRows: this.plusLookupRows,
+          plusLookupQueries: this.plusLookupQueries,
+        };
+        if (b.reset === true) {
+          this.discountQueries = 0;
+          this.plusLookupRows = 0;
+          this.plusLookupQueries = 0;
+        }
         return json(200, out);
       }
       case "counts": {
@@ -840,6 +887,11 @@ export class RegistryDO {
 
   /** Rows-read instrumentation: one activeDiscounts() call is one SELECT over the discounts table. */
   private discountQueries = 0;
+  /** Rows read by the /v1/online Velo+ lookup, and how many times that lookup ran: the poll path's main cost. */
+  private plusLookupRows = 0;
+  private plusLookupQueries = 0;
+  /** A cached Velo+ set, so a burst of polls does not each scan the wallets table. */
+  private plusCache: { at: number; set: Set<string> } | null = null;
 
   private activeDiscounts(now: number): Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }> {
     this.discountQueries++;
@@ -1678,6 +1730,7 @@ export class RegistryDO {
   }
 
   private async adminPlusWrite(request: Request): Promise<Response> {
+    this.dropPlusCache();
     const now = this.nowMs();
     const cap = now + 3650 * 86_400_000;
     const b = await this.body(request);
@@ -2290,15 +2343,40 @@ export class RegistryDO {
     this.sql.exec(`INSERT OR REPLACE INTO last_looks (uuid, data) VALUES (?, ?)`, s.uuid, JSON.stringify(look));
   }
 
+  /**
+   * Who has Velo+ among the players actually online. This used to be `SELECT uuid FROM wallets WHERE plusUntil > ?`
+   * on every poll, which scans every wallet row in the object - the single biggest rows-read cost of a polling
+   * client, and what took the free tier down twice. Now it asks only about the online uuids (primary-key lookups, so
+   * rows read scales with players online, not with the whole player base) and caches the answer for a second so a
+   * burst of polls shares one read.
+   */
+  private plusFor(uuids: string[], now: number): Set<string> {
+    if (this.plusCache && now - this.plusCache.at < 1000) return this.plusCache.set;
+    const set = new Set<string>();
+    for (let i = 0; i < uuids.length; i += 90) {
+      const chunk = uuids.slice(i, i + 90);
+      if (!chunk.length) continue;
+      const marks = chunk.map(() => "?").join(",");
+      this.plusLookupQueries++;
+      const rows = this.sql.exec(`SELECT uuid FROM wallets WHERE plusUntil > ? AND uuid IN (${marks})`, now, ...chunk).toArray();
+      this.plusLookupRows += rows.length;
+      for (const r of rows) set.add(String(r.uuid));
+    }
+    this.plusCache = { at: now, set };
+    return set;
+  }
+
+  /** Any write to a wallet's Velo+ has to drop the cached set, or a grant would be invisible for up to a second. */
+  private dropPlusCache(): void {
+    this.plusCache = null;
+  }
+
   private onlineUsers(): OnlineUser[] {
     const now = Date.now();
-    // Velo+ is stored in the wallet; one query per call keeps it real without a per-player read.
-    const plusNow = this.nowMs();
-    const plusSet = new Set<string>(
-      this.sql.exec(`SELECT uuid FROM wallets WHERE plusUntil > ?`, plusNow).toArray().map((r) => String(r.uuid)),
-    );
+    const online = [...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= now);
+    const plusSet = this.plusFor(online.map((s) => s.uuid), this.nowMs());
     const out = new Map<string, OnlineUser>();
-    for (const s of this.sessions.values()) {
+    for (const s of online) {
       if (s.kind !== "game" || s.expires < now) continue;
       out.set(s.uuid, {
         uuid: s.uuid, username: s.username, capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, plus: plusSet.has(s.uuid),
