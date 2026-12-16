@@ -38,6 +38,9 @@ jobs:
           print("release=" + d["release"])
           print("appimage=" + str(bool(d.get("appimage"))).lower())
           PY
+      # the release tooling decides the asset names every updater parses: its tests run before anything is built
+      - name: Release tooling tests
+        run: python3 -m unittest discover -s tools/release -p "test_*.py" -v
 
   package:
     needs: decide
@@ -142,6 +145,11 @@ jobs:
         shell: bash
         run: |
           if [ "$MODE" = native ]; then files="launcher/build/jpackage-dist/*-app-*.zip"; else files="${{ matrix.asset-glob }}"; fi
+          V="${GITHUB_REF_NAME#v}"
+          # A dash-form tag (v1.6.7-5) builds its app zips as 1.6.7.5, while a launcher asks for the name built from the tag
+          # (release_assets.app_zip_aliases). Upload the tag form too, or every older launcher misses the app zip and falls
+          # back to the installer - that is what stranded 1.6.7.2 players on 2026-12-13/16.
+          python3 tools/release/release_assets.py alias --version "$V" --dir launcher/build/jpackage-dist
           gh release upload "${{ github.ref_name }}" $files --clobber
 
   # the native (Rust) launcher: built on the four runners by package-launcher-native.yml, only when the switch says both / native
@@ -190,12 +198,36 @@ jobs:
           grep -c -- '-native-' files.txt | grep -qx 4 || { echo "::error::expected the four native zips"; exit 1; }
           xargs -a files.txt gh release upload "${GITHUB_REF_NAME}" --clobber
 
+  # The app zips have to be on the release under BOTH names when the tag is dash-form: the build writes the dotted app
+  # version (1.6.7.5), a launcher asks for the name built from the tag (1.6.7-5). Without both, an older launcher finds no
+  # app zip, falls back to the installer, and the installer cannot move a 1.6.7.x install to another 1.6.7.x (same MSI
+  # version). This is the release-time guard; verify-jars, the publish gate, waits for it.
+  verify-app-names:
+    needs: [decide, package, native, attach-native]
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/release
+      - name: Both names of every app zip are on the release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          V="${GITHUB_REF_NAME#v}"
+          gh release view "${GITHUB_REF_NAME}" --json assets > assets.json
+          python3 tools/release/release_assets.py check-app-aliases --version "$V" --json assets.json
+
   # HARD REQUIREMENT (owner, 2026-12-14): every release carries a jar for every supported Minecraft version, and a
   # release cannot go live without one. The tag creates a DRAFT (tools/release/go.sh release); this job is the only
   # thing that publishes it, and it does so only after tools/release/verify_release_jars.py has seen a jar for every
   # version and rejected any empty or truncated one. A failed check leaves the draft unpublished.
   verify-jars:
-    needs: [decide, package, native, attach-native]
+    needs: [decide, package, native, attach-native, verify-app-names]
     if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
