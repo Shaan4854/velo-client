@@ -63,6 +63,9 @@ public final class VeloServerClient {
 	private static volatile long tickIntervalMillis = TICK_INTERVAL_SECONDS * 1000;
 	private static volatile long lastTickAt;
 	private static volatile long lastPollAt;
+	/** Consecutive failed online polls, and the earliest time the next one may run (see {@link #pollFailed}). */
+	private static int pollFailures;
+	private static volatile long pollRetryAt;
 	/** The fork backend said it speaks the realtime socket (see {@link VeloRealtime}). */
 	private static volatile boolean realtimeAdvertised;
 	/**
@@ -77,6 +80,13 @@ public final class VeloServerClient {
 	private static final long NUDGE_FRESH_MILLIS = 120_000;
 	/** Bursts of nudges cost one poll, not one each. */
 	private static final long NUDGE_COALESCE_MILLIS = 5_000;
+	/**
+	 * A backend that refuses every request must not be polled at the socket-less 8 s pace: the next attempt waits
+	 * 15 s, then 30, 60, 120, 240, 300 (capped), so a whole day of 500s costs a few hundred requests, not 10,800.
+	 * Any success clears it.
+	 */
+	private static final long POLL_BACKOFF_FIRST_MILLIS = 15_000;
+	private static final long POLL_BACKOFF_MAX_MILLIS = 300_000;
 
 	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */
 	static void pollNow() {
@@ -238,7 +248,8 @@ public final class VeloServerClient {
 			} else {
 				every = ONLINE.size() > 1 ? POLL_BUSY_MILLIS : POLL_IDLE_MILLIS;
 			}
-			if (base != null && sessionToken.get() != null && System.currentTimeMillis() - lastPollAt >= every) {
+			long now = System.currentTimeMillis();
+			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {
 				poll(base);
 				fetchOfflineLooks(base);
 			}
@@ -635,6 +646,7 @@ public final class VeloServerClient {
 					.build();
 			HttpResponse<byte[]> response = HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
 			if (response.statusCode() / 100 != 2) {
+				pollFailed(response.statusCode());
 				return;
 			}
 			byte[] body = response.body();
@@ -704,10 +716,25 @@ public final class VeloServerClient {
 			for (var listener : ONLINE_LISTENERS) {
 				listener.accept(users);
 			}
+			pollFailures = 0;
+			pollRetryAt = 0;
 		} catch (Exception e) {
 			onlineVersion = -1; // start over with the full list next time
 			VeloClient.LOGGER.debug("Velo Network online-list poll failed", e);
+			pollFailed(0);
 		}
+	}
+
+	/**
+	 * One failed online poll: space the next attempt out (15 s doubling to a 5 min cap) instead of retrying at the
+	 * normal pace. A refused backend is not a reason to ask it more often.
+	 */
+	private static void pollFailed(int status) {
+		pollFailures = Math.min(pollFailures + 1, 8);
+		long delay = Math.min(POLL_BACKOFF_MAX_MILLIS, POLL_BACKOFF_FIRST_MILLIS << (pollFailures - 1));
+		pollRetryAt = System.currentTimeMillis() + delay;
+		VeloClient.LOGGER.info("Velo Network online poll failed ({}), next try in {} s", status == 0 ? "error" : String.valueOf(status), delay / 1000);
+	}
 	}
 
 	private static boolean onlineSeen;
