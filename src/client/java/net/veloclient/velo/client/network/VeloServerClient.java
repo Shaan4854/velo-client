@@ -65,8 +65,18 @@ public final class VeloServerClient {
 	private static volatile long lastPollAt;
 	/** The fork backend said it speaks the realtime socket (see {@link VeloRealtime}). */
 	private static volatile boolean realtimeAdvertised;
-	/** With the socket open the timer polls are only a safety net. */
-	private static final long POLL_SAFETY_MILLIS = 90_000;
+	/**
+	 * Quota (2026-12-16): the account gets 100,000 requests a day for every player, so a poll must not be the thing a
+	 * client spends its day on. With the socket open the timer poll is only a safety net: it stands down while nudges
+	 * are arriving (a nudge IS the change), falls back to 60 s when the socket is quiet, and the 8 s/20 s pace only
+	 * applies when there is no socket at all.
+	 */
+	private static final long POLL_SAFETY_MILLIS = 300_000;
+	private static final long POLL_SOCKET_QUIET_MILLIS = 60_000;
+	/** A nudge within this window means the socket is delivering, so the timer poll can stay out of the way. */
+	private static final long NUDGE_FRESH_MILLIS = 120_000;
+	/** Bursts of nudges cost one poll, not one each. */
+	private static final long NUDGE_COALESCE_MILLIS = 5_000;
 
 	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */
 	static void pollNow() {
@@ -76,6 +86,10 @@ public final class VeloServerClient {
 			return;
 		}
 		s.execute(() -> {
+			// several nudges can land inside one change (online + social); they are one read, not several
+			if (System.currentTimeMillis() - lastPollAt < NUDGE_COALESCE_MILLIS) {
+				return;
+			}
 			poll(base);
 			fetchOfflineLooks(base);
 		});
@@ -202,8 +216,9 @@ public final class VeloServerClient {
 			thread.setDaemon(true);
 			return thread;
 		});
-		// Fork backend (free Cloudflare plan): the heartbeat period is the one the server advertises (60 s there),
-		// and the online poll is 8 s while other Velo players are around (emotes, new cosmetics) and 20 s when alone.
+		// Fork backend (free Cloudflare plan): the heartbeat period is the one the server advertises (60 s there).
+		// The online poll only runs at 8 s/20 s when there is no socket; with one open, the socket's nudges are the
+		// updates and the timer is a 300 s (or 60 s, if the socket has gone quiet) safety net.
 		scheduler.scheduleWithFixedDelay(() -> {
 			if (System.currentTimeMillis() - lastTickAt >= tickIntervalMillis) {
 				tick();
@@ -211,7 +226,13 @@ public final class VeloServerClient {
 		}, 0, 5, TimeUnit.SECONDS);
 		scheduler.scheduleWithFixedDelay(() -> {
 			String base = serverBaseUrl();
-			long every = VeloRealtime.connected() ? POLL_SAFETY_MILLIS : ONLINE.size() > 1 ? POLL_BUSY_MILLIS : POLL_IDLE_MILLIS;
+			long every;
+			if (VeloRealtime.connected()) {
+				long sinceNudge = System.currentTimeMillis() - VeloRealtime.lastNudgeAt;
+				every = sinceNudge < NUDGE_FRESH_MILLIS ? POLL_SAFETY_MILLIS : POLL_SOCKET_QUIET_MILLIS;
+			} else {
+				every = ONLINE.size() > 1 ? POLL_BUSY_MILLIS : POLL_IDLE_MILLIS;
+			}
 			if (base != null && sessionToken.get() != null && System.currentTimeMillis() - lastPollAt >= every) {
 				poll(base);
 				fetchOfflineLooks(base);
