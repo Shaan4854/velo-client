@@ -168,8 +168,19 @@ export class RegistryDO {
   private sqlRows = 0;
   /** True once the database has refused a read (the free-tier rows-read cap). Reads then serve empty/defaults. */
   private degraded = false;
+
+  /** Marks the object degraded once, with a log line, so a spent database is visible in the Worker's logs. */
+  private markDegraded(why: string): void {
+    this.lastDegradedAt = Date.now();
+    if (this.degraded) return;
+    this.degraded = true;
+    console.log(`velo: DEGRADED - ${why} - reads answer empty, writes fail closed until the limit resets`);
+  }
   /** Test seam: pretend the quota is exhausted, so the degraded paths can be proven without waiting for a real cap. */
   private simulateDbFailure = false;
+  /** When the object last saw a refused read; a degraded object retries the database at most this often. */
+  private lastDegradedAt = 0;
+  private static readonly DEGRADED_RETRY_MS = 30_000;
 
   /**
    * Wraps the SQLite handle so rows read can be measured per route (Durable Objects bill rows read, and on the free
@@ -182,18 +193,24 @@ export class RegistryDO {
       get(target, prop) {
         if (prop === "exec") {
           return (query: string, ...args: unknown[]) => {
-            if (self.simulateDbFailure || self.degraded) {
+            // While degraded, try the database again only every 30 s: a spent quota must not cost a real query per
+            // request, and the object recovers by itself once the limit resets.
+            if (self.simulateDbFailure || (self.degraded && Date.now() - self.lastDegradedAt < RegistryDO.DEGRADED_RETRY_MS)) {
               // A read that cannot run answers "nothing" instead of throwing: a player must still be able to connect and
               // see an empty world while the quota is spent. A write still throws, so nothing silently half-lands.
               const isRead = /^\s*(SELECT|EXPLAIN|PRAGMA|WITH)\b/i.test(query);
               if (isRead) {
-                self.degraded = true;
+                self.markDegraded("database refused a read");
                 self.sqlQueries++;
                 return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator](), rowsWritten: 0 };
               }
               throw new Error("Exceeded allowed rows read in Durable Objects free tier.");
             }
             const res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
+            if (self.degraded) {
+              self.degraded = false;
+              console.log("velo: RECOVERED - the database answers again");
+            }
             let rows: unknown[] = [];
             try { rows = res.toArray(); } catch { rows = []; }
             self.sqlQueries++;
@@ -250,7 +267,7 @@ export class RegistryDO {
       this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
     } catch {
       // A stub that answers empties: the routes that need the social journal answer 200 with nothing rather than 500.
-      this.degraded = true;
+      this.markDegraded("database refused the social/notes tables");
       const empty: unknown = new Proxy({}, {
         get: (_t, prop) => (..._args: unknown[]) => {
           if (prop === "currentSeq") return 0;
@@ -330,7 +347,7 @@ export class RegistryDO {
       } catch {
         // The free-tier rows-read cap refuses even the schema check. Come up degraded rather than throwing out of the
         // constructor, which is what turned a spent quota into a 500 on every single route.
-        this.degraded = true;
+        this.markDegraded("database refused the schema check");
       }
     });
   }
@@ -458,7 +475,15 @@ export class RegistryDO {
     switch (path) {
       case "/v1/health":
         need("GET");
-        return json(200, { status: "ok", onlineCount: this.onlineUsers().length });
+        // `degraded` is the honest answer to "is it fine": a 200 with a spent database looks healthy from the outside,
+        // so the health body says which state the object is in and why. `database: refused` means reads are being
+        // answered empty because the rows-read cap is spent - serving, but not saving.
+        return json(200, {
+          status: this.degraded ? "degraded" : "ok",
+          onlineCount: this.onlineUsers().length,
+          degraded: this.degraded,
+          database: this.degraded ? "refused" : "ok",
+        });
       case "/v1/stats/live":
         need("GET");
         return json(200, { online: this.onlineUsers().length, today: this.seenToday.size, at: Date.now() }, { "cache-control": "public, max-age=30" });
@@ -864,6 +889,7 @@ export class RegistryDO {
       case "dbfail": {
         this.simulateDbFailure = b.on === true;
         if (this.simulateDbFailure) this.degraded = true;
+        else this.degraded = false;
         return json(200, { simulating: this.simulateDbFailure, degraded: this.degraded });
       }
       case "sqlstats": {
