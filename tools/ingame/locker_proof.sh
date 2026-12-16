@@ -113,6 +113,11 @@ say "STAGE 0 PASS - profiles and both names claimed on staging (A=$uuidA B=$uuid
 if [ -n "$ADMIN" ]; then
   say "wallet: $(admin_post /v1/admin/wallet "{\"uuid\":\"$uuidA\",\"balance\":400000}")"
   say "plus:   $(admin_post /v1/admin/plus "{\"uuid\":\"$uuidA\",\"mode\":\"extend\",\"days\":60,\"reason\":\"locker proof run\"}")"
+  # The launcher's own Velo+ check is GET /v1/plus/status (velo-net/src/social/store.rs:392-395), and the name style
+  # page writes enabled:false unless that answers plus:true (name_style_editor.rs:44-53). /v1/plus/status is not in the
+  # Worker's OWN list (workers-backend/src/index.ts:17), so it is proxied upstream: ask it here and print the answer.
+  say "plus/status via our Worker: $(curl -s -o /tmp/ps.json -w '%{http_code}' -H "Authorization: Bearer $tokenA" "$BASE/v1/plus/status" 2>/dev/null) $(head -c 200 /tmp/ps.json 2>/dev/null)"
+  say "store/wallet via our Worker: $(curl -s -H "Authorization: Bearer $tokenA" "$BASE/v1/store/wallet" | head -c 200)"
   curl -s "$BASE/v1/store/catalog" -o "$work/catalog.json"
   # wear_court_sneakers is the pair the tour clicks for bodywear (Court Sneakers); wear_sneakers is High-Tops
   for item in wings_phoenix cape_wildfire aura_orbit emote_wave killfx_shatter wear_top_hat wear_court_sneakers wear_sneakers pet_ember shield_lionheart; do
@@ -167,7 +172,7 @@ launch() { # name home display instance
   local name=$1 home=$2 disp=$3 inst=$4 id
   id=$(basename "$inst")
   HOME="$home" DISPLAY="$disp" LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT="$name" \
-    VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
+    VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$id" VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
     VELO_DEBUG_WINGS=1 JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$home/.velo-client -Dvelo.debugWings=true" nohup "$exe" >"$work/$name.launcher.out" 2>&1 &
   echo $!
 }
@@ -185,8 +190,12 @@ done
 # the game checks <gameDir>/velo/debug-wings, and cape-debug.log is where the instruments write.
 mkdir -p "$instA/velo" && : > "$instA/velo/debug-wings"
 say "DEBUG marker A: $instA/velo/debug-wings exists=$([ -e "$instA/velo/debug-wings" ] && echo yes || echo no)"
+# VELO_SERVER_URL is the LAUNCHER's own API base (velo-core/src/services.rs:67-70 reads it before network.json and
+# before the built-in default), which is a different switch from the game's -Dvelo.serverUrl. Without it the launcher
+# talks to the production host and its Locker runs offline while the game talks to $BASE.
+say "LAUNCHER base: VELO_SERVER_URL=$BASE (game gets -Dvelo.serverUrl=$BASE)"
 pidA=$(HOME="$work/appA" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
-  VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
+  VELO_SERVER_URL="$BASE" VELO_PERF="$work/appA/perf.log" VELO_AUTO_LAUNCH="$(basename "$instA")" \
   VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" VELO_DEBUG_WINGS=1 JAVA_TOOL_OPTIONS="-Dvelo.serverUrl=$BASE -Dvelo.home=$work/appA/.velo-client -Dvelo.debugWings=true" nohup "$exe" -Dvelo.lagTour="$work/tour.txt" >"$work/IngameA.launcher.out" 2>&1 & echo $!)
 say "A launcher pid $pidA (tour: $work/tour.txt)"
 for i in $(seq 1 60); do grep -q 'IngameA joined the game' "$work/server/server.log" 2>/dev/null && break; sleep 5; done
