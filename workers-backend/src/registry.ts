@@ -328,6 +328,9 @@ export class RegistryDO {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  /** A note was written, deleted, left or reported: tell every socket so no client has to poll /v1/notes/list. */
+  private notesChanged = false;
+
   private pushChanges(seqBefore: number): void {
     const sockets = this.state.getWebSockets();
     if (!sockets.length) return;
@@ -335,11 +338,14 @@ export class RegistryDO {
     this.onlineAnswer(before);
     const online = this.version !== before;
     const social = this.social.currentSeq() > seqBefore;
-    if (!online && !social) return;
+    const notes = this.notesChanged;
+    this.notesChanged = false;
+    if (!online && !social && !notes) return;
     for (const ws of sockets) {
       const uuid = this.state.getTags(ws)[0];
       const msgs: string[] = [];
       if (online) msgs.push(JSON.stringify({ t: "online", v: this.version }));
+      if (notes) msgs.push(JSON.stringify({ t: "notes" }));
       if (social && this.social.hasEventsAfter(uuid, seqBefore)) msgs.push(JSON.stringify({ t: "social" }));
       for (const m of msgs) {
         try { ws.send(m); } catch { /* socket gone, close handler cleans up */ }
@@ -1720,6 +1726,11 @@ export class RegistryDO {
     ];
     if (!known.includes(path)) throw new HttpError(404, "Not found");
     const get = path === "/v1/notes/list" || path === "/v1/notes/all" || path === "/v1/notes/image-data";
+    // Nudge the sockets on the writes that change what a note list shows. /v1/notes/live (drawing) and /v1/notes/seen
+    // are excluded on purpose: they fire many times a second and a nudge per stroke would cost more than the poll.
+    if (!get && ["/v1/notes/save", "/v1/notes/delete", "/v1/notes/leave", "/v1/notes/report", "/v1/notes/image", "/v1/notes/check", "/v1/notes/board"].includes(path)) {
+      this.notesChanged = true;
+    }
     if (request.method !== (get ? "GET" : "POST")) throw new HttpError(405, "Method not allowed");
     const noStore = { "cache-control": "no-store" };
     if (get) {

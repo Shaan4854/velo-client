@@ -6,6 +6,7 @@
 // ran "SELECT uuid FROM wallets WHERE plusUntil > ?" on every poll - plan "SCAN wallets", so every player's poll read
 // the whole wallets table. Nobody noticed until the Worker started answering 500. These ceilings are the tripwire.
 //
+// Run it on a FRESH Durable Object: another suite's leftover wallets, discounts or prices change the ceilings.
 // Needs wrangler dev with TEST_HOOKS=1, ADMIN_TOKEN set and UPSTREAM_BASE pointing at the real store (the catalog route
 // needs it). Run: ADMIN_TOKEN=... BASE=http://localhost:8799 node test/rows-budget.mjs
 import WebSocket from "ws";

@@ -230,6 +230,28 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   ok("a heartbeat after a reconnect restores presence", (back.body.users ?? []).some((x) => x.uuid === sockUser), "missing");
 }
 
+// 11. A note write nudges the sockets, so a client does not have to poll /v1/notes/list.
+{
+  const u = uuid(0xbeef0c);
+  const t = await session(u);
+  const frames = [];
+  await new Promise((resolve) => {
+    const ws = new WebSocket(BASE.replace("http", "ws") + "/v1/ws", { headers: { authorization: `Bearer ${t}` } });
+    ws.on("message", (data) => { try { frames.push(JSON.parse(String(data)).t); } catch { /* ignore */ } });
+    ws.on("open", async () => {
+      await new Promise((r) => setTimeout(r, 200));
+      await post("/v1/notes/save", { note: { title: "nudge probe", body: "hello" } }, { authorization: `Bearer ${t}` });
+      await new Promise((r) => setTimeout(r, 800));
+      try { ws.close(); } catch { /* gone */ }
+      resolve();
+    });
+    ws.on("error", () => resolve());
+    setTimeout(() => { try { ws.close(); } catch { /* gone */ } resolve(); }, 6000);
+  });
+  ok("a note write pushes a notes frame", frames.includes("notes"), `frames: ${frames.join(",")}`);
+  ok("and the socket said hello first", frames.includes("hello"), `frames: ${frames.join(",")}`);
+}
+
 // Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.
 await hook({ op: "catalog-clear" });
 
