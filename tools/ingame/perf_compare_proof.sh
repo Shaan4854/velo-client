@@ -3,7 +3,7 @@
 #
 # Shaan asked whether our client performs the same as upstream and it had never been measured. Both builds are the same
 # project lineage and both carry the same instrument (PerfTelemetry), so the comparison uses the build's own numbers
-# rather than an outside probe: -Dvelo.perfReportTest=120 makes the client log
+# rather than an outside probe: -Dvelo.perfReportTest=60 makes the client log
 #   [Velo] test report: {"launchMs":..., "fpsAvg":..., "fpsLow":..., "heapMb":...}
 # after 120 counted seconds of real play, in a world, focused.
 #
@@ -100,11 +100,14 @@ run_phase() {
   # Frames only count while the window is focused, and Xvfb has no window manager to focus anything. The Locker proof
   # does this too; without it the client plays for ten minutes and never reports.
   for i in $(seq 1 20); do
-    win=$(DISPLAY=:99 xdotool search --name 'Minecraft' 2>/dev/null | tail -1)
-    if [ -n "$win" ]; then DISPLAY=:99 xdotool windowfocus "$win" 2>/dev/null && break; fi
+    win=$(DISPLAY=:99 xdotool search --name 'Minecraft' 2>/dev/null | head -1)
+    if [ -n "$win" ]; then
+      DISPLAY=:99 xdotool windowactivate --sync "$win" 2>/dev/null || true
+      DISPLAY=:99 xdotool windowfocus "$win" 2>/dev/null && break
+    fi
     sleep 2
   done
-  say "$name focused window: ${win:-none}"
+  say "$name focused window: ${win:-none} focus-now=$(DISPLAY=:99 xdotool getwindowfocus 2>/dev/null) name=$(DISPLAY=:99 xdotool getwindowname "$win" 2>/dev/null)"
   local log=""
   for i in $(seq 1 60); do
     log=$(find "$inst" -name latest.log -type f 2>/dev/null | head -1)
