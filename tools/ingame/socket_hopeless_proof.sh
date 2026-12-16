@@ -107,6 +107,20 @@ run_phase() {
   local gate=""
   case "$prop" in *-Dvelo.socketHopelessAfter=*) gate="${prop##*-Dvelo.socketHopelessAfter=}" ;; esac
   say "PHASE $name gate env VELO_SOCKET_HOPELESS_AFTER=${gate:-unset}"
+  # The game JVM does not inherit JAVA_TOOL_OPTIONS or the launcher's environment: a -D has to go where the launcher
+  # reads JVM arguments, which is the instance's own extraJvmArgs.
+  python3 - "$inst" "$prop" <<'JVMARGS' >/dev/null
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1])/"instance.json"
+d=json.loads(p.read_text())
+prop=sys.argv[2].strip()
+if prop:
+    d["extraJvmArgs"]=prop
+else:
+    d.pop("extraJvmArgs",None)
+p.write_text(json.dumps(d,indent=2))
+JVMARGS
+  say "PHASE $name instance extraJvmArgs=$(grep -o '"extraJvmArgs": "[^"]*"' "$inst/instance.json" 2>/dev/null || echo none)"
   echo "PHASE $name started $(date -u +%H:%M:%S)" >> "$reqlog"
   pid=$(HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
     VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$(basename "$inst")" \

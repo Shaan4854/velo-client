@@ -108,6 +108,15 @@ run_phase() {
     fi
     sleep 2
   done
+  # The game JVM does not inherit JAVA_TOOL_OPTIONS: pass the test window where the launcher reads JVM arguments.
+  python3 - "$inst" <<'JVMARGS' >/dev/null
+import json,pathlib,sys
+p=pathlib.Path(sys.argv[1])/"instance.json"
+d=json.loads(p.read_text())
+d["extraJvmArgs"]="-Dvelo.perfReportTest=60"
+p.write_text(json.dumps(d,indent=2))
+JVMARGS
+  say "$name instance extraJvmArgs=$(grep -o '"extraJvmArgs": "[^"]*"' "$inst/instance.json" 2>/dev/null || echo none)"
   say "$name focused window: ${win:-none} focus-now=$(DISPLAY=:99 xdotool getwindowfocus 2>/dev/null) name=$(DISPLAY=:99 xdotool getwindowname "$win" 2>/dev/null)"
   local log=""
   for i in $(seq 1 60); do
