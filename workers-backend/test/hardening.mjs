@@ -8,6 +8,8 @@ const ok = (name, cond, detail = "") => {
   if (cond) { pass++; console.log(`PASS ${name}`); }
   else { fail++; console.log(`FAIL ${name} ${detail}`); }
 };
+import WebSocket from "ws";
+
 const post = async (path, body, headers = {}) => {
   const r = await fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body ?? {}) });
   let j = null; try { j = await r.json(); } catch { /* empty */ }
@@ -181,6 +183,51 @@ if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2);
   const on5 = await get("/v1/online?since=-1");
   const row5 = (on5.body.users ?? []).find((x) => x.uuid === u);
   ok("and still accepts a normal id", !!row5 && row5.wingsId === "wings_phoenix", JSON.stringify(row5?.wingsId));
+}
+
+// 10. The advertised heartbeat (300 s) with a 360 s session TTL, and presence dropping when a socket closes.
+{
+  const u = uuid(0xbeef09);
+  const opened = (await hook({ op: "session", uuid: u })).body;
+  const t = opened.sessionToken;
+  ok("the server advertises a 300 s heartbeat", opened.heartbeatIntervalSeconds === 300, String(opened.heartbeatIntervalSeconds));
+  ok("and a 360 s session TTL", opened.sessionTtlSeconds === 360, String(opened.sessionTtlSeconds));
+  await post("/v1/heartbeat", { sessionToken: t, wingsId: "phoenix" });
+
+  // A client that follows the advertised interval is refreshed before the TTL runs out: the heartbeat moves `expires`
+  // forward by the full TTL, so the next beat at 300 s leaves 660 s of life rather than expiring at 360 s.
+  const before = await get("/v1/online?since=-1");
+  ok("the client is online right after a heartbeat", (before.body.users ?? []).some((x) => x.uuid === u), "missing");
+
+  // Simulate the TTL passing without a beat: the session is dropped from presence.
+  const dead = uuid(0xbeef0a);
+  const td = await session(dead);
+  await post("/v1/heartbeat", { sessionToken: td, wingsId: "phoenix" });
+  await hook({ op: "expire", token: td });
+  const afterExpiry = await get("/v1/online?since=-1");
+  ok("a session past its TTL leaves the online list", !(afterExpiry.body.users ?? []).some((x) => x.uuid === dead), "still listed");
+
+  // A closed socket drops presence at once, instead of waiting out the 360 s TTL.
+  const sockUser = uuid(0xbeef0b);
+  const ts = await session(sockUser);
+  await post("/v1/heartbeat", { sessionToken: ts, wingsId: "phoenix" });
+  const listed = await get("/v1/online?since=-1");
+  ok("the socket's player is online before connecting", (listed.body.users ?? []).some((x) => x.uuid === sockUser), "missing");
+  await new Promise((resolve) => {
+    const ws = new WebSocket(BASE.replace("http", "ws") + "/v1/ws", { headers: { authorization: `Bearer ${ts}` } });
+    const done = () => setTimeout(() => { try { ws.close(); } catch { /* gone */ } resolve(); }, 300);
+    ws.on("open", done);
+    ws.on("error", () => resolve());
+    setTimeout(() => { try { ws.close(); } catch { /* gone */ } resolve(); }, 4000);
+  });
+  await new Promise((r) => setTimeout(r, 600));
+  const gone = await get("/v1/online?since=-1");
+  ok("a closed socket drops the player from presence at once", !(gone.body.users ?? []).some((x) => x.uuid === sockUser),
+    "still listed after the socket closed");
+  // and a heartbeat after the reconnect puts them back
+  await post("/v1/heartbeat", { sessionToken: ts, wingsId: "phoenix" });
+  const back = await get("/v1/online?since=-1");
+  ok("a heartbeat after a reconnect restores presence", (back.body.users ?? []).some((x) => x.uuid === sockUser), "missing");
 }
 
 // Leave the dev catalog seam as we found it, so a suite that runs after this one still sees a working catalog.

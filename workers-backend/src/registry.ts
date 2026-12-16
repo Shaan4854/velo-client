@@ -9,11 +9,14 @@ import { Reports, ReportError, keyMatches } from "./reports";
 import { Notes, NoteInput, Stroke } from "./notes";
 
 const PARTY_POLL_AFTER_MS = 8_000; // inside a party chat/pings need to feel live
-const SESSION_TTL_MS = 150_000;
+// A connected client is told how often to heartbeat (HEARTBEAT_INTERVAL_S) and the session lives a little longer than
+// that, so one missed beat does not log a player out. 300 s / 360 s means 288 heartbeats a day per client instead of
+// 1,440, which is what the free-tier request budget can carry.
+const SESSION_TTL_MS = 360_000;
 // A refreshed expiry is also written to SQLite (at most this often) so a Durable Object restart cannot bring back the
 // login-time expiry and kill a live session (seen 2026-11-30: every session died exactly 90 s after login).
 const SESSION_PERSIST_EVERY_MS = 45_000;
-const HEARTBEAT_INTERVAL_S = 60;
+const HEARTBEAT_INTERVAL_S = 300;
 const CHALLENGE_TTL_MS = 60_000;
 const MAX_CAPE_BYTES = 1_900_000; // a Durable Object SQLite row tops out near 2 MB
 const MAX_SKIN_BYTES = 1_000_000;
@@ -77,6 +80,8 @@ interface Session {
   shield: string | null;
   og: boolean;
   expires: number;
+  /** Set when the player's last socket closed, so presence drops at once instead of waiting out the session TTL. */
+  closedAt?: number;
 }
 
 interface Challenge {
@@ -348,10 +353,34 @@ export class RegistryDO {
 
   webSocketClose(ws: WebSocket, code: number): void {
     try { ws.close(code === 1005 ? 1000 : code, "bye"); } catch { /* already closed */ }
+    this.presenceGone(ws);
   }
 
   webSocketError(ws: WebSocket): void {
     try { ws.close(1011, "error"); } catch { /* already closed */ }
+    this.presenceGone(ws);
+  }
+
+  /**
+   * The player's last socket closed. With a 300 s heartbeat the session TTL alone would keep a crashed client "online"
+   * for up to six minutes; the socket close is the cheap signal that they are gone, so presence drops now and everyone
+   * else is nudged. A later heartbeat (a reconnect) clears the flag.
+   */
+  private presenceGone(ws: WebSocket): void {
+    const uuid = this.state.getTags(ws)[0];
+    if (!uuid) return;
+    // Another tab may still be connected; the closing socket itself is still in this list, so count only open ones.
+    const stillOpen = this.state.getWebSockets(uuid).filter((other) => other !== ws && other.readyState === 1);
+    if (stillOpen.length > 0) return;
+    const seqBefore = this.social.currentSeq();
+    let changed = false;
+    for (const s of this.sessions.values()) {
+      if (s.uuid !== uuid || s.kind !== "game" || s.closedAt) continue;
+      s.closedAt = Date.now();
+      changed = true;
+    }
+    if (!changed) return;
+    try { this.pushChanges(seqBefore); } catch { /* nobody listening is fine */ }
   }
 
   // ---------------------------------------------------------------- routing
@@ -1068,15 +1097,16 @@ export class RegistryDO {
    * What this player pays for a bundle right now: the bundle price prorated to the items they do not own yet, capped at
    * what those items would cost on their own today, so a bundle can never be dearer than buying the rest separately.
    */
-  private bundleQuote(b: { id: string; items: string[]; price: number }, owned: Set<string>, now: number, pool?: Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }>): { price: number; allOwned: boolean; remaining: string[]; full: number } {
+  private bundleQuote(b: { id: string; items: string[]; price: number }, owned: Set<string>, now: number, pool?: Array<{ id: string; kind: string; item: string | null; category: string | null; percent: number | null; flat: number | null; starts: number; ends: number; label: string }>, baseOf?: (item: string) => number | null): { price: number; allOwned: boolean; remaining: string[]; full: number } {
     const full = this.bestPrice(b.id, null, b.price, now, pool).price;
     const remaining = b.items.filter((i) => !owned.has(i));
     if (!remaining.length) return { price: 0, allOwned: true, remaining, full };
-    const standalone = b.items.map((i) => this.basePriceOf(i) ?? 0);
+    const priceOf = baseOf ?? ((i: string) => this.basePriceOf(i));
+    const standalone = b.items.map((i) => priceOf(i) ?? 0);
     const total = standalone.reduce((a, x) => a + x, 0);
     const left = b.items.reduce((sum, i, k) => sum + (owned.has(i) ? 0 : standalone[k]), 0);
     const share = total > 0 ? Math.round((full * left) / total) : full;
-    const cap = remaining.reduce((sum, i) => sum + this.bestPrice(i, this.categoryOf(i), this.basePriceOf(i) ?? 0, now, pool).price, 0);
+    const cap = remaining.reduce((sum, i) => sum + this.bestPrice(i, this.categoryOf(i), priceOf(i) ?? 0, now, pool).price, 0);
     return { price: Math.max(0, Math.min(share, cap)), allOwned: false, remaining, full };
   }
 
@@ -1332,7 +1362,7 @@ export class RegistryDO {
       };
     });
     const bundles = this.allBundles().map((b) => {
-      const quote = this.bundleQuote(b, owned, now, pool);
+      const quote = this.bundleQuote(b, owned, now, pool, baseOf);
       // Never advertise a bundle above its parts: a legacy row (or a mis-set price) must not show a "was" price the
       // player could beat by buying the items one by one, and the shown price matches what storeBuy will charge.
       const partsTotal = b.items.reduce((a, item) => a + (baseOf(item) ?? 0), 0);
@@ -2335,6 +2365,11 @@ export class RegistryDO {
     const s = this.session(token);
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
     this.touch(token, s);
+    // A heartbeat is proof the client is alive again (a reconnect after the socket dropped), so presence comes back.
+    if (s.closedAt) {
+      s.closedAt = 0;
+      this.persist(token, s);
+    }
     this.seenToday.add(s.uuid);
     // Coins: the day's first request pays the login bonus, and a game heartbeat is a minute of play.
     this.creditLogin(s.uuid);
@@ -2407,7 +2442,7 @@ export class RegistryDO {
 
   private onlineUsers(): OnlineUser[] {
     const now = Date.now();
-    const online = [...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= now);
+    const online = [...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= now && !s.closedAt);
     const plusSet = this.plusFor(online.map((s) => s.uuid), this.nowMs());
     const out = new Map<string, OnlineUser>();
     for (const s of online) {
