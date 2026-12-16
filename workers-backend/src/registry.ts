@@ -2332,6 +2332,19 @@ export class RegistryDO {
   }
 
   private sweep(): void {
+    // Sweeping writes: it deletes expired sessions, refreshes presence and rolls the rate-limit and party books. A
+    // write the database refuses used to throw out of here on the way into EVERY route, which turned a spent read
+    // meter into a 503 on offline-claim and heartbeat even though both paths live in memory. The sweep is housekeeping:
+    // skip it while the database refuses and pick it up again on the next request once it answers.
+    try {
+      this.sweepInner();
+    } catch (e) {
+      if (!/rows read|Exceeded allowed/i.test(String((e as Error)?.message ?? e))) throw e;
+      this.markDegraded("database refused the sweep");
+    }
+  }
+
+  private sweepInner(): void {
     const now = Date.now();
     const day = new Date(now).toISOString().slice(0, 10);
     if (day !== this.seenDay) {
