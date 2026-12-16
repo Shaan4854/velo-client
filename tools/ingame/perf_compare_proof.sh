@@ -88,7 +88,8 @@ run_phase() {
   HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
     VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$(basename "$inst")" \
     VELO_GAME_ARGS="--quickPlayMultiplayer|localhost:25565" \
-    JAVA_TOOL_OPTIONS="$([ "$name" = ours ] && echo "-Dvelo.serverUrl=$BASE ") -Dvelo.home=$home/.velo-client -Dvelo.perfReportTest=120" \
+    JAVA_TOOL_OPTIONS="$([ "$name" = ours ] && echo "-Dvelo.serverUrl=$BASE ") -Dvelo.home=$home/.velo-client -Dvelo.perfReportTest=60" \
+    VELO_PERF_REPORT_TEST=60 \
     nohup "$exe" >"$work/launcher-$name.out" 2>&1 &
   local pid=$!
   local joined=0
