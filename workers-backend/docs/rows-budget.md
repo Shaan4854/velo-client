@@ -59,6 +59,30 @@ The conclusion the table forces: after this fix the binding limit is **requests 
 cannot carry a real player base at any polling interval a player would accept. Workers Paid is $5/month: 1M requests
 and 25B rows read per month, which with this fix is effectively free on the rows side.
 
+## Measured per client, 2026-12-16
+
+One real client against a workerd object holding 300 wallets, polling /v1/online four times a minute with a heartbeat:
+46 seconds cost 19 rows read and 37 statements. Two clients over 45 seconds cost 21 rows and 37 statements - the second
+client added 2 rows, because the online rebuild reads nothing: sessions are in memory and the Velo+ lookup is indexed
+and returns no rows when nobody online has Velo+.
+
+At the cadence a socket-driven client actually uses (heartbeat every 300 s, a 60 s online safety net, one wallet read on
+store open), that extrapolates to about 600 rows per client per day:
+
+| source | requests/day | rows/day |
+| --- | --- | --- |
+| heartbeats (300 s) | 288 | 576 |
+| online safety-net polls (60 s) | 1,440 | 0 |
+| wallet read on store open | 1 | 4 |
+
+So rows read carries roughly 8,000 clients a day on the 5M free allowance, while requests carry about 69. After the
+indexed-lookup fix, **requests are the binding meter, not rows** - which is the opposite of what the outage suggested,
+because the outage was caused by one unindexed scan that made every poll read the whole wallets table.
+
+The 60 s online rebuild is shared, not per client: the rebuild happens at most once a minute across all clients (the
+online cache), so a second client adds nothing to the rebuild count and about 64 rows a day of its own (heartbeats and
+wallet). A tenth client adds the same again.
+
 ## Guardrails
 
 `test/rows-budget.mjs` runs every client route once in workerd and fails if a route costs more statements or rows than

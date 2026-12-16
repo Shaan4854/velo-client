@@ -130,6 +130,21 @@ async function measure(name, fn) {
   ok("the online path never scans the wallets table", !unscoped, "found an unscoped plusUntil query");
   ok("the online path scopes its Velo+ lookup to online uuids", /plusFor\(/.test(onlineFn) && /uuid IN \(/.test(source), "no uuid-scoped lookup found");
 
+  // Rows read per client per DAY at the real client cadence (socket up): a heartbeat every 300 s, a 60 s online
+  // safety-net poll, one store wallet read on open. This is the number the capacity plan rests on, and it is the one
+  // that would have caught the wallets scan: that poll alone was 300 rows each time.
+  const cost = (route) => rows.find((r) => r.route === route)?.rows ?? 0;
+  const perDay = {
+    heartbeats: 288 * cost("POST /v1/heartbeat"),
+    onlinePolls: 1_440 * cost("GET /v1/online (delta)"),
+    walletOpens: 1 * cost("GET /v1/store/wallet"),
+  };
+  const rowsPerClientDay = Object.values(perDay).reduce((a, b) => a + b, 0);
+  console.log(`\nrows read per client per day: ${rowsPerClientDay} ${JSON.stringify(perDay)}`);
+  console.log(`  -> the free tier's 5M rows a day carries about ${Math.floor(5_000_000 / Math.max(1, rowsPerClientDay))} clients`);
+  console.log(`  -> the free tier's 100k requests a day carries about ${Math.floor(100_000 / (288 + 1_440 + 288 + 288))} clients at that cadence`);
+  ok("rows read per client per day stays under 1000", rowsPerClientDay <= 1_000, `${rowsPerClientDay} rows`);
+
   // The one number that matters: rows per client per minute at the launcher's 2 s poll interval.
   const poll = rows.find((r) => r.route === "GET /v1/online (delta)");
   const perMinute = (poll?.rows ?? 0) * 30;
