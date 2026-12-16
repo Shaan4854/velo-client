@@ -9,6 +9,7 @@
 // Run it on a FRESH Durable Object: another suite's leftover wallets, discounts or prices change the ceilings.
 // Needs wrangler dev with TEST_HOOKS=1, ADMIN_TOKEN set and UPSTREAM_BASE pointing at the real store (the catalog route
 // needs it). Run: ADMIN_TOKEN=... BASE=http://localhost:8799 node test/rows-budget.mjs
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import WebSocket from "ws";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -130,20 +131,38 @@ async function measure(name, fn) {
   ok("the online path never scans the wallets table", !unscoped, "found an unscoped plusUntil query");
   ok("the online path scopes its Velo+ lookup to online uuids", /plusFor\(/.test(onlineFn) && /uuid IN \(/.test(source), "no uuid-scoped lookup found");
 
-  // Rows read per client per DAY at the real client cadence (socket up): a heartbeat every 300 s, a 60 s online
-  // safety-net poll, one store wallet read on open. This is the number the capacity plan rests on, and it is the one
-  // that would have caught the wallets scan: that poll alone was 300 rows each time.
+  // Per client per DAY at the real client cadence (socket up). Measured against a live client on 2026-12-16 at
+  // about 2,300 requests and 580 rows a client a day; the cadences below are what that breaks down into.
+  // This is the number the capacity plan rests on, and it is the one that would have caught the wallets scan:
+  // the old online poll alone read 300 rows every time it ran.
+  const CADENCE = {
+    heartbeats: 288,   // every 300 s, socket up
+    onlinePolls: 1_440, // 60 s safety net under the socket
+    social: 288,        // every 300 s
+    notes: 288,         // every 300 s
+  };
   const cost = (route) => rows.find((r) => r.route === route)?.rows ?? 0;
   const perDay = {
-    heartbeats: 288 * cost("POST /v1/heartbeat"),
-    onlinePolls: 1_440 * cost("GET /v1/online (delta)"),
+    heartbeats: CADENCE.heartbeats * cost("POST /v1/heartbeat"),
+    onlinePolls: CADENCE.onlinePolls * cost("GET /v1/online (delta)"),
     walletOpens: 1 * cost("GET /v1/store/wallet"),
   };
   const rowsPerClientDay = Object.values(perDay).reduce((a, b) => a + b, 0);
+
+  // Requests are the meter that binds, so requests are what fails the build. Rows keep their own ceiling as a
+  // backstop: a query that starts scanning shows up here even when the request count is unchanged.
+  const requestsPerClientDay = Object.values(CADENCE).reduce((a, b) => a + b, 0);
+  const ROWS_CAP = 1_000;          // rows a client a day
+  const REQUESTS_CAP = 2_500;      // requests a client a day, a 40-client floor on the free plan's 100k
+  const rowsCapacity = Math.floor(5_000_000 / Math.max(1, rowsPerClientDay));
+  const requestsCapacity = Math.floor(100_000 / requestsPerClientDay);
   console.log(`\nrows read per client per day: ${rowsPerClientDay} ${JSON.stringify(perDay)}`);
-  console.log(`  -> the free tier's 5M rows a day carries about ${Math.floor(5_000_000 / Math.max(1, rowsPerClientDay))} clients`);
-  console.log(`  -> the free tier's 100k requests a day carries about ${Math.floor(100_000 / (288 + 1_440 + 288 + 288))} clients at that cadence`);
-  ok("rows read per client per day stays under 1000", rowsPerClientDay <= 1_000, `${rowsPerClientDay} rows`);
+  console.log(`requests per client per day: ${requestsPerClientDay} ${JSON.stringify(CADENCE)}`);
+  console.log(`  -> the free tier carries ${requestsCapacity} clients on requests (100k/day) and ${rowsCapacity} on rows (5M/day)`);
+  console.log(`  -> the binding meter is ${requestsCapacity <= rowsCapacity ? "requests" : "rows"}`);
+  ok("rows read per client per day stays under the cap", rowsPerClientDay <= ROWS_CAP, `${rowsPerClientDay} rows, cap ${ROWS_CAP}`);
+  ok("requests per client per day stays under the cap", requestsPerClientDay <= REQUESTS_CAP, `${requestsPerClientDay} requests, cap ${REQUESTS_CAP}`);
+  ok("the free tier still carries at least 40 clients", requestsCapacity >= 40, `${requestsCapacity} clients`);
 
   // The one number that matters: rows per client per minute at the launcher's 2 s poll interval.
   const poll = rows.find((r) => r.route === "GET /v1/online (delta)");

@@ -1,4 +1,5 @@
 // Group 2 (tests 21-40): buy atomicity, races and validation.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, notimpl, eq, ne, truthy, falsy, near, account, wallet, buy, post, bearer,
   rowOf, itemsOf, seed, catalog, catalogClear, catalogFail, catalogFacts, adminSet, today,

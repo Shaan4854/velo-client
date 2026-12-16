@@ -1,6 +1,7 @@
 // Group 5 (tests 59-74): admin price and discount changes while a sale is live.
 // Divergences from the doc, asserted as they are: the admin secret is the x-admin-token header against ADMIN_TOKEN
 // (not a Bearer ADMIN_KEY), and the bulk route is POST /v1/admin/pricing-batch.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, eq, truthy, falsy, lte, gte, account, wallet, buy, catalog, ledger, adminSet, adminPrice,
   adminDiscount, adminDiscountDelete, adminBatch, adminBundle, adminItemDelete, clearDiscounts, clearBundles,

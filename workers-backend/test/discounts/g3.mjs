@@ -1,4 +1,5 @@
 // Group 3 (tests 29-44): bundles, proration, already-owned items, the ledger split.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, eq, near, truthy, falsy, gte, lte, account, wallet, buy, catalog, ledger, adminSet,
   adminPrice, adminDiscount, adminBundle, adminBundleDelete, clearDiscounts, clearBundles, facts, now, post, bearer,

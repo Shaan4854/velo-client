@@ -1,5 +1,6 @@
 // Bug-report tests against `wrangler dev` (BASE env, default http://localhost:8799) or the live Worker.
 // Needs REPORTS_KEY in the environment for the owner-read checks (local dev: .dev.vars sets "local-test-key").
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 const BASE = process.env.BASE ?? "http://localhost:8799";
 const KEY = process.env.REPORTS_KEY ?? "local-test-key";

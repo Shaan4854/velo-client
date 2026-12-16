@@ -1,4 +1,5 @@
 // The three gaps outside the doc's 100: migration equivalence, buy idempotency, and one name on two accounts.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, eq, ne, truthy, falsy, account, claim, wallet, buy, post, bearer, rowOf, itemsOf,
   seed, mkname, adminSet, adminList, catalogFacts, today, newName, hook,

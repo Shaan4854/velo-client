@@ -1,6 +1,7 @@
 // Group 7 (tests 87-100): caching, server time, and the client half.
 // The client-side tests live in the Rust store harness (launcher-rs/velo-net/src/social/store.rs, store_ui_tests) and
 // are marked `moved` here with the exact test name - never as a pass in this suite.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, moved, eq, truthy, falsy, lte, gte, account, wallet, buy, catalog, refund, ledger, adminSet,
   adminPrice, adminDiscount, clearDiscounts, facts, now, freezeClock, resetClock, beat, seed, post, DAY,

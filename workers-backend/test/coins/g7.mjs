@@ -1,4 +1,5 @@
 // Group 7 (tests 87-94): claim, auth, isolation and deletion.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, notimpl, eq, ne, truthy, falsy, account, claim, wallet, buy, beat, post, get,
   bearer, rowOf, itemsOf, seed, mkname, uuidOf, catalogFacts, today, newName,

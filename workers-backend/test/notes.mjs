@@ -1,5 +1,6 @@
 // Notes suite against `wrangler dev` (BASE) with an admin token: the fork's /v1/notes/* port.
 // Three offline players: A owns the notes, B is A's friend, C is a stranger on the same server key.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 

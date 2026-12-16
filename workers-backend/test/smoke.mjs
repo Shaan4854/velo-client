@@ -1,4 +1,5 @@
 // Smoke test against `wrangler dev` (BASE env, default http://localhost:8799). No Mojang needed: offline claims only.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 import { deflateSync } from "node:zlib";
 const BASE = process.env.BASE ?? "http://localhost:8799";

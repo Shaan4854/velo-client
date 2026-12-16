@@ -1,6 +1,7 @@
 // Group 3 (tests 41-54): heartbeat playtime credit and the daily cap.
 // Time is moved by seeding the beat column instead of sleeping a minute per credit: the guard the server uses is
 // `beat < now - COINS.playtimeMinGapMs`, so a seeded beat is the same input the clock would produce.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, eq, ne, truthy, falsy, account, claim, wallet, buy, beat, post, bearer,
   rowOf, itemsOf, seed, expire, counts, catalogFacts, adminSet, today, daysAgo,

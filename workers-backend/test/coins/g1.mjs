@@ -1,4 +1,5 @@
 // Group 1 (tests 1-20): relative SQL, guards, rowsWritten, schema edge cases.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, eq, ne, truthy, falsy, near, account, claim, wallet, buy, beat, post, get,
   bearer, adminH, rowOf, itemsOf, seed, setBal, insertItem, counts, catalog, catalogClear,

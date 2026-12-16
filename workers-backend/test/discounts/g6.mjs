@@ -1,4 +1,5 @@
 // Group 6 (tests 75-86): the daily deal's schedule and determinism, scoping, and what discounts must not touch.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, notimpl, eq, truthy, falsy, lte, gte, account, wallet, buy, catalog, beat, seed, adminSet,
   adminPrice, adminDiscount, clearDiscounts, clearPrices, facts, now, freezeClock, resetClock, hook,

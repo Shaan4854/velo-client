@@ -1,6 +1,7 @@
 // 100 numbered store/discount/coin tests and 50 real-user break attempts.
 // Runs against a worker with TEST_HOOKS=1 and ADMIN_TOKEN set (local wrangler dev or a staging deploy).
 // Every case is independent: its own uuid, its own price, its own discount window.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 const BASE = process.env.BASE ?? "http://localhost:8799";
 const ADMIN = process.env.ADMIN_TOKEN ?? "";
 if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }

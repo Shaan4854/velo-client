@@ -1,5 +1,6 @@
 // Velo+ (plusUntil) admin suite: set / extend / revoke, single and bulk, audit rows, and the promise that
 // balance, day, play and beat are never touched. Needs ADMIN_TOKEN and TEST_HOOKS=1 (wrangler dev .dev.vars).
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 
 const BASE = process.env.BASE ?? "http://localhost:8799";

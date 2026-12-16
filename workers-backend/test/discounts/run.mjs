@@ -1,4 +1,5 @@
 // Runs the discount suite against a local `wrangler dev` (TEST_HOOKS=1, ADMIN_TOKEN set).
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { all, resetClock, clearDiscounts, clearBundles, clearPrices } from "./lib.mjs";
 import "./g1.mjs";
 import "./g2.mjs";

@@ -1,4 +1,5 @@
 // Realtime (WebSocket nudge) test against a deployed/dev Worker (BASE env). Two offline players.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 import WebSocket from "ws";
 const BASE = process.env.BASE ?? "http://localhost:8799";

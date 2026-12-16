@@ -2,6 +2,7 @@
 // Where the doc advances a fake clock, this seeds the stored day instead - the day column is the only input the bonus
 // rule reads, and the Worker has no clock seam. Tests 59 and 60 are the two literal clock edges; they are asserted
 // through their reachable equivalent (day == today -> no bonus, day != today -> one bonus).
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, eq, ne, truthy, falsy, account, wallet, beat, get, adminH,
   rowOf, seed, today, daysAgo,

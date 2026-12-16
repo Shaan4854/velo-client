@@ -1,4 +1,5 @@
 // Runs the whole coin suite against a local `wrangler dev` (TEST_HOOKS=1, ADMIN_TOKEN set) and prints a per-group tally.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { all, catalogClear } from "./lib.mjs";
 import "./g1.mjs";
 import "./g2.mjs";

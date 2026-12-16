@@ -2,6 +2,7 @@
 // connect still answers 200 with a usable body instead of Cloudflare's 500 "error code: 1101".
 //
 // The failure is simulated through the test hook (op "dbfail"), so it does not depend on waiting for a real quota.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 const BASE = process.env.BASE ?? "http://localhost:8799";
 const ADMIN = process.env.ADMIN_TOKEN ?? "";
 if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }

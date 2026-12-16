@@ -1,6 +1,7 @@
 // Group 1 (tests 1-14): price stacking, rounding and bounds.
 // Policy under test (owner's rule): the best SINGLE discount wins, nothing is ever additive, and the result is clamped
 // to [0, base]. A percent discount rounds the discounted price; a flat discount comes off the base price.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, eq, near, truthy, falsy, gte, lte, account, wallet, buy, catalog, seed, adminSet,
   adminPrice, adminDiscount, clearDiscounts, facts, now, DAY,

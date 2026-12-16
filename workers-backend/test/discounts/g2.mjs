@@ -1,4 +1,5 @@
 // Group 2 (tests 15-28): time boundaries, the price the player was shown, and the purchase ledger.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, eq, near, truthy, falsy, gte, lte, account, wallet, buy, catalog, ledger, seed, adminSet,
   adminPrice, adminDiscount, clearDiscounts, facts, now, setClock, freezeClock, resetClock, DAY, bearer, post, get,

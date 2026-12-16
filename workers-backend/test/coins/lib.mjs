@@ -1,4 +1,5 @@
 // Shared harness for the coin suite. One registry, HTTP helpers, and the dev-only /v1/__test/hook seam.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 
 export const BASE = process.env.BASE ?? "http://localhost:8787";

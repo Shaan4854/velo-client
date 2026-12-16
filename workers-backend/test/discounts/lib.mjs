@@ -1,4 +1,5 @@
 // Harness for the discount suite. Shares the coin suite's helpers and adds the pricing/admin/clock seams.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 

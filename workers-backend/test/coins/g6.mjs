@@ -1,4 +1,5 @@
 // Group 6 (tests 79-86): no stale cache - every coin read comes from SQLite.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   C, test, eq, ne, truthy, falsy, account, wallet, buy, beat, post, get, adminH, bearer,
   rowOf, itemsOf, seed, insertItem, counts, adminSet, adminGrant, adminDelete, catalogFacts, today,

@@ -1,4 +1,5 @@
 // Group 4 (tests 45-58): refunds, and owning an item when it goes on sale.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   test, eq, truthy, falsy, lte, account, wallet, buy, refund, catalog, ledger, seed, adminSet,
   adminPrice, adminDiscount, adminBundle, clearDiscounts, clearBundles, facts, now, hook, freezeClock,

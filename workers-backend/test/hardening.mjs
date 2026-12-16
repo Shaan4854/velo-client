@@ -1,5 +1,6 @@
 // Regression tests for the review-round-2 hardening (fix/worker-review-hardening).
 // Needs wrangler dev with TEST_HOOKS=1, ADMIN_TOKEN set and UPSTREAM_BASE empty.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 const BASE = process.env.BASE ?? "http://localhost:8799";
 const ADMIN = process.env.ADMIN_TOKEN ?? "";
 

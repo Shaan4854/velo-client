@@ -1,4 +1,5 @@
 // Social + party smoke test against `wrangler dev` (BASE env). Two offline players.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 const BASE = process.env.BASE ?? "http://localhost:8799";
 let fails = 0;

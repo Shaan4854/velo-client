@@ -1,5 +1,6 @@
 // The admin reads the admin page needs: wallet detail with what was paid, the purchase ledger, the general audit
 // log, discount and bundle lists, end-a-sale-now, and resetting an offline name claim. Needs ADMIN_TOKEN.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 
 const BASE = process.env.BASE ?? "http://localhost:8799";

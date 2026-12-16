@@ -2,6 +2,7 @@
 // Divergences from the doc, asserted as they are: the secret header is x-admin-token against ADMIN_TOKEN (not a Bearer
 // ADMIN_KEY), the bulk route is POST /v1/admin/grant {all, overrides:[{uuid,balance}]} (not defaultBalance + usernames),
 // and the list answers {accounts:[]} (not {wallets:[]}).
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import {
   ADMIN, BASE2, C, test, eq, ne, truthy, falsy, account, wallet, post, get, adminH, bearer,
   rowOf, seed, counts, adminSet, adminGrant, adminList, mkname, today,

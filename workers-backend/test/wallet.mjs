@@ -1,6 +1,7 @@
 // Wallet tests against `wrangler dev` (BASE env, default http://localhost:8787). Offline claims only.
 // Covers the three things the owner asked to be proven: the one-time catalog seed, buying with coins, and a
 // re-claimed offline name never inheriting another install's wallet.
+import "./guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { createHash, randomBytes } from "node:crypto";
 const BASE = process.env.BASE ?? "http://localhost:8787";
 let fails = 0;

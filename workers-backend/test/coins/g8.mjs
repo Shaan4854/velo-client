@@ -1,4 +1,5 @@
 // Group 8 (tests 95-100): HTTP caching and the client-side half of the store.
+import "../guard.mjs"; // refuses to run against a deployed Worker - see the file
 import { test, moved, eq, truthy, account, wallet, buy, seed, catalogFacts, today } from "./lib.mjs";
 
 const G = 8;
