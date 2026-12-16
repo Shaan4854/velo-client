@@ -112,12 +112,18 @@ run_phase() {
   # to the environment as VELO_GAME_JVM_ARGS (flags.rs:23-27, game.rs:276), so the knob goes there.
   say "PHASE $name launcher flag VELO_GAME_JVM_ARGS=${prop:-unset}"
   # Files in the instance are the one channel the client always reads: write the gate value there.
-  mkdir -p "$inst/velo"
+  mkdir -p "$inst/velo" "$inst/config/velo-client"
   case "$prop" in
-    *-Dvelo.socketHopelessAfter=*) printf '%s' "${prop##*-Dvelo.socketHopelessAfter=}" > "$inst/velo/socket-hopeless-after.txt" ;;
-    *) rm -f "$inst/velo/socket-hopeless-after.txt" ;;
+    *-Dvelo.socketHopelessAfter=*) gateval="${prop##*-Dvelo.socketHopelessAfter=}" ;;
+    *) gateval="" ;;
   esac
-  say "PHASE $name instance velo/socket-hopeless-after.txt=$(cat "$inst/velo/socket-hopeless-after.txt" 2>/dev/null || echo absent)"
+  if [ -n "$gateval" ]; then
+    printf '%s' "$gateval" > "$inst/config/velo-client/socket-hopeless-after.txt"
+    printf '%s' "$gateval" > "$inst/velo/socket-hopeless-after.txt"
+  else
+    rm -f "$inst/config/velo-client/socket-hopeless-after.txt" "$inst/velo/socket-hopeless-after.txt"
+  fi
+  say "PHASE $name knob config/velo-client/socket-hopeless-after.txt=$(cat "$inst/config/velo-client/socket-hopeless-after.txt" 2>/dev/null || echo absent)"
   echo "PHASE $name started $(date -u +%H:%M:%S)" >> "$reqlog"
   pid=$(HOME="$home" DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 VELO_NO_APP_UPDATE=true VELO_OFFLINE_ACCOUNT=IngameA \
     VELO_SERVER_URL="$BASE" VELO_AUTO_LAUNCH="$(basename "$inst")" \

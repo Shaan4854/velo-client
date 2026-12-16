@@ -58,7 +58,11 @@ public final class VeloRealtime {
 	 */
 	private static int fileInt(String fileName, int fallback) {
 		try {
-			java.nio.file.Path path = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo").resolve(fileName);
+			var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+			java.nio.file.Path inConfig = loader.getConfigDir().resolve("velo-client").resolve(fileName);
+			java.nio.file.Path inInstance = loader.getGameDir().resolve("velo").resolve(fileName);
+			java.nio.file.Path path = java.nio.file.Files.exists(inConfig) ? inConfig : inInstance;
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo realtime: knob {} at {} exists={}", fileName, path, java.nio.file.Files.exists(path));
 			if (!java.nio.file.Files.exists(path)) {
 				return fallback;
 			}

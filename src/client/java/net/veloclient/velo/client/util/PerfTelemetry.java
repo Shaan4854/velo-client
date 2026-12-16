@@ -54,7 +54,10 @@ public final class PerfTelemetry {
 	/** The knob a proof can always set: {@code <gameDir>/velo/perf-report-seconds.txt}. */
 	private static int fileInt(String fileName, int fallback) {
 		try {
-			java.nio.file.Path path = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo").resolve(fileName);
+			var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+			java.nio.file.Path inConfig = loader.getConfigDir().resolve("velo-client").resolve(fileName);
+			java.nio.file.Path inInstance = loader.getGameDir().resolve("velo").resolve(fileName);
+			java.nio.file.Path path = java.nio.file.Files.exists(inConfig) ? inConfig : inInstance;
 			if (!java.nio.file.Files.exists(path)) {
 				return fallback;
 			}
