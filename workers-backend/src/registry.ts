@@ -233,11 +233,38 @@ export class RegistryDO {
   private changedAt = new Map<string, number>();
   private removedAt = new Map<string, { v: number; t: number }>();
 
-  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string; TEST_HOOKS?: string; NOTES_PLUS_ONLY?: string }) {
+  constructor(private state: DurableObjectState, private env: { REPORTS_KEY?: string; UPSTREAM_BASE?: string; ADMIN_TOKEN?: string; TEST_HOOKS?: string; NOTES_PLUS_ONLY?: string; SIMULATE_DB_FAIL?: string }) {
     this.sql = this.countingSql(state.storage.sql);
-    this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
-    this.parties = new Parties(this.social);
-    this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
+    // Test seam for the degraded path: pretend the rows-read cap is already spent when the object starts, which is the
+    // state that used to throw out of this constructor and 500 every route.
+    if (this.env.SIMULATE_DB_FAIL === "1") {
+      this.simulateDbFailure = true;
+      this.degraded = true;
+    }
+    // These constructors read their tables. When the account is over its rows-read cap that read throws, and a throw
+    // here used to take the whole Durable Object down - every route 500. Come up degraded instead: presence, sessions
+    // and the online feed live in memory and keep working; social, party and notes routes answer 503.
+    try {
+      this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
+      this.parties = new Parties(this.social);
+      this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
+    } catch {
+      // A stub that answers empties: the routes that need the social journal answer 200 with nothing rather than 500.
+      this.degraded = true;
+      const empty: unknown = new Proxy({}, {
+        get: (_t, prop) => (..._args: unknown[]) => {
+          if (prop === "currentSeq") return 0;
+          if (prop === "hasEventsAfter") return false;
+          if (prop === "list" || prop === "inbox" || prop === "messages") return [];
+          if (prop === "state") return { friends: [], requests: [], blocked: [], invisible: false };
+          if (prop === "poll") return { events: [], seq: 0 };
+          return undefined;
+        },
+      });
+      this.social = empty as Social;
+      this.parties = empty as Parties;
+      this.notes = empty as Notes;
+    }
     this.reports = new Reports(this.sql);
     state.blockConcurrencyWhile(async () => {
       try {
