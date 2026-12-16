@@ -110,10 +110,13 @@ run_phase() {
     sleep 2
   done
   say "$name launcher flag VELO_GAME_JVM_ARGS=-Dvelo.perfReportTest=60"
-  mkdir -p "$inst/velo" "$inst/config/velo-client"
-  printf '60' > "$inst/velo/perf-report-seconds.txt"
-  printf '60' > "$inst/config/velo-client/perf-report-seconds.txt"
-  say "$name knob config/velo-client/perf-report-seconds.txt=$(cat "$inst/config/velo-client/perf-report-seconds.txt" 2>/dev/null || echo absent)"
+  for idir in "$home"/.velo-client/instances/*/; do
+    [ -d "$idir" ] || continue
+    mkdir -p "$idir/velo" "$idir/config/velo-client"
+    printf '60' > "$idir/velo/perf-report-seconds.txt"
+    printf '60' > "$idir/config/velo-client/perf-report-seconds.txt"
+  done
+  say "$name knob written to $(ls -d "$home"/.velo-client/instances/*/ 2>/dev/null | wc -l) instance(s)"
   say "$name focused window: ${win:-none} focus-now=$(DISPLAY=:99 xdotool getwindowfocus 2>/dev/null) name=$(DISPLAY=:99 xdotool getwindowname "$win" 2>/dev/null)"
   local log=""
   for i in $(seq 1 60); do
