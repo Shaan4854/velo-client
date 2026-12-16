@@ -8,7 +8,7 @@ const ADMIN = process.env.ADMIN_TOKEN ?? "";
 if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }
 
 const hook = async (body) => (await fetch(BASE + "/v1/__test/hook", { method: "POST", headers: { "content-type": "application/json", "x-admin-token": ADMIN }, body: JSON.stringify(body) })).json();
-const get = async (p, h = {}) => { const r = await fetch(BASE + p, { headers: h }); let j = null; try { j = await r.json(); } catch { /* text */ } return { status: r.status, body: j }; };
+const get = async (p, h = {}) => { const r = await fetch(BASE + p, { headers: h }); let j = null; try { j = await r.json(); } catch { /* text */ } return { status: r.status, body: j, headers: r.headers }; };
 import { createHash } from "node:crypto";
 const offlineUuid = (name) => { const h = createHash("md5").update("OfflinePlayer:" + name).digest(); h[6] = (h[6] & 0x0f) | 0x30; h[8] = (h[8] & 0x3f) | 0x80; return h.toString("hex"); };
 
@@ -44,11 +44,21 @@ const ok = (name, cond, detail = "") => { if (cond) { pass++; console.log(`PASS 
   await probe("POST /v1/heartbeat", () => post("/v1/heartbeat", { sessionToken: tok, wingsId: "phoenix", nameStyle: "1|rainbow|10|b|ffffff|0|ctn" }));
   await probe("GET /v1/online", () => get("/v1/online?since=-1"));
   await probe("POST /v1/cosmetics/of", () => post("/v1/cosmetics/of", { uuid: "0000000000000000000000000000d001" }));
-  await probe("GET /v1/store/wallet", () => get("/v1/store/wallet", auth));
+  // The wallet fails CLOSED on purpose: a player shown an empty wallet believes their coins are gone, which is a
+  // worse failure than a store that says it is temporarily unavailable. The message is part of the contract.
+  await probe("GET /v1/store/wallet", () => get("/v1/store/wallet", auth), 503);
   await probe("GET /v1/notes/list", () => get("/v1/notes/list", auth));
   await probe("GET /v1/plus/status", () => get("/v1/plus/status", auth));
 
   console.table(checks);
+
+  // The refusal says what is happening and when it lifts, rather than a bare 503.
+  const wallet = await get("/v1/store/wallet", auth);
+  ok(
+    "the refused wallet read says why and when it lifts",
+    /over its database limit/i.test(String(wallet.body?.error ?? "")) && Number(wallet.headers?.get?.("retry-after") ?? 0) > 0,
+    JSON.stringify(wallet.body).slice(0, 140),
+  );
 
   // A player who was already online keeps showing up, because presence lives in memory and the list is cached.
   const online = await get("/v1/online?since=-1");
