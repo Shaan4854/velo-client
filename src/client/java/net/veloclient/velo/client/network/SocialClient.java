@@ -257,7 +257,9 @@ public final class SocialClient {
 				}
 				if (pollAfter > 0) {
 					// With the realtime socket open it nudges us on every event, so the timer is only a safety net.
-					waitForNudge(VeloRealtime.connected() ? 90_000 : Math.min(pollAfter, 60_000));
+					// Quota (2026-12-16): with the socket open every event also arrives as a nudge, so the timer here is a
+					// safety net only - 300 s, not 90. Without the socket it keeps the server's own pace.
+					waitForNudge(VeloRealtime.connected() ? 300_000 : Math.min(pollAfter, 60_000));
 				}
 			} catch (InterruptedException e) {
 				if (!running) {
@@ -358,6 +360,13 @@ public final class SocialClient {
 				if (data != null && data.isJsonObject()) {
 					net.veloclient.velo.client.hosting.WorldHosting.onEvent(type, data.getAsJsonObject());
 				}
+				return false;
+			}
+			case "state_changed" -> {
+				// The backend says this about your own account after a presence update or an action you just took. Nothing
+				// here is news to this client, and a reload would cost a /v1/party/state + /v1/social/state pair - measured
+				// at 0.67/min each in run 49712410313. The events that do change the list (friend_added, friend_request,
+				// friend_removed) arrive separately and still resync.
 				return false;
 			}
 			case "notes", "note_mention" -> {
@@ -894,7 +903,10 @@ public final class SocialClient {
 	public static void reportPresence(String kind, String detail) {
 		String fingerprint = kind + "\u0000" + detail;
 		long now = System.currentTimeMillis();
-		if (fingerprint.equals(lastPresenceFingerprint) && now - lastPresenceSentMillis < 60_000) {
+		// Quota (2026-12-16): this was a flat 60 s refresh, which cost 1,440 requests a day per client just to say
+		// "still here". With the socket open a friend sees the change as it happens, so the refresh is a 5 min net.
+		long presenceRefreshMillis = VeloRealtime.connected() ? 300_000 : 60_000;
+		if (fingerprint.equals(lastPresenceFingerprint) && now - lastPresenceSentMillis < presenceRefreshMillis) {
 			return;
 		}
 		if (VeloServerClient.sessionToken() == null) {

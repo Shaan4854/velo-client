@@ -378,9 +378,15 @@ impl LauncherSocial {
     fn run(self: Arc<Self>, generation: u64) {
         let mut since = 0i64;
         let mut last_heartbeat = 0i64;
+        // Quota (2026-12-16): a refusing backend used to be retried at a flat 15 s, which the backend-down proof
+        // measured as 12 offline-claim attempts in three minutes - 2,880 a day doing nothing. Space the retries out
+        // 2 s, 4, 8 ... 60 s instead, and clear it the moment a turn succeeds.
+        let mut retry_millis = 2_000u64;
         while self.alive(generation) {
             match self.step(generation, &mut since, &mut last_heartbeat) {
-                Ok(()) => {}
+                Ok(()) => {
+                    retry_millis = 2_000;
+                }
                 Err(Failure::Stopped) => return,
                 Err(failure) => {
                     if !self.alive(generation) {
@@ -397,7 +403,8 @@ impl LauncherSocial {
                         });
                         self.lock().state = None;
                         self.publish(Event::of("state"));
-                        self.sleep(generation, if code >= 500 { 15_000 } else { 5_000 });
+                        self.sleep(generation, retry_millis);
+                        retry_millis = (retry_millis * 2).min(60_000);
                     } else {
                         if let Failure::Network(e) = &failure {
                             connectivity::report_failure(e);
@@ -406,7 +413,8 @@ impl LauncherSocial {
                         log::info(format!("Velo social: {failure}"));
                         self.lock().state = None;
                         self.publish(Event::of("state"));
-                        self.sleep(generation, 15_000);
+                        self.sleep(generation, retry_millis);
+                        retry_millis = (retry_millis * 2).min(60_000);
                     }
                     since = 0;
                 }
