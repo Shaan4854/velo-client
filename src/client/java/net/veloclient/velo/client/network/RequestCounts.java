@@ -24,6 +24,12 @@ public final class RequestCounts {
 		COUNTS.merge(route(path), 1, Integer::sum);
 	}
 
+	/** A one-off fact worth having in the same log (the heartbeat interval the client settled on, for instance). */
+	public static void note(String line) {
+		start();
+		write("NOTE " + line);
+	}
+
 	/** Collapses a path to the route that costs money: ids and hashes become a star. Accepts a full URL or a path. */
 	static String route(String path) {
 		String p = path;

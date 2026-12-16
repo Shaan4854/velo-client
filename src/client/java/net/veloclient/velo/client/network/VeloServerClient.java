@@ -102,7 +102,12 @@ public final class VeloServerClient {
 		}
 		if (response != null && response.has("heartbeatIntervalSeconds") && response.get("heartbeatIntervalSeconds").isJsonPrimitive()) {
 			long seconds = response.get("heartbeatIntervalSeconds").getAsLong();
-			tickIntervalMillis = Math.max(20, Math.min(300, seconds)) * 1000;
+			long applied = Math.max(20, Math.min(300, seconds));
+			if (applied != tickIntervalMillis / 1000) {
+				// the quota audit has to show the client following the server, not just claim it: 300 s must pass through
+				RequestCounts.note("HEARTBEAT interval=" + applied + "s advertised=" + seconds + "s");
+			}
+			tickIntervalMillis = applied * 1000;
 		}
 	}
 	/** Other players' cosmetics are fetched this often (the public /v1/online list, cheap) - 20 s felt laggy. */
