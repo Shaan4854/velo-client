@@ -111,7 +111,7 @@ jobs:
           # (name_style_editor.rs:44-53 reads plus from plus/status, store.rs:392-395). origin/main does not own that
           # route, so it proxied upstream and the launcher's plus() stayed false: A was Velo+ in our own wallet and the
           # page still wrote enabled:false. Pinned by commit; WORKER_REF overrides when the review branch moves.
-          WORKER_REF="${WORKER_REF:-9ff5030b27f809bf991d462956e81cd2047abcb9}"
+          WORKER_REF="${WORKER_REF:-c5cd261a6e0fa348b53962c01d871d4cca6f5d57}"
           if ! git fetch --depth=1 origin "$WORKER_REF"; then
             echo "FATAL: could not fetch the Worker ref $WORKER_REF"
             exit 1
