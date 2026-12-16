@@ -35,13 +35,18 @@ jobs:
         run: |
           set -euo pipefail
           ok=0
-          for attempt in 1 2; do
+          for attempt in 1 2 3 4; do
             if ./gradlew :1.21.11:build -x test --max-workers=2 > /tmp/gradle.log 2>&1; then ok=1; break; fi
             echo "=== gradle attempt $attempt failed, error section:"
             grep -n -A 20 -E 'What went wrong|FAILURE:' /tmp/gradle.log | head -80 || true
-            if [ "$attempt" = 1 ] && grep -qE 'was not found in any of the following sources|Could not resolve|Could not GET' /tmp/gradle.log; then
-              echo "=== repository/plugin resolution failed: retrying once in 15s"
-              sleep 15
+            if grep -qE 'was not found in any of the following sources|Could not resolve|Could not GET' /tmp/gradle.log; then
+              case "$attempt" in
+                1) wait_s=15 ;;
+                2) wait_s=45 ;;
+                *) wait_s=90 ;;
+              esac
+              echo "=== repository/plugin resolution failed: retrying in ${wait_s}s"
+              sleep "$wait_s"
               continue
             fi
             break
