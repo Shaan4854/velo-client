@@ -27,6 +27,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # the 26.x targets compile with `release 25`, which a JDK 21 cannot do ("error: release version 25 not
+      # supported"). Both JDKs are installed and both are offered to Gradle's toolchain resolution.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
       - name: Read the version and the seven targets
         id: v
         shell: bash
@@ -46,7 +53,9 @@ jobs:
           # with "Could not create task ':bot:startShadowScripts'" on this tree, and the release needs none of it.
           ok=0
           for attempt in 1 2 3; do
-            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
+            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 \
+                 -Dorg.gradle.java.installations.paths="${JAVA_HOME_21_X64:-},${JAVA_HOME_25_X64:-}" \
+                 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
             echo "=== gradle attempt $attempt failed, error section:"
             grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-all.log | head -100 || true
             sleep 30

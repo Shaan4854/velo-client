@@ -97,6 +97,14 @@ run_phase() {
     sleep 4
   done
   say "$name joined=$joined after $(( $(date +%s) - started ))s of launcher time"
+  # Frames only count while the window is focused, and Xvfb has no window manager to focus anything. The Locker proof
+  # does this too; without it the client plays for ten minutes and never reports.
+  for i in $(seq 1 20); do
+    win=$(DISPLAY=:99 xdotool search --name 'Minecraft' 2>/dev/null | tail -1)
+    if [ -n "$win" ]; then DISPLAY=:99 xdotool windowfocus "$win" 2>/dev/null && break; fi
+    sleep 2
+  done
+  say "$name focused window: ${win:-none}"
   local log=""
   for i in $(seq 1 60); do
     log=$(find "$inst" -name latest.log -type f 2>/dev/null | head -1)
