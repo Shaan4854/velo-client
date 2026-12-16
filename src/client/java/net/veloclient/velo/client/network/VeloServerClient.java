@@ -735,7 +735,6 @@ public final class VeloServerClient {
 		pollRetryAt = System.currentTimeMillis() + delay;
 		VeloClient.LOGGER.info("Velo Network online poll failed ({}), next try in {} s", status == 0 ? "error" : String.valueOf(status), delay / 1000);
 	}
-	}
 
 	private static boolean onlineSeen;
 
