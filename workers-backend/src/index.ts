@@ -139,8 +139,33 @@ async function handle(request: Request, env: Env): Promise<Response> {
     // got a fresh bucket per request.
     const headers = new Headers(request.headers);
     headers.set("x-client-ip", request.headers.get("cf-connecting-ip") ?? "");
-    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") return stub.fetch(new Request(request, { headers }));
-    const res = await stub.fetch(new Request(request.url, { method: request.method, headers, body: request.body }));
+    // A write the database refuses (the free-tier rows-read cap) must fail closed with a clear answer, never a
+    // Cloudflare 500: the client shows the message and nothing was written.
+    const refused = (e: unknown): Response | null => {
+      const message = String((e as Error)?.message ?? e);
+      if (!/rows read|Exceeded allowed/i.test(message)) return null;
+      return new Response(JSON.stringify({ error: "The server is over its database limit for today - saves, the store and notes are paused until it resets. Playing is unaffected." }), {
+        status: 503,
+        headers: { "content-type": "application/json", "retry-after": "600", ...CORS },
+      });
+    };
+    if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      try {
+        return await stub.fetch(new Request(request, { headers }));
+      } catch (e) {
+        const out = refused(e);
+        if (out) return out;
+        throw e;
+      }
+    }
+    let res: Response;
+    try {
+      res = await stub.fetch(new Request(request.url, { method: request.method, headers, body: request.body }));
+    } catch (e) {
+      const out = refused(e);
+      if (out) return out;
+      throw e;
+    }
     const out = new Response(res.body, res);
     for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
     return out;

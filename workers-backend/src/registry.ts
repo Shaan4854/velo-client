@@ -17,6 +17,8 @@ const SESSION_TTL_MS = 360_000;
 // login-time expiry and kill a live session (seen 2026-11-30: every session died exactly 90 s after login).
 const SESSION_PERSIST_EVERY_MS = 45_000;
 const HEARTBEAT_INTERVAL_S = 300;
+// The online list is rebuilt at most this often; a poll inside the window is served from memory (no rows read).
+const ONLINE_CACHE_MS = 60_000;
 const CHALLENGE_TTL_MS = 60_000;
 const MAX_CAPE_BYTES = 1_900_000; // a Durable Object SQLite row tops out near 2 MB
 const MAX_SKIN_BYTES = 1_000_000;
@@ -164,6 +166,10 @@ export class RegistryDO {
   /** Rows-read accounting: every statement is counted, and every row it materialises. Used by the test hook only. */
   private sqlQueries = 0;
   private sqlRows = 0;
+  /** True once the database has refused a read (the free-tier rows-read cap). Reads then serve empty/defaults. */
+  private degraded = false;
+  /** Test seam: pretend the quota is exhausted, so the degraded paths can be proven without waiting for a real cap. */
+  private simulateDbFailure = false;
 
   /**
    * Wraps the SQLite handle so rows read can be measured per route (Durable Objects bill rows read, and on the free
@@ -176,6 +182,17 @@ export class RegistryDO {
       get(target, prop) {
         if (prop === "exec") {
           return (query: string, ...args: unknown[]) => {
+            if (self.simulateDbFailure || self.degraded) {
+              // A read that cannot run answers "nothing" instead of throwing: a player must still be able to connect and
+              // see an empty world while the quota is spent. A write still throws, so nothing silently half-lands.
+              const isRead = /^\s*(SELECT|EXPLAIN|PRAGMA|WITH)\b/i.test(query);
+              if (isRead) {
+                self.degraded = true;
+                self.sqlQueries++;
+                return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator](), rowsWritten: 0 };
+              }
+              throw new Error("Exceeded allowed rows read in Durable Objects free tier.");
+            }
             const res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
             let rows: unknown[] = [];
             try { rows = res.toArray(); } catch { rows = []; }
@@ -223,6 +240,7 @@ export class RegistryDO {
     this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
     this.reports = new Reports(this.sql);
     state.blockConcurrencyWhile(async () => {
+      try {
       this.reports.init();
       this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS mc_names (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL)`);
@@ -282,6 +300,11 @@ export class RegistryDO {
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
       for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
       for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
+      } catch {
+        // The free-tier rows-read cap refuses even the schema check. Come up degraded rather than throwing out of the
+        // constructor, which is what turned a spent quota into a 500 on every single route.
+        this.degraded = true;
+      }
     });
   }
 
@@ -301,9 +324,15 @@ export class RegistryDO {
       if (e instanceof HttpError) return json(e.status, { error: e.message, ...e.body });
       if (e instanceof SocialError || e instanceof ReportError) return json(e.status, { error: e.message });
       console.error(e);
+      const message = String((e as Error)?.message ?? e);
+      // A write the database refused because the account is over its rows-read cap fails closed with a clear 503.
+      if (/rows read|Exceeded allowed/i.test(message)) {
+        return json(503, { error: "The server is over its database limit for today - saves, the store and notes are paused until it resets. Playing is unaffected." }, { "retry-after": "600" });
+      }
       return json(500, { error: "Internal server error" });
     } finally {
-      this.social.flush();
+      // flush() writes the social journal; a refused write must not turn a served request into a 500.
+      try { this.social.flush(); } catch { this.degraded = true; }
       if (request.method === "POST") this.pushChanges(seqBefore);
     }
   }
@@ -383,6 +412,7 @@ export class RegistryDO {
     for (const s of this.sessions.values()) {
       if (s.uuid !== uuid || s.kind !== "game" || s.closedAt) continue;
       s.closedAt = Date.now();
+      this.onlineCache = null;
       changed = true;
     }
     if (!changed) return;
@@ -804,6 +834,11 @@ export class RegistryDO {
         });
         return json(200, { plans: out });
       }
+      case "dbfail": {
+        this.simulateDbFailure = b.on === true;
+        if (this.simulateDbFailure) this.degraded = true;
+        return json(200, { simulating: this.simulateDbFailure, degraded: this.degraded });
+      }
       case "sqlstats": {
         const out = { queries: this.sqlQueries, rows: this.sqlRows };
         if (b.reset === true) { this.sqlQueries = 0; this.sqlRows = 0; }
@@ -893,7 +928,8 @@ export class RegistryDO {
   private async storeWallet(request: Request): Promise<Response> {
     const uuid = this.authed(request);
     await this.seedCatalogOnce();
-    const balance = this.creditLogin(uuid);
+    let balance = 0;
+    try { balance = this.creditLogin(uuid); } catch { this.degraded = true; }
     return json(200, {
       balance,
       owner: false,
@@ -2294,9 +2330,14 @@ export class RegistryDO {
     const mc = this.sql.exec(`SELECT uuid FROM mc_names WHERE lname = ?`, lname).toArray()[0];
     if (mc) throw new HttpError(409, "That name belongs to a Microsoft account - pick another offline name");
     const secretHash = await sha256Hex(new TextEncoder().encode(secret));
-    const existing = this.sql.exec(`SELECT secret_hash FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
-    if (!existing) {
-      this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
+    try {
+      const existing = this.sql.exec(`SELECT secret_hash FROM offline_claims WHERE lname = ?`, lname).toArray()[0];
+      if (!existing) {
+        this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
+      }
+    } catch {
+      // The claim is a convenience (it reserves the name); a refused write must not stop a player logging in.
+      this.degraded = true;
     }
     // A wallet belongs to the account (the uuid), never to the name and never to the secret - but the offline uuid is
     // derived from the name alone, so a stranger who claims this name gets a session for the same uuid, and with it the
@@ -2316,7 +2357,7 @@ export class RegistryDO {
     this.sessions.set(token, s);
     this.persist(token, s);
     this.seenToday.add(uuid);
-    this.social.onAuthenticated(uuid, username);
+    try { this.social.onAuthenticated(uuid, username); } catch { this.degraded = true; }
     return { sessionToken: token, heartbeatIntervalSeconds: HEARTBEAT_INTERVAL_S, sessionTtlSeconds: SESSION_TTL_MS / 1000, realtime: true, staffRoute: false };
   }
 
@@ -2333,7 +2374,12 @@ export class RegistryDO {
   }
 
   private persist(token: string, s: Session): void {
-    this.sql.exec(`INSERT OR REPLACE INTO sessions (token, data) VALUES (?, ?)`, token, JSON.stringify(s));
+    try {
+      this.sql.exec(`INSERT OR REPLACE INTO sessions (token, data) VALUES (?, ?)`, token, JSON.stringify(s));
+    } catch {
+      // The session still lives in memory, so a player can play; it just will not survive a Durable Object restart.
+      this.degraded = true;
+    }
   }
 
   private endSession(token: string): void {
@@ -2382,9 +2428,16 @@ export class RegistryDO {
       this.persist(token, s);
     }
     this.seenToday.add(s.uuid);
-    // Coins: the day's first request pays the login bonus, and a game heartbeat is a minute of play.
-    this.creditLogin(s.uuid);
-    if (s.kind === "game") this.creditPlaytime(s.uuid);
+    // Presence just changed (or the look did): the cached online list must not hide it.
+    this.onlineCache = null;
+    // Coins: the day's first request pays the login bonus, and a game heartbeat is a minute of play. Both are writes,
+    // and a write the database refuses must not stop a player from being present: presence is in memory.
+    try {
+      this.creditLogin(s.uuid);
+      if (s.kind === "game") this.creditPlaytime(s.uuid);
+    } catch {
+      this.degraded = true;
+    }
     let capeId = cleanId(b.capeId, 80);
     if (capeId && capeId.startsWith(CUSTOM_PREFIX)) {
       const mine = this.capeOf.get(s.uuid);
@@ -2411,7 +2464,8 @@ export class RegistryDO {
     const after = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct, s.shield]);
     if (before !== after) {
       this.persist(token, s);
-      if (s.kind === "game") this.recordLook(s);
+      // recordLook writes the last-looks table; presence and the equipped looks are already in memory.
+      if (s.kind === "game") { try { this.recordLook(s); } catch { this.degraded = true; } }
     }
     return json(200, { ok: true, onlineCount: this.onlineUsers().length, capeId: s.capeId, ogEligible: false });
   }
@@ -2451,7 +2505,28 @@ export class RegistryDO {
     this.plusCache = null;
   }
 
+  /** The last online list we could build, served while the database refuses reads. */
+  private onlineCache: { at: number; users: OnlineUser[] } | null = null;
+
   private onlineUsers(): OnlineUser[] {
+    const cached = this.onlineCache;
+    if (cached && Date.now() - cached.at < ONLINE_CACHE_MS) {
+      // Serving the cache must not resurrect someone whose session just expired: filter by what memory already knows.
+      const live = new Set([...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= Date.now() && !s.closedAt).map((s) => s.uuid));
+      return cached.users.filter((u) => live.has(u.uuid));
+    }
+    try {
+      const users = this.buildOnline();
+      this.onlineCache = { at: Date.now(), users };
+      return users;
+    } catch {
+      // A refused read must not cost a player the online list: serve the last one, or an empty world.
+      this.degraded = true;
+      return cached?.users ?? [];
+    }
+  }
+
+  private buildOnline(): OnlineUser[] {
     const now = Date.now();
     const online = [...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= now && !s.closedAt);
     const plusSet = this.plusFor(online.map((s) => s.uuid), this.nowMs());
