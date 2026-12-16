@@ -477,9 +477,11 @@ for cat in wings cloaks auras emotes killfx headwear bodywear pets shield badges
   case "$cat" in
     cloaks) echo "execute at IngameA run tp IngameB ~ ~ ~-2.4 0 0" > "$work/server/cmd";;
     wings)  echo "execute at IngameA run tp IngameB ~ ~ ~-3.2 0 0" > "$work/server/cmd";;
-    # A's feet are 1.8 blocks under the camera: at 2.4 blocks and a -8 pitch they fall just outside the viewport, which
-    # is why run 58's bodywear frame ended at the knees even with the HUD hidden. Further back and pitched down more.
-    bodywear) echo "execute at IngameA run tp IngameB ~ ~ ~3.4 180 -20" > "$work/server/cmd";;
+    # A's feet are 1.8 blocks under the camera. Run 58 used 2.4 blocks / -8 and the frame ended at the knees; run 59
+    # used 3.4 / -20 and still ended at the knees, because in Minecraft a NEGATIVE pitch looks UP (-90 is straight up),
+    # so -20 raised the horizon and pushed the feet further out of frame. Looking DOWN is a positive pitch: 4.0 blocks
+    # back at +15 puts the feet about 9 degrees below centre and the head about 21 above it, both inside a 70 degree view.
+    bodywear) echo "execute at IngameA run tp IngameB ~ ~ ~4.0 180 15" > "$work/server/cmd";;
     *)            echo "execute at IngameA run tp IngameB ~ ~ ~2.4 180 -8" > "$work/server/cmd";;
   esac
   sleep 2
