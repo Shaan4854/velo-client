@@ -254,7 +254,10 @@ public final class VeloServerClient {
 				long sinceNudge = System.currentTimeMillis() - VeloRealtime.lastNudgeAt;
 				every = sinceNudge < NUDGE_FRESH_MILLIS ? POLL_SAFETY_MILLIS : POLL_SOCKET_QUIET_MILLIS;
 			} else {
-				every = ONLINE.size() > 1 ? POLL_BUSY_MILLIS : POLL_IDLE_MILLIS;
+				// A socket that keeps failing to connect is not coming back soon and this player has no real-time updates
+				// either way, so the poll slows to 60 s instead of spending 13,200 requests a day at 8 s. Any successful
+				// connect puts it straight back to the normal cadence.
+				every = VeloRealtime.noSocketPollMillis(POLL_BUSY_MILLIS, POLL_IDLE_MILLIS, ONLINE.size() > 1);
 			}
 			long now = System.currentTimeMillis();
 			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {

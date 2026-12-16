@@ -30,6 +30,16 @@ public final class VeloRealtime {
 	private static int generation;
 	private static long backoffSeconds = 2;
 	private static volatile boolean connected;
+	/**
+	 * Consecutive failed connects (a drop counts too). A socket that has failed this many times in a row is not coming
+	 * back soon, and the player has no real-time updates anyway, so the online poll drops to 60 s until a socket does
+	 * connect (see {@link #socketHopeless()}). Any successful connect clears it.
+	 */
+	private static volatile int connectFailures;
+	/** How many consecutive failures make the socket hopeless. 0 disables the gate, which is how the proof measures the
+	 *  old 8 s/20 s behaviour with the same build. */
+	private static final int HOPELESS_AFTER = Integer.getInteger("velo.socketHopelessAfter", 5);
+	private static final long HOPELESS_POLL_MILLIS = 60_000;
 	/** Latency probe for tests: millis of the last nudge received. */
 	public static volatile long lastNudgeAt;
 	/** Counts nudges received (tests). */
@@ -41,6 +51,19 @@ public final class VeloRealtime {
 	/** True while the socket is open, so the pollers may relax to a safety-net pace. */
 	public static boolean connected() {
 		return connected;
+	}
+
+	/**
+	 * True when the socket has failed to connect {@value #HOPELESS_AFTER} times in a row: real-time is not working for
+	 * this player whatever the timer does, so the caller should poll slowly instead of at the busy 8 s pace.
+	 */
+	public static boolean socketHopeless() {
+		return !connected && HOPELESS_AFTER > 0 && connectFailures >= HOPELESS_AFTER;
+	}
+
+	/** The poll period to use when there is no socket: 8 s/20 s normally, 60 s once the socket has given up. */
+	public static long noSocketPollMillis(long busyMillis, long idleMillis, boolean busy) {
+		return socketHopeless() ? HOPELESS_POLL_MILLIS : busy ? busyMillis : idleMillis;
 	}
 
 	/** Starts (or restarts for a new token / server) the socket. Cheap to call on every heartbeat tick. */
@@ -122,6 +145,7 @@ public final class VeloRealtime {
 		connected = false;
 		socket = null;
 		pendingConnect = false;
+		connectFailures++;
 		long delay = backoffSeconds;
 		backoffSeconds = Math.min(MAX_BACKOFF_SECONDS, backoffSeconds * 2);
 		if (executor == null) {
@@ -165,6 +189,7 @@ public final class VeloRealtime {
 				pendingConnect = false;
 				connected = true;
 				backoffSeconds = 2;
+				connectFailures = 0;
 			}
 			VeloClient.LOGGER.info("Velo realtime connected");
 			webSocket.request(1);
