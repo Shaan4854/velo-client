@@ -80,6 +80,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # checkout@v4 is a shallow clone with no tags, so the tag has to be fetched before a worktree can use it
+          git fetch --depth=1 origin refs/tags/v1.6.7-5:refs/tags/v1.6.7-5
           git worktree add /tmp/tagsrc v1.6.7-5
           cd /tmp/tagsrc
           ok=0
