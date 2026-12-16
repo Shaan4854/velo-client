@@ -144,7 +144,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
     const refused = (e: unknown): Response | null => {
       const message = String((e as Error)?.message ?? e);
       if (!/rows read|Exceeded allowed/i.test(message)) return null;
-      return new Response(JSON.stringify({ error: "The server is over its database limit for today - saves, the store and notes are paused until it resets. Playing is unaffected." }), {
+      return new Response(JSON.stringify({ error: "The server is over its database limit for today. Velo features are paused until it resets at 00:00 UTC." }), {
         status: 503,
         headers: { "content-type": "application/json", "retry-after": "600", ...CORS },
       });

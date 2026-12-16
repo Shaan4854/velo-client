@@ -386,7 +386,7 @@ export class RegistryDO {
       const message = String((e as Error)?.message ?? e);
       // A write the database refused because the account is over its rows-read cap fails closed with a clear 503.
       if (/rows read|Exceeded allowed/i.test(message)) {
-        return json(503, { error: "The server is over its database limit for today - saves, the store and notes are paused until it resets. Playing is unaffected." }, { "retry-after": "600" });
+        return json(503, { error: "The server is over its database limit for today. Velo features are paused until it resets at 00:00 UTC." }, { "retry-after": "600" });
       }
       return json(500, { error: "Internal server error" });
     } finally {
