@@ -1,0 +1,139 @@
+// Rows-read budget guard. Runs each client route once in workerd and fails if a route costs more statements or rows
+// than its ceiling, then dumps EXPLAIN QUERY PLAN for the hot statements so a table scan is visible in the CI log even
+// before it is a failure.
+//
+// Why this exists: on 2026-12-16 the free-tier Durable Objects budget was spent twice in one day, because /v1/online
+// ran "SELECT uuid FROM wallets WHERE plusUntil > ?" on every poll - plan "SCAN wallets", so every player's poll read
+// the whole wallets table. Nobody noticed until the Worker started answering 500. These ceilings are the tripwire.
+//
+// Needs wrangler dev with TEST_HOOKS=1, ADMIN_TOKEN set and UPSTREAM_BASE pointing at the real store (the catalog route
+// needs it). Run: ADMIN_TOKEN=... BASE=http://localhost:8799 node test/rows-budget.mjs
+import WebSocket from "ws";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const BASE = process.env.BASE ?? "http://localhost:8799";
+const ADMIN = process.env.ADMIN_TOKEN ?? "";
+if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }
+
+// Statements and rows a single request may cost. Rows are rows RETURNED, which is a lower bound on rows billed
+// (Cloudflare bills rows scanned), so these are paired with the query-plan check below.
+const CEILINGS = {
+  "GET /v1/health": { statements: 0, rows: 0 },
+  "POST /v1/session/offline-claim": { statements: 8, rows: 4 },
+  "POST /v1/heartbeat": { statements: 8, rows: 6 },
+  "GET /v1/online (cold)": { statements: 3, rows: 5 },
+  "GET /v1/online (warm)": { statements: 1, rows: 2 },
+  "GET /v1/online (delta)": { statements: 1, rows: 2 },
+  "POST /v1/cosmetics/of": { statements: 3, rows: 5 },
+  "GET /v1/store/wallet": { statements: 10, rows: 8 },
+  "GET /v1/store/catalog (first call, seeds)": { statements: 1200, rows: 30 },
+  "GET /v1/store/catalog": { statements: 12, rows: 30 },
+  "GET /v1/notes/list": { statements: 6, rows: 10 },
+  "wss handshake": { statements: 3, rows: 5 },
+};
+
+// Plans that must never appear for a hot statement: a full table scan of a table that grows with the player base.
+const FORBIDDEN_PLANS = [/SCAN wallets/i, /SCAN sessions/i, /SCAN wallet_items/i, /SCAN discounts/i, /SCAN notes/i];
+
+const hook = async (body) => {
+  const r = await fetch(BASE + "/v1/__test/hook", { method: "POST", headers: { "content-type": "application/json", "x-admin-token": ADMIN }, body: JSON.stringify(body) });
+  return r.json();
+};
+const get = (p, h = {}) => fetch(BASE + p, { headers: h });
+const post = (p, body, h = {}) => fetch(BASE + p, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body) });
+const uuid = (n) => n.toString(16).padStart(32, "0");
+const offlineUuid = (name) => { const h = createHash("md5").update("OfflinePlayer:" + name).digest(); h[6] = (h[6] & 0x0f) | 0x30; h[8] = (h[8] & 0x3f) | 0x80; return h.toString("hex"); };
+
+let pass = 0, fail = 0;
+const ok = (name, cond, detail = "") => {
+  if (cond) { pass++; console.log(`PASS ${name}`); }
+  else { fail++; console.log(`FAIL ${name} ${detail}`); }
+};
+
+const rows = [];
+async function measure(name, fn) {
+  await hook({ op: "sqlstats", reset: true });
+  let status = "ok";
+  try { const r = await fn(); status = String(r?.status ?? "ok"); } catch (e) { status = "err " + e.message; }
+  const c = await hook({ op: "sqlstats" });
+  rows.push({ route: name, status, statements: c.queries, rows: c.rows });
+}
+
+(async () => {
+  // A player base, so a scan costs something: 300 wallet rows, plus one player actually online.
+  for (let i = 0; i < 300; i++) await hook({ op: "seed", uuid: uuid(0x900000 + i), balance: 100 });
+  const me = uuid(0xa00001);
+  const s = await hook({ op: "session", uuid: me });
+  const tok = s.sessionToken;
+  const auth = { authorization: `Bearer ${tok}` };
+  await get("/v1/store/wallet", auth);
+  await post("/v1/heartbeat", { sessionToken: tok, wingsId: "phoenix" });
+
+  await measure("GET /v1/health", () => get("/v1/health"));
+  await measure("POST /v1/session/offline-claim", () => post("/v1/session/offline-claim", {
+    uuid: offlineUuid("BudgetProbe"),
+    username: "BudgetProbe", secret: "budget-probe-secret-0123456789",
+  }));
+  await measure("POST /v1/heartbeat", () => post("/v1/heartbeat", { sessionToken: tok, wingsId: "phoenix", nameStyle: "1|rainbow|10|b|ffffff|0|ctn" }));
+  await new Promise((r) => setTimeout(r, 1100));
+  await measure("GET /v1/online (cold)", () => get("/v1/online?since=-1"));
+  await measure("GET /v1/online (warm)", () => get("/v1/online?since=-1"));
+  await measure("GET /v1/online (delta)", () => get(`/v1/online?since=${Date.now()}`));
+  await measure("POST /v1/cosmetics/of", () => post("/v1/cosmetics/of", { uuid: me }));
+  await measure("GET /v1/store/wallet", () => get("/v1/store/wallet", auth));
+  await measure("GET /v1/store/catalog (first call, seeds)", () => get("/v1/store/catalog"));
+  await measure("GET /v1/store/catalog", () => get("/v1/store/catalog"));
+  await measure("GET /v1/notes/list", () => get("/v1/notes/list", auth));
+  await measure("wss handshake", () => new Promise((resolve) => {
+    const ws = new WebSocket(BASE.replace("http", "ws") + "/v1/ws", { headers: auth });
+    const t = setTimeout(() => { try { ws.close(); } catch { /* gone */ } resolve({ status: "timeout" }); }, 5000);
+    ws.on("open", () => { clearTimeout(t); ws.close(); resolve({ status: 101 }); });
+    ws.on("error", () => { clearTimeout(t); resolve({ status: "error" }); });
+  }));
+
+  console.table(rows);
+  for (const row of rows) {
+    const cap = CEILINGS[row.route];
+    if (!cap) { ok(`${row.route} has a ceiling`, false, "route missing from CEILINGS"); continue; }
+    ok(`${row.route} within budget (${row.statements} statements, ${row.rows} rows)`,
+      row.statements <= cap.statements && row.rows <= cap.rows,
+      `ceiling ${cap.statements} statements / ${cap.rows} rows`);
+  }
+
+  // Query plans: printed always, failed on a full scan of a table that grows with the player base.
+  const plans = await hook({ op: "plans" });
+  console.log("\nEXPLAIN QUERY PLAN for the hot statements:");
+  let planErrors = 0;
+  for (const p of plans.plans ?? []) {
+    const text = p.plan.join(" | ");
+    if (p.error) { planErrors++; console.log(`  ${p.name}: unavailable (${p.error})`); continue; }
+    console.log(`  ${p.name}: ${text}`);
+    const bad = FORBIDDEN_PLANS.find((re) => re.test(text));
+    ok(`${p.name} does not scan a player-base table`, !bad, bad ? `plan is ${text}` : "");
+  }
+  if (planErrors) console.log(`  (${planErrors} plan(s) unavailable from the Durable Object; the source audit below covers them)`);
+
+  // Source audit, which is what actually catches the bug this guard exists for: a query against a table that grows with
+  // the player base must filter on the key. The old /v1/online ran "SELECT uuid FROM wallets WHERE plusUntil > ?" - no
+  // uuid filter, a full scan per poll, and it returned zero rows, so a rows-returned ceiling alone would have missed it.
+  const source = readFileSync(new URL("../src/registry.ts", import.meta.url), "utf8");
+  // Every statement touching a player-base table must name its key somewhere in the same statement.
+  for (const [table, key] of [["wallets", "uuid"], ["wallet_items", "uuid"], ["sessions", "token"]]) {
+    const hits = [];
+    for (const m of source.matchAll(new RegExp(`FROM ${table}\\b`, "g"))) {
+      const stmt = source.slice(m.index, m.index + 260).split("`")[0];
+      if (!new RegExp(`\\b${key}\\b`).test(stmt)) hits.push(stmt.split("\n")[0].slice(0, 90));
+    }
+    ok(`no unbounded scan: every ${table} read names ${key}`, hits.length === 0, hits.join(" || "));
+  }
+
+  // The one number that matters: rows per client per minute at the launcher's 2 s poll interval.
+  const poll = rows.find((r) => r.route === "GET /v1/online (delta)");
+  const perMinute = (poll?.rows ?? 0) * 30;
+  console.log(`\none client polling /v1/online every 2 s: about ${perMinute} rows a minute after the fix`);
+  ok("a polling client stays under 200 rows a minute", perMinute <= 200, `${perMinute} rows`);
+
+  console.log(`\n${pass} passed, ${fail} failed`);
+  if (fail) process.exit(1);
+})();

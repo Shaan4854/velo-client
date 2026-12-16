@@ -741,6 +741,34 @@ export class RegistryDO {
       case "catalog-version": {
         return json(200, { version: this.catalogVersion() });
       }
+      case "plans": {
+        // Query plans for the SELECTs a player's client actually runs. A "SCAN" here means every request reads the whole
+        // table, which is how the free-tier rows-read budget was spent twice. Literals only: the SQLite build behind
+        // Durable Objects will not plan a parameterised statement through this path.
+        const now = Date.now();
+        const u = "00000000000000000000000000000001";
+        const statements: Array<[string, string]> = [
+          ["online plus lookup", `SELECT uuid FROM wallets WHERE plusUntil > ${now} AND uuid IN ('${u}', '00000000000000000000000000000002')`],
+          ["session load", `SELECT token, data FROM sessions`],
+          ["wallet read", `SELECT balance, day, play, beat, updated, plusUntil FROM wallets WHERE uuid = '${u}'`],
+          ["owned items", `SELECT item FROM wallet_items WHERE uuid = '${u}'`],
+          ["catalog seed check", `SELECT 1 AS x FROM meta WHERE k = 'catalog_seeded'`],
+          ["notes list", `SELECT id, title, body, updated FROM notes WHERE uuid = '${u}' ORDER BY updated DESC`],
+          ["active discounts", `SELECT id, kind, item, category, percent, flat, starts, ends, label FROM discounts WHERE active = 1 AND starts <= ${now} AND ends > ${now}`],
+        ];
+        const out = statements.map(([name, sql]) => {
+          try {
+            const plan = this.sql.exec(`EXPLAIN QUERY PLAN ${sql}`).toArray()
+              .map((r) => String((r as Record<string, unknown>).detail ?? ""));
+            return { name, plan };
+          } catch (e) {
+            // This SQLite build may refuse EXPLAIN through the Durable Object API; the test falls back to auditing the
+            // statement text in the source, which is what caught the poll scan in the first place.
+            return { name, plan: [], error: String((e as Error)?.message ?? e) };
+          }
+        });
+        return json(200, { plans: out });
+      }
       case "sqlstats": {
         const out = { queries: this.sqlQueries, rows: this.sqlRows };
         if (b.reset === true) { this.sqlQueries = 0; this.sqlRows = 0; }
@@ -1277,12 +1305,18 @@ export class RegistryDO {
     // One SELECT for the whole catalog: this used to re-read the discounts table once per item, per bundle item and
     // once per daily-deal item, which is what burned the Durable Objects rows-read budget.
     const pool = this.activeDiscounts(now);
+    // One read of the price overrides for the whole response: basePriceOf() runs one SELECT per item, which made a
+    // catalog call ~1000 statements (317 items plus bundles and the deal) and was the second biggest rows-read cost.
+    const overrides = new Map<string, number>(
+      this.sql.exec(`SELECT item, price FROM store_prices`).toArray().map((r) => [String(r.item), Number(r.price)]),
+    );
+    const baseOf = (item: string): number | null => overrides.get(item) ?? COINS.prices[item] ?? this.catalog?.prices.get(item) ?? null;
     const token = this.bearer(request);
     const session = token ? this.session(token) : null;
     const owned = session ? new Set(this.ownedItems(session.uuid)) : new Set<string>();
     const items = ((store.items ?? []) as Array<Record<string, unknown>>).map((raw) => {
       const id = String(raw.id ?? "");
-      const base = this.basePriceOf(id) ?? Number(raw.price ?? 0);
+      const base = baseOf(id) ?? Number(raw.price ?? 0);
       const best = this.bestPrice(id, this.categoryOf(id), base, now, pool);
       return {
         ...raw,
@@ -1301,7 +1335,7 @@ export class RegistryDO {
       const quote = this.bundleQuote(b, owned, now, pool);
       // Never advertise a bundle above its parts: a legacy row (or a mis-set price) must not show a "was" price the
       // player could beat by buying the items one by one, and the shown price matches what storeBuy will charge.
-      const partsTotal = b.items.reduce((a, item) => a + (this.basePriceOf(item) ?? 0), 0);
+      const partsTotal = b.items.reduce((a, item) => a + (baseOf(item) ?? 0), 0);
       const shownPrice = Math.max(0, Math.min(quote.price, partsTotal));
       return {
         id: b.id, name: b.name, description: b.description ?? "", items: b.items,
@@ -1313,7 +1347,7 @@ export class RegistryDO {
     const dailyDeal = {
       day: deal.day, percent: deal.percent, startsAt: deal.startsAt, endsAt: deal.endsAt,
       items: deal.items.map((id) => {
-        const base = this.basePriceOf(id) ?? 0;
+        const base = baseOf(id) ?? 0;
         return { id, originalPrice: base, price: this.bestPrice(id, this.categoryOf(id), base, now, pool).price, owned: owned.has(id) };
       }),
     };
