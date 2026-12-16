@@ -152,6 +152,9 @@ async function measure(name, fn) {
   // Requests are the meter that binds, so requests are what fails the build. Rows keep their own ceiling as a
   // backstop: a query that starts scanning shows up here even when the request count is unchanged.
   const requestsPerClientDay = Object.values(CADENCE).reduce((a, b) => a + b, 0);
+  // Once the client build with the 300 s safety net ships, the online polls line drops from 1,440 to 288: 1,152
+  // requests a client a day, about 86 clients on the free plan's 100k. The ceiling stays on the measured 60 s figure
+  // until that build is out - a ceiling raised to a client we have not shipped is a green light for nothing.
   const ROWS_CAP = 1_000;          // rows a client a day
   const REQUESTS_CAP = 2_500;      // requests a client a day, a 40-client floor on the free plan's 100k
   const rowsCapacity = Math.floor(5_000_000 / Math.max(1, rowsPerClientDay));

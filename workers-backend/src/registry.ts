@@ -18,7 +18,6 @@ const SESSION_TTL_MS = 360_000;
 const SESSION_PERSIST_EVERY_MS = 45_000;
 const HEARTBEAT_INTERVAL_S = 300;
 // The online list is rebuilt at most this often; a poll inside the window is served from memory (no rows read).
-const ONLINE_CACHE_MS = 60_000;
 // Above this many changed players in one nudge, send no payload and let the client read once instead.
 const ONLINE_PUSH_MAX_USERS = 200;
 const CHALLENGE_TTL_MS = 60_000;
@@ -2590,24 +2589,26 @@ export class RegistryDO {
     this.plusCache = null;
   }
 
-  /** The last online list we could build, served while the database refuses reads. */
+  /**
+   * The last online list we could build. It is a fallback for a refused database and nothing else: it used to answer
+   * normal reads for up to a minute, which meant a player who changed a look or sent an emote could be seen by others
+   * with the old one for a whole minute after the nudge had already arrived (realtime suite, 2026-12-16). A normal read
+   * now always rebuilds - the build is memory plus the one-second Velo+ cache, so it costs no extra rows - and the
+   * cache is written on the way through, cleared on every push.
+   */
   private onlineCache: { at: number; users: OnlineUser[] } | null = null;
 
   private onlineUsers(): OnlineUser[] {
-    const cached = this.onlineCache;
-    if (cached && Date.now() - cached.at < ONLINE_CACHE_MS) {
-      // Serving the cache must not resurrect someone whose session just expired: filter by what memory already knows.
-      const live = new Set([...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= Date.now() && !s.closedAt).map((s) => s.uuid));
-      return cached.users.filter((u) => live.has(u.uuid));
-    }
     try {
       const users = this.buildOnline();
       this.onlineCache = { at: Date.now(), users };
       return users;
     } catch {
-      // A refused read must not cost a player the online list: serve the last one, or an empty world.
+      // A refused read must not cost a player the online list: serve the last one, or an empty world. Filter by what
+      // memory already knows, so the fallback cannot resurrect someone whose session has expired.
       this.degraded = true;
-      return cached?.users ?? [];
+      const live = new Set([...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= Date.now() && !s.closedAt).map((s) => s.uuid));
+      return (this.onlineCache?.users ?? []).filter((u) => live.has(u.uuid));
     }
   }
 
