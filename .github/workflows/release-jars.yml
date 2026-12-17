@@ -53,23 +53,41 @@ jobs:
           import verify_release_jars as j
           v = "1.6.8"
           root = pathlib.Path("verification")
+          bins = a.java_installer_names(v)
+          required = {
+              "linux": {
+                  "deb": set(bins["linux-deb"]),
+                  "tar": set(bins["linux-tar"]),
+                  "app": {a.java_pick([f"velo-client-launcher-{v}-app-linux-x64.zip"], v, "linux-x64")},
+              },
+              "windows": {
+                  "inno": set(bins["windows"]),
+                  "wix": set(bins["windows-wix"]) | {f"Velo Client Launcher-{v}.exe"},
+                  "app": {a.java_pick([f"velo-client-launcher-{v}-app-windows-x64.zip"], v, "windows-x64")},
+              },
+          }
           seen = {}
-          for folder in ("linux", "windows"):
-              for file in (root / folder).rglob("*"):
-                  if file.is_file():
-                      assert file.name not in seen, file.name
-                      seen[file.name] = file
-          for platform in ("linux-x64", "windows-x64"):
-              assert a.java_pick(list(seen), v, platform), platform
-              for inno in (False, True) if platform=="windows-x64" else (False,):
-                  name = a.installer_pick(list(seen), platform, inno)
-                  prefix = "Velo-Client-Setup-" if inno else ""
-                  assert name is not None and (not prefix or name.startswith(prefix)), (platform, inno, name)
-                  assert v in name, name
-                  with seen[name].open("rb") as fp:
-                      sig=fp.read(8)
-                  assert sig.startswith(b"MZ") if platform=="windows-x64" else sig==b"!<arch>\n", name
-          assert any(f.endswith(v+"-linux-x64.tar.gz") for f in seen), sorted(seen)
+          for folder, slots in required.items():
+              files = [p for p in (root / folder).rglob("*") if p.is_file()]
+              for slot, allowed in slots.items():
+                  matches = [p for p in files if p.name in allowed]
+                  assert len(matches) == 1, (folder, slot, sorted(p.name for p in files), sorted(allowed))
+                  file = matches[0]
+                  name = file.name.replace(" ", ".") if slot == "wix" else file.name
+                  assert name not in seen, name
+                  with file.open("rb") as stream:
+                      sig = stream.read(8)
+                  if slot == "app":
+                      with zipfile.ZipFile(file) as zipped:
+                          assert zipped.testzip() is None, name
+                  elif slot == "deb":
+                      assert sig == b"!<arch>\n", name
+                  elif slot == "tar":
+                      assert sig.startswith(bytes.fromhex("1f8b")), name
+                  else:
+                      assert sig.startswith(b"MZ"), name
+                  print("Verified", slot, file.name, "->", name)
+                  seen[name] = file
           for name,(mc,mod_version) in j.expected_jars("v"+v).items():
               matches=list((root/"jars").rglob(name))
               assert len(matches)==1, (name,matches)
@@ -79,7 +97,7 @@ jobs:
           for name,file in sorted(seen.items()):
               with file.open("rb") as fp:
                   digest=hashlib.file_digest(fp,"sha256").hexdigest()
-              inventory.append({"name":name,"size":file.stat().st_size,"sha256":digest})
+              inventory.append({"name":name,"source":str(file.relative_to(root)),"size":file.stat().st_size,"sha256":digest})
           (root/"inputs"/"asset-inventory.json").write_text(json.dumps(inventory,indent=2)+"\n")
           PY
       - name: Exercise the released launcher update and actual Linux restart
@@ -88,6 +106,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64
+          unset GH_TOKEN
           cd verification
           curl -fsSL --retry 3 https://github.com/Shaan4854/velo-client/releases/download/v1.6.7.7/velo-client-launcher_1.6.7.7_amd64.deb -o original.deb
           echo '0ba6369294be2e181498f2aba545c2de413c05ca6b7a0f4781d01d10fcb49dcf  original.deb' | sha256sum -c
