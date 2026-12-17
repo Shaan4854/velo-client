@@ -56,9 +56,9 @@ jobs:
             app-platform: windows-x64
             asset-glob: launcher/build/jpackage-dist/*.exe launcher/build/jpackage-dist/*-app-*.zip
           # macOS: one runner per CPU, since jpackage bundles the JDK that runs it -
-          # macos-latest is Apple Silicon (arm64), macos-15-intel is Intel (x64).
+          # Temporary test: macos-15 is Apple Silicon (arm64); macos-15-intel is Intel (x64).
           # launcher/build.gradle names the results ...-macos-arm64.dmg / ...-macos-x64.dmg.
-          - os: macos-latest
+          - os: macos-15
             app-platform: macos-arm64
             asset-glob: launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip
           - os: macos-15-intel
