@@ -13,9 +13,16 @@ on:
         description: "Launcher version for this build (empty = the one in launcher/build.gradle) - e.g. an update-test target"
         required: false
         default: ""
+      package_targets:
+        description: "Launcher platforms to build (artifact-only dispatch)"
+        type: choice
+        default: all
+        options: [all, initial, apple-silicon]
   push:
     tags:
       - "v*"
+      # 1.6.8 publishes reviewed artifacts manually in two platform batches.
+      - "!v1.6.8"
 
 permissions:
   contents: write
@@ -27,16 +34,33 @@ jobs:
     outputs:
       release: ${{ steps.engine.outputs.release }}
       appimage: ${{ steps.engine.outputs.appimage }}
+      package_matrix: ${{ steps.engine.outputs.package_matrix }}
     steps:
       - uses: actions/checkout@v4
       - id: engine
+        env:
+          PACKAGE_TARGETS: ${{ inputs.package_targets || 'all' }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'PY'
-          import json
+          import json, os
           d = json.load(open("tools/release/launcher-engine.json"))
           assert d["release"] in ("java", "both", "native"), d
           print("release=" + d["release"])
           print("appimage=" + str(bool(d.get("appimage"))).lower())
+          platforms = [
+              {'os': 'ubuntu-latest', 'app-platform': 'linux-x64', 'asset-glob': 'launcher/build/jpackage-dist/*.deb launcher/build/jpackage-dist/*.tar.gz launcher/build/jpackage-dist/*-app-*.zip'},
+              {'os': 'windows-latest', 'app-platform': 'windows-x64', 'asset-glob': 'launcher/build/jpackage-dist/*.exe launcher/build/jpackage-dist/*-app-*.zip'},
+              {'os': 'macos-latest', 'app-platform': 'macos-arm64', 'asset-glob': 'launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip'},
+              {'os': 'macos-15-intel', 'app-platform': 'macos-x64', 'asset-glob': 'launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip'},
+          ]
+          target = os.environ["PACKAGE_TARGETS"]
+          assert target in ("all", "initial", "apple-silicon"), target
+          if target == "initial":
+              platforms = [p for p in platforms if p["app-platform"] != "macos-arm64"]
+          elif target == "apple-silicon":
+              platforms = [p for p in platforms if p["app-platform"] == "macos-arm64"]
+          assert platforms
+          print("package_matrix=" + json.dumps({"include": platforms}, separators=(",", ":")))
           PY
       # the release tooling decides the asset names every updater parses: its tests run before anything is built
       - name: Release tooling tests
@@ -46,24 +70,7 @@ jobs:
     needs: decide
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            app-platform: linux-x64
-            # .deb for Debian/Ubuntu, .tar.gz (app folder + runtime) for Arch (packaging/aur) and other distros
-            asset-glob: launcher/build/jpackage-dist/*.deb launcher/build/jpackage-dist/*.tar.gz launcher/build/jpackage-dist/*-app-*.zip
-          - os: windows-latest
-            app-platform: windows-x64
-            asset-glob: launcher/build/jpackage-dist/*.exe launcher/build/jpackage-dist/*-app-*.zip
-          # macOS: one runner per CPU, since jpackage bundles the JDK that runs it -
-          # macos-latest is Apple Silicon (arm64), macos-15-intel is Intel (x64).
-          # launcher/build.gradle names the results ...-macos-arm64.dmg / ...-macos-x64.dmg.
-          - os: macos-latest
-            app-platform: macos-arm64
-            asset-glob: launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip
-          - os: macos-15-intel
-            app-platform: macos-x64
-            asset-glob: launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip
+      matrix: ${{ fromJSON(needs.decide.outputs.package_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

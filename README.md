@@ -8,15 +8,15 @@ Redstone Mode and 3D wings, capes and auras every Velo player sees.</p>
 
 <p align="center">
   <a href="https://velo-client.com"><b>Website</b></a> ·
-  <a href="https://velo-client.com/download"><b>Download</b></a> ·
+  <a href="https://github.com/Shaan4854/velo-client/releases/latest"><b>Download this fork</b></a> ·
   <a href="https://velo-client.com/features">Features</a> ·
   <a href="https://velo-client.com/store">Store</a> ·
   <a href="https://discord.gg/tGwn8RsMpv">Discord</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/velo345/velo-client/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/velo345/velo-client?include_prereleases&label=release&color=e0262e"></a>
-  <a href="https://github.com/velo345/velo-client/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/velo345/velo-client/total?color=e0262e"></a>
+  <a href="https://github.com/Shaan4854/velo-client/releases/latest"><img alt="Latest fork release" src="https://img.shields.io/github/v/release/Shaan4854/velo-client?label=release&color=e0262e"></a>
+  <a href="https://github.com/Shaan4854/velo-client/releases/latest"><img alt="Fork downloads" src="https://img.shields.io/github/downloads/Shaan4854/velo-client/total?color=e0262e"></a>
   <img alt="Minecraft" src="https://img.shields.io/badge/Minecraft-1.21.11%20%C2%B7%2026.1%20%C2%B7%2026.2%20%C2%B7%2026.3-3a3a44">
   <img alt="Loader" src="https://img.shields.io/badge/loader-Fabric-3a3a44">
 </p>
@@ -44,13 +44,15 @@ The launcher, the client and all modules are free. Velo+ (free 7-day trial) and 
 
 ## Download
 
-Get the launcher for **Windows**, **Linux (.deb / .tar.gz)** or **macOS** from [velo-client.com/download](https://velo-client.com/download) or the
-[latest release](https://github.com/velo345/velo-client/releases). In any other Fabric launcher, use the
-`velo-client-<version>+<minecraft>.jar` from the release together with Fabric API.
+Open [the latest release of Shaan’s Velo Client fork](https://github.com/Shaan4854/velo-client/releases/latest), expand **Assets**, and download the launcher for your computer.
 
-On macOS pick the disk image for your Mac: `velo-client-launcher-<version>-macos-arm64.dmg` for Apple Silicon
-(M1 and newer), `velo-client-launcher-<version>-macos-x64.dmg` for Intel. The app isn't notarized by Apple yet, so the
-first start needs **right-click → Open** (or **System Settings → Privacy & Security → Open Anyway**).
+- **Windows:** choose `Velo-Client-Setup-<version>.exe`.
+- **macOS:** check the chip under **About This Mac** and follow the release notes. A native Apple Silicon installer may be added after the other installers.
+- **Linux x64:** choose `.deb` on Debian or Ubuntu, or `.tar.gz` on other supported distributions.
+
+For a first install, skip **Source code** and the individual mod JAR files. If you already have this fork’s launcher, you can use the update it offers in-app. If you intentionally use another Fabric launcher, download the mod JAR matching your Minecraft version and use it with Fabric API.
+
+This is a fork of [velo345/velo-client](https://github.com/velo345/velo-client). Upstream’s website and downloads are for the upstream build.
 
 Velo Client is an independent project and not an official Minecraft product; it is not approved by or associated with
 Mojang or Microsoft.

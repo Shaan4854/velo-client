@@ -169,7 +169,7 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def check(names, v, mode, tester=False, appimage=False):
+def check(names, v, mode, tester=False, appimage=False, allow_pending_arm64=False):
     errors = []
     if len(set(names)) != len(names):
         errors.append("a file name twice: " + ", ".join(sorted(n for n in set(names) if names.count(n) > 1)))
@@ -187,11 +187,24 @@ def check(names, v, mode, tester=False, appimage=False):
         return errors + check_app_aliases(names, v, tester)
     want = expected(v, mode, appimage)
     have = set(names)
+    pending_arm = False
+    if allow_pending_arm64:
+        # Explicit exception for the authorized v1.6.8 Java rollout only.
+        # If any ARM asset is present, require the complete pair.
+        if v != "1.6.8" or mode != "java" or tester:
+            return errors + ["--allow-pending-arm64 is only for the stable 1.6.8 Java rollout"]
+        arm_zip = zips(v)["java"]["macos-arm64"]
+        arm_installers = set(java_installer_names(v)["macos-arm64"])
+        pending_arm = not (arm_installers & have or arm_zip in have)
+        if pending_arm:
+            want -= {arm_zip} | arm_installers
     # the Java installers: a slot is satisfied by any of its names, so a build that named jpackage's .exe the other way
     # is not reported missing (see java_installer_names)
     java_names = {n for slot_names in java_installer_names(v).values() for n in slot_names} if mode != "native" else set()
     if mode != "native":
-        for slot_names in java_installer_names(v).values():
+        for slot, slot_names in java_installer_names(v).items():
+            if pending_arm and slot == "macos-arm64":
+                continue
             if not any(n in have for n in slot_names):
                 errors.append(f"missing {slot_names[0]}")
         want = want - set(java_installers(v).values())
@@ -204,6 +217,8 @@ def check(names, v, mode, tester=False, appimage=False):
         errors.append(f"unexpected {n} in a {mode} release")
     # exactly what the updaters would pick, per platform: one installer, of the right engine
     for pl in PLATFORMS:
+        if pending_arm and pl == "macos-arm64":
+            continue
         for engine, pick in (("java", java_pick), ("native", native_pick)):
             if (engine == "native" and mode == "java"):
                 continue
@@ -307,6 +322,8 @@ def main():
     ap.add_argument("--mode", choices=MODES, default="java")
     ap.add_argument("--tester", action="store_true")
     ap.add_argument("--appimage", action="store_true")
+    ap.add_argument("--allow-pending-arm64", action="store_true",
+                    help="only for the stable 1.6.8 Java rollout: allow both ARM assets to be absent")
     ap.add_argument("--src")
     ap.add_argument("--dst")
     ap.add_argument("--dir")
@@ -318,6 +335,8 @@ def main():
     ap.add_argument("--java-feature", type=int)
     a = ap.parse_args()
     v = a.version
+    if a.allow_pending_arm64 and (a.cmd != "check" or a.tester or a.manifests or a.manifests_only or a.mode != "java" or v != "1.6.8"):
+        ap.error("--allow-pending-arm64 only applies to the stable 1.6.8 Java release assets check")
     if a.cmd == "names":
         print(json.dumps({"zips": zips(v, a.tester), "native_installers": native_installers(v, a.tester, True), "java_installers": java_installers(v)}, indent=1))
         return 0
@@ -402,7 +421,7 @@ def main():
         names = [x["name"] for x in assets]
     else:
         names = listing(a.dir)
-    errors = check(names, v, a.mode, a.tester, a.appimage)
+    errors = check(names, v, a.mode, a.tester, a.appimage, a.allow_pending_arm64)
     if a.manifests and a.dir:
         errors += check_manifests(a.dir, v, a.tester)
     for e in errors:
