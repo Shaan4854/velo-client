@@ -1,127 +1,111 @@
-name: Release jars (build only, no tag)
-
-# tools/release/go.sh's `release` stage tags v<V> and creates the GitHub release with the seven production jars, the
-# server shadow jar and the legacy 1.8.9 mod - all of which have to be built BEFORE it runs, because its own `check`
-# stage refuses without them. This job builds exactly those files in CI, at the paths go.sh looks for, and verifies
-# them. It creates no tag and no release: tagging stays with go.sh and the person who runs it.
-#
-# Nothing here bumps a version. V is whatever stonecutter.properties.toml says on the commit being built, which is why
-# the jar names are read from it rather than hardcoded.
+name: Append verified Intel Mac assets to Velo 1.6.8
 on:
-  push:
-    branches: [ci/locker-proof]
   workflow_dispatch:
-
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
+concurrency:
+  group: velo-existing-v1-6-8-assets
+  cancel-in-progress: false
 jobs:
-  jars:
+  append-intel:
+    if: github.repository == 'Shaan4854/velo-client' && github.ref_name == 'release/v1.6.8-intel-assets'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 18
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: Shaan4854/velo-client
+      SOURCE_SHA: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
+      SMOKE_SHA: 1c679a834a6ea127664a5fc4628802fe294e0802
+      TAG: v1.6.8
+      RELEASE_ID: '486835630'
+      DMG: velo-client-launcher-1.6.8-macos-x64.dmg
+      ZIP: velo-client-launcher-1.6.8-app-macos-x64.zip
+      DMG_HASH: 24d5d3546a2cb39b3a3de7c133d098367745204067800cc144f508feef09f6e3
+      ZIP_HASH: 2c332ea0f22232361d8dcfe90cc274e9393d4e14b01febea9db2c233f44ceef8
+      OLD: macOS installers will be added here after verification.
+      NEW: The Intel Mac installer is available below. Apple Silicon is not available yet.
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "21"
-
-      # the 26.x targets compile with `release 25`, which a JDK 21 cannot do ("error: release version 25 not
-      # supported"). Both JDKs are installed and both are offered to Gradle's toolchain resolution.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - name: Read the version and the seven targets
-        id: v
+          ref: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
+          persist-credentials: false
+          sparse-checkout: tools/release
+      - name: Validate immutable build and native smoke evidence
         shell: bash
         run: |
           set -euo pipefail
-          V=$(grep -E '^mod\.version' stonecutter.properties.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "release version: $V"
-          # the same list tools/release/go.sh uses
-          echo "targets=1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3" >> "$GITHUB_OUTPUT"
-
-      - name: Build every target jar
+          gh api "repos/$REPO/actions/runs/50118148167" | jq -e --arg sha "$SOURCE_SHA" '.head_sha == $sha' >/dev/null
+          gh api "repos/$REPO/actions/jobs/154547904082" | jq -e '.run_id==50118148167 and .conclusion=="success" and (.name|contains("macos-15-intel"))' >/dev/null
+          gh api "repos/$REPO/actions/artifacts/17149651198" | jq -e --arg sha "$SOURCE_SHA" '.name=="velo-client-launcher-macos-15-intel" and (.expired|not) and .workflow_run.id==50118148167 and .workflow_run.head_sha==$sha and .digest=="sha256:37e3a67f92e14ba66815257234ad943f4a48463ae209232659de960455f42268"' >/dev/null
+          gh api "repos/$REPO/actions/runs/50128322144" | jq -e --arg sha "$SMOKE_SHA" '.head_sha==$sha and .head_branch=="test/velo-1.6.8-mac-intel-smoke" and .conclusion=="success"' >/dev/null
+          gh api "repos/$REPO/actions/jobs/154568519961" | jq -e '.run_id==50128322144 and .conclusion=="success" and (.steps|any(.name=="Check native code, signature, and launched window" and .conclusion=="success"))' >/dev/null
+          gh api "repos/$REPO/actions/artifacts/17151256981" | jq -e --arg sha "$SMOKE_SHA" '.name=="velo-1.6.8-intel-real-boot-evidence" and (.expired|not) and .workflow_run.id==50128322144 and .workflow_run.head_sha==$sha and .digest=="sha256:69b735ed6acde0c325a2fac79386b966d7dc91d0656e9ecc166bf695f7a4629a"' >/dev/null
+          stage="$RUNNER_TEMP/velo-intel-168"
+          mkdir -p "$stage"/{assets,evidence}
+          gh run download 50128322144 -R "$REPO" -n velo-1.6.8-intel-real-boot-evidence -D "$stage/evidence"
+          grep -F 'Startup: JVM to main' "$stage/evidence/startup.log" | grep -F 'window (splash) up' | grep -F 'Home built'
+          grep -Fx "$DMG_HASH  native-assets/$DMG" "$stage/evidence/macos-x64-sha256.txt"
+          grep -Fx "$ZIP_HASH  native-assets/$ZIP" "$stage/evidence/macos-x64-sha256.txt"
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-macos-15-intel -D "$stage/assets"
+          (
+            cd "$stage/assets"
+            printf '%s  %s\n' "$DMG_HASH" "$DMG" "$ZIP_HASH" "$ZIP" | sha256sum -c -
+          )
+          python3 tools/release/release_assets.py check-java-manifests --version 1.6.8 --dir "$stage/assets" --platform macos-x64 --java-feature 25
+          unzip -tq "$stage/assets/$ZIP"
+      - name: Append only missing Intel assets to the exact existing public release
         shell: bash
         run: |
           set -euo pipefail
-          # Explicit per-target tasks, not a root `build`: the root build also pulls in :bot:shadowDistTar, which fails
-          # with "Could not create task ':bot:startShadowScripts'" on this tree, and the release needs none of it.
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 \
-                 -Dorg.gradle.java.installations.paths="${JAVA_HOME_21_X64:-},${JAVA_HOME_25_X64:-}" \
-                 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
-            echo "=== gradle attempt $attempt failed, error section:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-all.log | head -100 || true
-            sleep 30
+          stage="$RUNNER_TEMP/velo-intel-168"
+          test "$(gh api "repos/$REPO/commits/$TAG" --jq .sha)" = "$SOURCE_SHA"
+          gh api "repos/$REPO/releases/tags/$TAG" >"$stage/before.json"
+          jq -e --argjson id "$RELEASE_ID" --arg tag "$TAG" --arg old "$OLD" --arg new "$NEW" \
+            '.id==$id and .tag_name==$tag and .draft==false and .prerelease==false and .immutable==false and ((.body|contains($old)) or (.body|contains($new)))' "$stage/before.json" >/dev/null
+          count=$(jq '.assets|length' "$stage/before.json")
+          test "$count" -ge 14 && test "$count" -le 16
+          for name in "$DMG" "$ZIP"; do
+            if [ "$name" = "$DMG" ]; then hash="$DMG_HASH"; else hash="$ZIP_HASH"; fi
+            jq -e --arg n "$name" --arg d "sha256:$hash" \
+              '[.assets[]|select(.name==$n)] | length==0 or (length==1 and .[0].state=="uploaded" and .[0].digest==$d)' "$stage/before.json" >/dev/null
           done
-          if [ "$ok" != 1 ]; then tail -60 /tmp/gradle-all.log; exit 1; fi
-
-      - name: Build the server shadow jar
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./gradlew :server:shadowJar --max-workers=2 > /tmp/gradle-server.log 2>&1 || {
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-server.log | head -60 || true
-            tail -40 /tmp/gradle-server.log; exit 1; }
-
-      - name: Build the legacy 1.8.9 mod
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd legacy
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew build -x test > /tmp/gradle-legacy.log 2>&1; then ok=1; break; fi
-            echo "=== legacy attempt $attempt failed:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-legacy.log | head -60 || true
-            sleep 30
-          done
-          if [ "$ok" != 1 ]; then tail -40 /tmp/gradle-legacy.log; exit 1; fi
-
-      - name: Verify the exact files go.sh checks for
-        shell: bash
-        env:
-          V: ${{ steps.v.outputs.version }}
-          TARGETS: ${{ steps.v.outputs.targets }}
-        run: |
-          set -uo pipefail
-          bad=0
-          echo "== seven production jars (velo-client-$V+<target>.jar)"
-          for t in $TARGETS; do
-            f="versions/$t/build/libs/velo-client-$V+$t.jar"
-            if [ -f "$f" ]; then
-              printf 'OK    %-52s %10s bytes\n' "$f" "$(stat -c%s "$f")"
-            else
-              echo "MISSING $f"; bad=1
-              ls -1 "versions/$t/build/libs" 2>/dev/null | head -5 || true
+          jq --arg dm "$DMG" --arg zip "$ZIP" '.assets |= ((map(select(.name!=$dm and .name!=$zip)))+[{"name":$dm},{"name":$zip}])' "$stage/before.json" >"$stage/projected.json"
+          python3 tools/release/release_assets.py check --version 1.6.8 --mode java --allow-pending-arm64 --json "$stage/projected.json"
+          for name in "$DMG" "$ZIP"; do
+            if ! jq -e --arg n "$name" '.assets|any(.name==$n)' "$stage/before.json" >/dev/null; then
+              gh release upload "$TAG" "$stage/assets/$name" -R "$REPO"
             fi
           done
-          echo "== server shadow jar"
-          srv=$(ls server/build/libs/*.jar 2>/dev/null | grep -v -- '-plain' | head -1)
-          if [ -n "$srv" ]; then printf 'OK    %-52s %10s bytes\n' "$srv" "$(stat -c%s "$srv")"; else echo "MISSING server shadow jar"; bad=1; fi
-          echo "== legacy 1.8.9 mod"
-          leg=$(ls legacy/build/libs/*.jar 2>/dev/null | grep -v -- '-sources' | head -1)
-          if [ -n "$leg" ]; then printf 'OK    %-52s %10s bytes\n' "$leg" "$(stat -c%s "$leg")"; else echo "MISSING legacy mod"; bad=1; fi
-          echo "== what go.sh's check stage also wants (not build outputs, so only reported)"
-          [ -f "news/posts/$V/github-release.md" ] && echo "OK    news/posts/$V/github-release.md" || echo "NOTE  news/posts/$V/github-release.md is absent for $V (release notes are written per release)"
-          lv=$(grep -E '^def launcherAppVersion' launcher/build.gradle | sed -E 's/.*\?: "([^"]+)".*/\1/')
-          echo "NOTE  launcherAppVersion is '$lv', version is '$V' - go.sh requires these to match before it will tag"
-          [ "$bad" = 0 ] && echo "ALL RELEASE JARS PRESENT for $V" || { echo "RELEASE JARS INCOMPLETE"; exit 1; }
-
-      - name: Keep the jars
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: release-jars
-          path: |
-            versions/*/build/libs/*.jar
-            server/build/libs/*.jar
-            legacy/build/libs/*.jar
-          if-no-files-found: warn
-          retention-days: 7
+      - name: Verify public bytes and change only the existing Mac status sentence
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/velo-intel-168"
+          pub="https://api.github.com/repos/$REPO/releases/tags/$TAG"
+          for attempt in {1..6}; do
+            curl -fsSL --retry 2 --max-time 15 -H 'Cache-Control: no-cache' "$pub" >"$stage/public.json"
+            if jq -e --argjson id "$RELEASE_ID" --arg dm "$DMG" --arg zip "$ZIP" --arg hd "sha256:$DMG_HASH" --arg hz "sha256:$ZIP_HASH" \
+              '.id==$id and .draft==false and .prerelease==false and (.assets|any(.name==$dm and .state=="uploaded" and .digest==$hd)) and (.assets|any(.name==$zip and .state=="uploaded" and .digest==$hz))' "$stage/public.json" >/dev/null; then break; fi
+            test "$attempt" -lt 6
+            sleep 4
+          done
+          python3 tools/release/release_assets.py check --version 1.6.8 --mode java --allow-pending-arm64 --json "$stage/public.json"
+          jq -e --slurpfile old "$stage/before.json" \
+            '([.assets[]|select(.name!="-")|[.name,.digest,.id]]|sort) as $now | ($old[0].assets|all([.name,.digest,.id] as $a | $now|index($a)!=null))' "$stage/public.json" >/dev/null
+          for name in "$DMG" "$ZIP"; do
+            url=$(jq -er --arg n "$name" '.assets[]|select(.name==$n)|.browser_download_url' "$stage/public.json")
+            test "$url" = "https://github.com/$REPO/releases/download/$TAG/$name"
+            code=$(curl -fsSL --retry 2 --max-time 20 --range 0-3 --max-filesize 4 -o "$stage/public-range" -w '%{http_code}' "$url")
+            test "$code" = 206 && test "$(wc -c <"$stage/public-range")" -eq 4
+            echo "$name serves an unsigned HTTP 206"
+          done
+          gh api "repos/$REPO/releases/$RELEASE_ID" >"$stage/edit.json"
+          jq -e --arg old "$OLD" --arg new "$NEW" 'if (.body|contains($new)) then {body:.body} else (.body|split($old)) as $s | if ($s|length)==2 then {body:($s[0]+$new+$s[1])} else error("Expected exact original Mac note") end end' "$stage/edit.json" >"$stage/note.json"
+          if ! jq -e --arg new "$NEW" '.body|contains($new)' "$stage/edit.json" >/dev/null; then
+            gh api --method PATCH "repos/$REPO/releases/$RELEASE_ID" --input "$stage/note.json" >"$stage/saved.json"
+          else
+            cp "$stage/edit.json" "$stage/saved.json"
+          fi
+          jq -e --slurpfile new "$stage/note.json" '.body==$new[0].body and .draft==false and .prerelease==false' "$stage/saved.json" >/dev/null
+          echo "Verified new Intel files and preserved the other assets and release notes."
