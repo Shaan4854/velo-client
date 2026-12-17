@@ -1,127 +1,113 @@
-name: Release jars (build only, no tag)
-
-# tools/release/go.sh's `release` stage tags v<V> and creates the GitHub release with the seven production jars, the
-# server shadow jar and the legacy 1.8.9 mod - all of which have to be built BEFORE it runs, because its own `check`
-# stage refuses without them. This job builds exactly those files in CI, at the paths go.sh looks for, and verifies
-# them. It creates no tag and no release: tagging stays with go.sh and the person who runs it.
-#
-# Nothing here bumps a version. V is whatever stonecutter.properties.toml says on the commit being built, which is why
-# the jar names are read from it rather than hardcoded.
+name: Velo 1.6.8 verified release draft
 on:
-  push:
-    branches: [ci/locker-proof]
   workflow_dispatch:
-
 permissions:
-  contents: read
-
+  actions: read
+  contents: write
+concurrency:
+  group: velo-v1-6-8-verified-draft
+  cancel-in-progress: false
 jobs:
-  jars:
+  assemble:
+    if: github.repository == 'Shaan4854/velo-client' && github.ref_name == 'release/v1.6.8-draft-assembly'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: Shaan4854/velo-client
+      CANDIDATE: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
+      SMOKE_ID: '50125160146'
+      SMOKE_SHA: 5c275e1046368e41175aec509c44028f9eea70a9
+      TAG: v1.6.8
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
-
-      # the 26.x targets compile with `release 25`, which a JDK 21 cannot do ("error: release version 25 not
-      # supported"). Both JDKs are installed and both are offered to Gradle's toolchain resolution.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - name: Read the version and the seven targets
-        id: v
+      - name: Require verified check and retrieve its exact input bytes
         shell: bash
         run: |
           set -euo pipefail
-          V=$(grep -E '^mod\.version' stonecutter.properties.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "release version: $V"
-          # the same list tools/release/go.sh uses
-          echo "targets=1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3" >> "$GITHUB_OUTPUT"
-
-      - name: Build every target jar
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Explicit per-target tasks, not a root `build`: the root build also pulls in :bot:shadowDistTar, which fails
-          # with "Could not create task ':bot:startShadowScripts'" on this tree, and the release needs none of it.
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 \
-                 -Dorg.gradle.java.installations.paths="${JAVA_HOME_21_X64:-},${JAVA_HOME_25_X64:-}" \
-                 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
-            echo "=== gradle attempt $attempt failed, error section:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-all.log | head -100 || true
-            sleep 30
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')" = "$CANDIDATE"
+          gh api "repos/$REPO/actions/runs/$SMOKE_ID" |
+            jq -e --arg sha "$SMOKE_SHA" '.conclusion=="success" and .head_sha==$sha and .head_branch=="test/velo-1.6.8-update-smoke" and .event=="workflow_dispatch"' >/dev/null
+          gh api "repos/$REPO/actions/runs/$SMOKE_ID/jobs" |
+            jq -e '.jobs | any(.name=="verify-and-restart" and .conclusion=="success" and (.steps | any(.name=="Exercise the released launcher update and actual Linux restart" and .conclusion=="success")))' >/dev/null
+          for id in 50118148167 50118251723; do
+            test "$(gh api "repos/$REPO/actions/runs/$id" --jq '.head_sha')" = "$CANDIDATE"
           done
-          if [ "$ok" != 1 ]; then tail -60 /tmp/gradle-all.log; exit 1; fi
-
-      - name: Build the server shadow jar
+          mkdir -p verification/{linux,windows,jars,inputs} upload
+          gh run download "$SMOKE_ID" -R "$REPO" -n velo-1.6.8-validation-evidence -D verification/inputs
+          grep -Fq '[hop] 1.6.8 is up (window shown)' verification/inputs/launcher-probe.txt
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-ubuntu-latest -D verification/linux
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-windows-latest -D verification/windows
+          gh run download 50118251723 -R "$REPO" -n release-jars -D verification/jars
+      - name: Match exact candidate inventory and stage only checked bytes
         shell: bash
         run: |
           set -euo pipefail
-          ./gradlew :server:shadowJar --max-workers=2 > /tmp/gradle-server.log 2>&1 || {
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-server.log | head -60 || true
-            tail -40 /tmp/gradle-server.log; exit 1; }
-
-      - name: Build the legacy 1.8.9 mod
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, shutil, re
+          root = Path('verification').resolve()
+          info = json.loads((root/'inputs'/'asset-inventory.json').read_text())
+          expected = {
+              'Velo.Client.Launcher-1.6.8.exe', 'Velo-Client-Setup-1.6.8.exe',
+              'velo-client-launcher_1.6.8_amd64.deb', 'velo-client-launcher-1.6.8-linux-x64.tar.gz',
+              'velo-client-launcher-1.6.8-app-linux-x64.zip', 'velo-client-launcher-1.6.8-app-windows-x64.zip',
+          }
+          names = {rec['name'] for rec in info}
+          jars = names - expected
+          assert len(info) == len(names) == 14 and expected <= names and len(jars) == 8
+          assert all(re.fullmatch(r'[A-Za-z0-9._+-]+\.jar', n) for n in jars)
+          for rec in info:
+              name = rec['name']
+              rel = Path(rec['source'])
+              folder = 'jars' if name in jars else 'windows' if name.endswith(('.exe','-windows-x64.zip')) else 'linux'
+              assert len(rel.parts) >= 2 and rel.parts[0] == folder and '..' not in rel.parts
+              src = (root / rel).resolve(strict=True)
+              assert src.is_relative_to(root/folder)
+              assert rel.name == name or (name == 'Velo.Client.Launcher-1.6.8.exe' and rel.name == 'Velo Client Launcher-1.6.8.exe')
+              assert src.stat().st_size == rec['size']
+              with src.open('rb') as f:
+                  assert hashlib.file_digest(f, 'sha256').hexdigest() == rec['sha256'], name
+              dst = Path('upload') / name
+              try:
+                  dst.hardlink_to(src)
+              except OSError:
+                  shutil.copyfile(src, dst)
+          PY
+      - name: Create draft only and verify each uploaded asset
         shell: bash
         run: |
           set -euo pipefail
-          cd legacy
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew build -x test > /tmp/gradle-legacy.log 2>&1; then ok=1; break; fi
-            echo "=== legacy attempt $attempt failed:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-legacy.log | head -60 || true
-            sleep 30
-          done
-          if [ "$ok" != 1 ]; then tail -40 /tmp/gradle-legacy.log; exit 1; fi
+          test "$(gh api "repos/$REPO/git/ref/heads/main" --jq '.object.sha')" = "$CANDIDATE"
+          gh api --paginate "repos/$REPO/releases?per_page=100" |
+            jq -e -s --arg tag "$TAG" '[.[][] | select(.tag_name==$tag)] | length == 0' >/dev/null
+          gh api --paginate "repos/$REPO/git/matching-refs/tags/$TAG?per_page=100" |
+            jq -e -s --arg tag "refs/tags/$TAG" '[.[][] | select(.ref==$tag)] | length == 0' >/dev/null
+          cat >release-notes.md <<'NOTES'
+          **Velo Client 1.6.8** is initially available for Windows x64 and Linux x64. macOS installers will be added here after verification.
 
-      - name: Verify the exact files go.sh checks for
-        shell: bash
-        env:
-          V: ${{ steps.v.outputs.version }}
-          TARGETS: ${{ steps.v.outputs.targets }}
-        run: |
-          set -uo pipefail
-          bad=0
-          echo "== seven production jars (velo-client-$V+<target>.jar)"
-          for t in $TARGETS; do
-            f="versions/$t/build/libs/velo-client-$V+$t.jar"
-            if [ -f "$f" ]; then
-              printf 'OK    %-52s %10s bytes\n' "$f" "$(stat -c%s "$f")"
-            else
-              echo "MISSING $f"; bad=1
-              ls -1 "versions/$t/build/libs" 2>/dev/null | head -5 || true
-            fi
-          done
-          echo "== server shadow jar"
-          srv=$(ls server/build/libs/*.jar 2>/dev/null | grep -v -- '-plain' | head -1)
-          if [ -n "$srv" ]; then printf 'OK    %-52s %10s bytes\n' "$srv" "$(stat -c%s "$srv")"; else echo "MISSING server shadow jar"; bad=1; fi
-          echo "== legacy 1.8.9 mod"
-          leg=$(ls legacy/build/libs/*.jar 2>/dev/null | grep -v -- '-sources' | head -1)
-          if [ -n "$leg" ]; then printf 'OK    %-52s %10s bytes\n' "$leg" "$(stat -c%s "$leg")"; else echo "MISSING legacy mod"; bad=1; fi
-          echo "== what go.sh's check stage also wants (not build outputs, so only reported)"
-          [ -f "news/posts/$V/github-release.md" ] && echo "OK    news/posts/$V/github-release.md" || echo "NOTE  news/posts/$V/github-release.md is absent for $V (release notes are written per release)"
-          lv=$(grep -E '^def launcherAppVersion' launcher/build.gradle | sed -E 's/.*\?: "([^"]+)".*/\1/')
-          echo "NOTE  launcherAppVersion is '$lv', version is '$V' - go.sh requires these to match before it will tag"
-          [ "$bad" = 0 ] && echo "ALL RELEASE JARS PRESENT for $V" || { echo "RELEASE JARS INCOMPLETE"; exit 1; }
+          - **Windows:** Download `Velo-Client-Setup-1.6.8.exe` from Assets for a fresh install.
+          - **Linux:** Choose the `.deb` for Debian/Ubuntu or the `linux-x64.tar.gz` archive.
+          - **Already installed?** Update from inside the launcher on Windows or Linux. There's no need to visit GitHub.
+          - The launcher and client space out repeat requests when the server is busy. Cosmetics loading and caching have also been improved.
 
-      - name: Keep the jars
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: release-jars
-          path: |
-            versions/*/build/libs/*.jar
-            server/build/libs/*.jar
-            legacy/build/libs/*.jar
-          if-no-files-found: warn
-          retention-days: 7
+          This release is for the [Velo Client fork](https://github.com/Shaan4854/velo-client/releases/latest), based on [upstream Velo Client](https://github.com/velo345/velo-client).
+          NOTES
+          gh release create "$TAG" -R "$REPO" --draft --target "$CANDIDATE" --title 'Velo Client 1.6.8' --notes-file release-notes.md
+          gh release upload "$TAG" -R "$REPO" upload/*
+          gh api --paginate "repos/$REPO/releases?per_page=100" |
+            jq -e -s --arg tag "$TAG" '[.[][] | select(.tag_name==$tag)] | if length==1 then .[0] else error("Expected exactly one draft") end' >draft.json
+          jq -e --arg sha "$CANDIDATE" '.draft and (.prerelease|not) and .target_commitish==$sha' draft.json >/dev/null
+          release_id=$(jq -r .id draft.json)
+          test "$release_id" -gt 0
+          gh api "repos/$REPO/releases/$release_id/assets?per_page=100" > actual.json
+          python - <<'PY'
+          import json
+          actual = json.load(open('actual.json'))
+          expected = json.load(open('verification/inputs/asset-inventory.json'))
+          by_name = {asset['name']:asset for asset in actual}
+          assert len(by_name) == len(actual) == len(expected)
+          for rec in expected:
+              a = by_name[rec['name']]
+              assert a['size'] == rec['size'] and a['digest'] == 'sha256:' + rec['sha256'] and a['state'] == 'uploaded', rec['name']
+          print('Draft assets, exact names, sizes and digests match smoke-tested inputs')
+          PY
