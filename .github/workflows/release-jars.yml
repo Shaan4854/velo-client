@@ -1,127 +1,78 @@
-name: Release jars (build only, no tag)
-
-# tools/release/go.sh's `release` stage tags v<V> and creates the GitHub release with the seven production jars, the
-# server shadow jar and the legacy 1.8.9 mod - all of which have to be built BEFORE it runs, because its own `check`
-# stage refuses without them. This job builds exactly those files in CI, at the paths go.sh looks for, and verifies
-# them. It creates no tag and no release: tagging stays with go.sh and the person who runs it.
-#
-# Nothing here bumps a version. V is whatever stonecutter.properties.toml says on the commit being built, which is why
-# the jar names are read from it rather than hardcoded.
+name: Velo 1.6.8 native Intel smoke
 on:
-  push:
-    branches: [ci/locker-proof]
   workflow_dispatch:
-
 permissions:
+  actions: read
   contents: read
-
 jobs:
-  jars:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
+  verify-native-intel:
+    if: github.repository == 'Shaan4854/velo-client' && github.ref_name == 'test/velo-1.6.8-mac-intel-smoke'
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env:
+      REPO: Shaan4854/velo-client
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "21"
-
-      # the 26.x targets compile with `release 25`, which a JDK 21 cannot do ("error: release version 25 not
-      # supported"). Both JDKs are installed and both are offered to Gradle's toolchain resolution.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - name: Read the version and the seven targets
-        id: v
+          ref: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
+          persist-credentials: false
+      - name: Download the exact passing Intel artifact
         shell: bash
         run: |
           set -euo pipefail
-          V=$(grep -E '^mod\.version' stonecutter.properties.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "release version: $V"
-          # the same list tools/release/go.sh uses
-          echo "targets=1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3" >> "$GITHUB_OUTPUT"
-
-      - name: Build every target jar
+          test "$(uname -m)" = x86_64
+          test "$(gh api "repos/$REPO/actions/runs/50118148167" --jq .head_sha)" = "$CANDIDATE"
+          test "$(gh api "repos/$REPO/actions/jobs/154547904082" --jq .conclusion)" = success
+          gh api "repos/$REPO/actions/artifacts/17149651198" | jq -e '.expired==false and .digest=="sha256:37e3a67f92e14ba66815257234ad943f4a48463ae209232659de960455f42268"' >/dev/null
+          mkdir -p native-assets evidence
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-macos-15-intel -D native-assets
+          python3 tools/release/release_assets.py check-java-manifests --version 1.6.8 --dir native-assets --platform macos-x64 --java-feature 25
+      - name: Check native code, signature, and launched window
         shell: bash
         run: |
           set -euo pipefail
-          # Explicit per-target tasks, not a root `build`: the root build also pulls in :bot:shadowDistTar, which fails
-          # with "Could not create task ':bot:startShadowScripts'" on this tree, and the release needs none of it.
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 \
-                 -Dorg.gradle.java.installations.paths="${JAVA_HOME_21_X64:-},${JAVA_HOME_25_X64:-}" \
-                 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
-            echo "=== gradle attempt $attempt failed, error section:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-all.log | head -100 || true
-            sleep 30
+          unset GH_TOKEN
+          dmg="native-assets/velo-client-launcher-1.6.8-macos-x64.dmg"
+          zip="native-assets/velo-client-launcher-1.6.8-app-macos-x64.zip"
+          test -f "$dmg" && test -f "$zip"
+          unzip -tq "$zip"
+          hdiutil verify "$dmg"
+          temp="$(mktemp -d)"
+          mkdir -p "$temp/volume" "$temp/home"
+          hdiutil attach -mountpoint "$temp/volume" -readonly -nobrowse "$dmg"
+          trap 'hdiutil detach "$temp/volume" >/dev/null || true' EXIT
+          bundle="$temp/volume/Velo Client Launcher.app"
+          test -d "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$bundle/Contents/Info.plist")
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$bundle/Contents/Info.plist")
+          test "$version" = 1.6.8
+          bin="$bundle/Contents/MacOS/$exe"
+          test "$(lipo -archs "$bin")" = x86_64
+          vm=$(find "$bundle/Contents/runtime" -name libjvm.dylib -type f -print -quit)
+          test -n "$vm"
+          test "$(lipo -archs "$vm")" = x86_64
+          JAVA_TOOL_OPTIONS="-Dvelo.startupProbe=true -Duser.home=$temp/home" "$bin" >evidence/startup.log 2>&1 &
+          pid=$!
+          for attempt in {1..75}; do
+            grep -q 'Startup: JVM to main.*window (splash) up.*Home built' evidence/startup.log && break
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
           done
-          if [ "$ok" != 1 ]; then tail -60 /tmp/gradle-all.log; exit 1; fi
-
-      - name: Build the server shadow jar
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./gradlew :server:shadowJar --max-workers=2 > /tmp/gradle-server.log 2>&1 || {
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-server.log | head -60 || true
-            tail -40 /tmp/gradle-server.log; exit 1; }
-
-      - name: Build the legacy 1.8.9 mod
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd legacy
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew build -x test > /tmp/gradle-legacy.log 2>&1; then ok=1; break; fi
-            echo "=== legacy attempt $attempt failed:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-legacy.log | head -60 || true
-            sleep 30
-          done
-          if [ "$ok" != 1 ]; then tail -40 /tmp/gradle-legacy.log; exit 1; fi
-
-      - name: Verify the exact files go.sh checks for
-        shell: bash
-        env:
-          V: ${{ steps.v.outputs.version }}
-          TARGETS: ${{ steps.v.outputs.targets }}
-        run: |
-          set -uo pipefail
-          bad=0
-          echo "== seven production jars (velo-client-$V+<target>.jar)"
-          for t in $TARGETS; do
-            f="versions/$t/build/libs/velo-client-$V+$t.jar"
-            if [ -f "$f" ]; then
-              printf 'OK    %-52s %10s bytes\n' "$f" "$(stat -c%s "$f")"
-            else
-              echo "MISSING $f"; bad=1
-              ls -1 "versions/$t/build/libs" 2>/dev/null | head -5 || true
-            fi
-          done
-          echo "== server shadow jar"
-          srv=$(ls server/build/libs/*.jar 2>/dev/null | grep -v -- '-plain' | head -1)
-          if [ -n "$srv" ]; then printf 'OK    %-52s %10s bytes\n' "$srv" "$(stat -c%s "$srv")"; else echo "MISSING server shadow jar"; bad=1; fi
-          echo "== legacy 1.8.9 mod"
-          leg=$(ls legacy/build/libs/*.jar 2>/dev/null | grep -v -- '-sources' | head -1)
-          if [ -n "$leg" ]; then printf 'OK    %-52s %10s bytes\n' "$leg" "$(stat -c%s "$leg")"; else echo "MISSING legacy mod"; bad=1; fi
-          echo "== what go.sh's check stage also wants (not build outputs, so only reported)"
-          [ -f "news/posts/$V/github-release.md" ] && echo "OK    news/posts/$V/github-release.md" || echo "NOTE  news/posts/$V/github-release.md is absent for $V (release notes are written per release)"
-          lv=$(grep -E '^def launcherAppVersion' launcher/build.gradle | sed -E 's/.*\?: "([^"]+)".*/\1/')
-          echo "NOTE  launcherAppVersion is '$lv', version is '$V' - go.sh requires these to match before it will tag"
-          [ "$bad" = 0 ] && echo "ALL RELEASE JARS PRESENT for $V" || { echo "RELEASE JARS INCOMPLETE"; exit 1; }
-
-      - name: Keep the jars
-        uses: actions/upload-artifact@v4
+          if ! grep 'Startup: JVM to main.*window (splash) up.*Home built' evidence/startup.log; then
+            kill "$pid" 2>/dev/null || true
+            tail -30 evidence/startup.log
+            exit 1
+          fi
+          kill "$pid" 2>/dev/null || true
+          shasum -a 256 "$dmg" "$zip" >evidence/macos-x64-sha256.txt
+          cat evidence/macos-x64-sha256.txt
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-jars
-          path: |
-            versions/*/build/libs/*.jar
-            server/build/libs/*.jar
-            legacy/build/libs/*.jar
-          if-no-files-found: warn
+          name: velo-1.6.8-intel-real-boot-evidence
+          path: evidence
+          if-no-files-found: ignore
           retention-days: 7
