@@ -1,127 +1,152 @@
-name: Release jars (build only, no tag)
+name: Velo 1.6.8 isolated update verification
 
-# tools/release/go.sh's `release` stage tags v<V> and creates the GitHub release with the seven production jars, the
-# server shadow jar and the legacy 1.8.9 mod - all of which have to be built BEFORE it runs, because its own `check`
-# stage refuses without them. This job builds exactly those files in CI, at the paths go.sh looks for, and verifies
-# them. It creates no tag and no release: tagging stays with go.sh and the person who runs it.
-#
-# Nothing here bumps a version. V is whatever stonecutter.properties.toml says on the commit being built, which is why
-# the jar names are read from it rather than hardcoded.
 on:
-  push:
-    branches: [ci/locker-proof]
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  jars:
+  verify-and-restart:
+    if: github.repository == 'Shaan4854/velo-client' && github.ref_name == 'test/velo-1.6.8-update-smoke'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: Shaan4854/velo-client
+      SOURCE_COMMIT: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          persist-credentials: false
+          ref: 6c6531af199fd1fe9e05b58b6f9d4062b259246a
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "21"
-
-      # the 26.x targets compile with `release 25`, which a JDK 21 cannot do ("error: release version 25 not
-      # supported"). Both JDKs are installed and both are offered to Gradle's toolchain resolution.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - name: Read the version and the seven targets
-        id: v
+          java-version: '25'
+      - name: Retrieve pinned, successful build outputs
         shell: bash
         run: |
           set -euo pipefail
-          V=$(grep -E '^mod\.version' stonecutter.properties.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "release version: $V"
-          # the same list tools/release/go.sh uses
-          echo "targets=1.21.1 1.21.4 1.21.10 1.21.11 26.1 26.2 26.3" >> "$GITHUB_OUTPUT"
-
-      - name: Build every target jar
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Explicit per-target tasks, not a root `build`: the root build also pulls in :bot:shadowDistTar, which fails
-          # with "Could not create task ':bot:startShadowScripts'" on this tree, and the release needs none of it.
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build                  -x test --max-workers=2 \
-                 -Dorg.gradle.java.installations.paths="${JAVA_HOME_21_X64:-},${JAVA_HOME_25_X64:-}" \
-                 > /tmp/gradle-all.log 2>&1; then ok=1; break; fi
-            echo "=== gradle attempt $attempt failed, error section:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-all.log | head -100 || true
-            sleep 30
+          for id in 50118148167 50118251723; do
+            actual=$(gh api "repos/$REPO/actions/runs/$id" --jq .head_sha)
+            test "$actual" = "$SOURCE_COMMIT"
           done
-          if [ "$ok" != 1 ]; then tail -60 /tmp/gradle-all.log; exit 1; fi
-
-      - name: Build the server shadow jar
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./gradlew :server:shadowJar --max-workers=2 > /tmp/gradle-server.log 2>&1 || {
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-server.log | head -60 || true
-            tail -40 /tmp/gradle-server.log; exit 1; }
-
-      - name: Build the legacy 1.8.9 mod
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd legacy
-          ok=0
-          for attempt in 1 2 3; do
-            if ./gradlew build -x test > /tmp/gradle-legacy.log 2>&1; then ok=1; break; fi
-            echo "=== legacy attempt $attempt failed:"
-            grep -n -A 25 -E 'What went wrong|FAILURE:' /tmp/gradle-legacy.log | head -60 || true
-            sleep 30
+          for id in 154533287522 154533287671; do
+            test "$(gh api "repos/$REPO/actions/jobs/$id" --jq .conclusion)" = success
           done
-          if [ "$ok" != 1 ]; then tail -40 /tmp/gradle-legacy.log; exit 1; fi
-
-      - name: Verify the exact files go.sh checks for
+          test "$(gh api "repos/$REPO/actions/runs/50118251723" --jq .conclusion)" = success
+          mkdir -p verification/{linux,windows,jars,inputs}
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-ubuntu-latest -D verification/linux
+          gh run download 50118148167 -R "$REPO" -n velo-client-launcher-windows-latest -D verification/windows
+          gh run download 50118251723 -R "$REPO" -n release-jars -D verification/jars
+      - name: Validate every required Windows and Linux update asset
         shell: bash
-        env:
-          V: ${{ steps.v.outputs.version }}
-          TARGETS: ${{ steps.v.outputs.targets }}
         run: |
-          set -uo pipefail
-          bad=0
-          echo "== seven production jars (velo-client-$V+<target>.jar)"
-          for t in $TARGETS; do
-            f="versions/$t/build/libs/velo-client-$V+$t.jar"
-            if [ -f "$f" ]; then
-              printf 'OK    %-52s %10s bytes\n' "$f" "$(stat -c%s "$f")"
-            else
-              echo "MISSING $f"; bad=1
-              ls -1 "versions/$t/build/libs" 2>/dev/null | head -5 || true
+          set -euo pipefail
+          python tools/release/release_assets.py check-java-manifests --version 1.6.8 --dir verification/linux --platform linux-x64 --java-feature 25
+          python tools/release/release_assets.py check-java-manifests --version 1.6.8 --dir verification/windows --platform windows-x64 --java-feature 25
+          PYTHONPATH=tools/release python - <<'PY'
+          import hashlib, json, pathlib, zipfile, re
+          import release_assets as a
+          import verify_release_jars as j
+          v = "1.6.8"
+          root = pathlib.Path("verification")
+          seen = {}
+          for folder in ("linux", "windows"):
+              for file in (root / folder).rglob("*"):
+                  if file.is_file():
+                      assert file.name not in seen, file.name
+                      seen[file.name] = file
+          for platform in ("linux-x64", "windows-x64"):
+              assert a.java_pick(list(seen), v, platform), platform
+              for inno in (False, True) if platform=="windows-x64" else (False,):
+                  name = a.installer_pick(list(seen), platform, inno)
+                  prefix = "Velo-Client-Setup-" if inno else ""
+                  assert name is not None and (not prefix or name.startswith(prefix)), (platform, inno, name)
+                  assert v in name, name
+                  with seen[name].open("rb") as fp:
+                      sig=fp.read(8)
+                  assert sig.startswith(b"MZ") if platform=="windows-x64" else sig==b"!<arch>\n", name
+          assert any(f.endswith(v+"-linux-x64.tar.gz") for f in seen), sorted(seen)
+          for name,(mc,mod_version) in j.expected_jars("v"+v).items():
+              matches=list((root/"jars").rglob(name))
+              assert len(matches)==1, (name,matches)
+              assert not (issue:=j.jar_integrity(matches[0],mc,mod_version)), (name,issue)
+              seen[name]=matches[0]
+          inventory=[]
+          for name,file in sorted(seen.items()):
+              with file.open("rb") as fp:
+                  digest=hashlib.file_digest(fp,"sha256").hexdigest()
+              inventory.append({"name":name,"size":file.stat().st_size,"sha256":digest})
+          (root/"inputs"/"asset-inventory.json").write_text(json.dumps(inventory,indent=2)+"\n")
+          PY
+      - name: Exercise the released launcher update and actual Linux restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0t64
+          cd verification
+          curl -fsSL --retry 3 https://github.com/Shaan4854/velo-client/releases/download/v1.6.7.7/velo-client-launcher_1.6.7.7_amd64.deb -o original.deb
+          echo '0ba6369294be2e181498f2aba545c2de413c05ca6b7a0f4781d01d10fcb49dcf  original.deb' | sha256sum -c
+          dpkg-deb -x original.deb original
+          app=$(find original -path '*/bin/Velo Client Launcher' -type f -print -quit)
+          test -x "$app"
+          archive=$(find linux -name 'velo-client-launcher-1.6.8-app-linux-x64.zip' -type f -print -quit)
+          test -f "$archive"
+          dir=$(dirname "$archive")
+          name=$(basename "$archive")
+          port=8765
+          python -m http.server "$port" --bind 127.0.0.1 --directory "$dir" > inputs/fixture-http.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          cat >Smoke.java <<'JAVA'
+          import java.util.Map;
+          import net.veloclient.launcher.AppVersion;
+          import net.veloclient.launcher.launch.AppUpdate;
+          import net.veloclient.launcher.launch.UpdateService;
+          class Smoke {
+              public static void main(String[] a) throws Exception {
+                  if (!"1.6.7.7".equals(AppVersion.VERSION)) throw new Exception("Wrong installed baseline: " + AppVersion.VERSION);
+                  var asset = new UpdateService.Asset(a[0], a[1], Long.parseLong(a[2]), a[3], 0, 0);
+                  var release = new UpdateService.Release("1.6.8", "controlled test", a[1], true, null, Map.of(), asset);
+                  if (!UpdateService.prepareLauncher(release, p -> {})) throw new Exception("Update did not stage");
+                  if (!AppUpdate.isStaged("1.6.8")) throw new Exception("No staged version");
+                  if (!UpdateService.runInstaller(release, System.out::println)) throw new Exception("Update did not restart");
+              }
+          }
+          JAVA
+          assets_dir=$(find original -path '*/lib/app/launcher.jar' -type f -print -quit)
+          assets_dir="$(realpath "$(dirname "$assets_dir")")"
+          demo_home="$PWD/home"
+          mkdir -p "$demo_home"
+          export HOME="$demo_home" XDG_CONFIG_HOME="$demo_home/.config"
+          export JAVA_TOOL_OPTIONS="-Duser.home=$demo_home -Dprism.order=sw"
+          sha=$(sha256sum "$archive" | cut -d' ' -f1)
+          size=$(stat -c %s "$archive")
+          cat >check-boot.sh <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          java -Djpackage.app-path="$1" -cp "$2/*" Smoke.java "$3" "$4" "$5" "$6" | tee inputs/launcher-probe.txt
+          for i in $(seq 1 90); do
+            log=$(find "$HOME" -type f -name update.log -print -quit 2>/dev/null || true)
+            if test -n "$log" && grep -Fq '[hop] 1.6.8 is up (window shown)' "$log"; then
+              grep -E 'Starting the installer-free update|1.6.8 is up' "$log" | tee -a inputs/launcher-probe.txt
+              exit 0
             fi
+            sleep 1
           done
-          echo "== server shadow jar"
-          srv=$(ls server/build/libs/*.jar 2>/dev/null | grep -v -- '-plain' | head -1)
-          if [ -n "$srv" ]; then printf 'OK    %-52s %10s bytes\n' "$srv" "$(stat -c%s "$srv")"; else echo "MISSING server shadow jar"; bad=1; fi
-          echo "== legacy 1.8.9 mod"
-          leg=$(ls legacy/build/libs/*.jar 2>/dev/null | grep -v -- '-sources' | head -1)
-          if [ -n "$leg" ]; then printf 'OK    %-52s %10s bytes\n' "$leg" "$(stat -c%s "$leg")"; else echo "MISSING legacy mod"; bad=1; fi
-          echo "== what go.sh's check stage also wants (not build outputs, so only reported)"
-          [ -f "news/posts/$V/github-release.md" ] && echo "OK    news/posts/$V/github-release.md" || echo "NOTE  news/posts/$V/github-release.md is absent for $V (release notes are written per release)"
-          lv=$(grep -E '^def launcherAppVersion' launcher/build.gradle | sed -E 's/.*\?: "([^"]+)".*/\1/')
-          echo "NOTE  launcherAppVersion is '$lv', version is '$V' - go.sh requires these to match before it will tag"
-          [ "$bad" = 0 ] && echo "ALL RELEASE JARS PRESENT for $V" || { echo "RELEASE JARS INCOMPLETE"; exit 1; }
-
-      - name: Keep the jars
-        uses: actions/upload-artifact@v4
+          if test -n "${log:-}"; then tail -30 "$log"; fi
+          echo "Launcher restart did not report a 1.6.8 window"
+          exit 1
+          BASH
+          xvfb-run -a bash check-boot.sh "$(realpath "$app")" "$assets_dir" "$name" "http://127.0.0.1:$port/$name" "$size" "$sha"
+      - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-jars
-          path: |
-            versions/*/build/libs/*.jar
-            server/build/libs/*.jar
-            legacy/build/libs/*.jar
-          if-no-files-found: warn
+          name: velo-1.6.8-validation-evidence
+          path: verification/inputs
+          if-no-files-found: ignore
           retention-days: 7
