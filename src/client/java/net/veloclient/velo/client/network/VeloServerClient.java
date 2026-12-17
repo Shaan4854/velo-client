@@ -63,21 +63,50 @@ public final class VeloServerClient {
 	private static volatile long tickIntervalMillis = TICK_INTERVAL_SECONDS * 1000;
 	private static volatile long lastTickAt;
 	private static volatile long lastPollAt;
+	/** The poll period last written to the log, so a proof sees the branch that was chosen without spamming. */
+	private static long loggedPollEvery = -1;
+	/** Consecutive failed online polls, and the earliest time the next one may run (see {@link #pollFailed}). */
+	private static int pollFailures;
+	private static volatile long pollRetryAt;
 	/** The fork backend said it speaks the realtime socket (see {@link VeloRealtime}). */
 	private static volatile boolean realtimeAdvertised;
-	/** Whether the server has a staff route at all. The fork backend says no, and then the client never asks. */
+	/**
+	 * Quota (2026-12-16): the account gets 100,000 requests a day for every player, so a poll must not be the thing a
+	 * client spends its day on. With the socket open the timer poll is only a safety net: it stands down while nudges
+	 * are arriving (a nudge IS the change), falls back to 60 s when the socket is quiet, and the 8 s/20 s pace only
+	 * applies when there is no socket at all.
+	 */
+	private static final long POLL_SAFETY_MILLIS = 300_000;
+	private static final long POLL_SOCKET_QUIET_MILLIS = 60_000;
+	/** A nudge within this window means the socket is delivering, so the timer poll can stay out of the way. */
+	private static final long NUDGE_FRESH_MILLIS = 120_000;
+	/** Bursts of nudges cost one poll, not one each. */
+	private static final long NUDGE_COALESCE_MILLIS = 5_000;
+	/**
+	 * A backend that refuses every request must not be polled at the socket-less 8 s pace: the next attempt waits
+	 * 15 s, then 30, 60, 120, 240, 300 (capped), so a whole day of 500s costs a few hundred requests, not 10,800.
+	 * Any success clears it.
+	 */
+	private static final long POLL_BACKOFF_FIRST_MILLIS = 15_000;
+	private static final long POLL_BACKOFF_MAX_MILLIS = 300_000;
 	private static volatile boolean staffRouteAdvertised = true;
-	/** With the socket open the timer polls are only a safety net. */
-	private static final long POLL_SAFETY_MILLIS = 90_000;
 
-	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */
-	static void pollNow() {
+	/** The online feed version this client has already read, so a nudge for a version we hold costs nothing. */
+	static long onlineVersionSeen() {
+		return onlineVersion;
+	}
+
+	/** A realtime nudge arrived: run the online read now (on the client's own thread so reads never overlap). */	static void pollNow() {
 		ScheduledExecutorService s = scheduler;
 		String base = serverBaseUrl();
 		if (s == null || base == null || sessionToken.get() == null) {
 			return;
 		}
 		s.execute(() -> {
+			// several nudges can land inside one change (online + social); they are one read, not several
+			if (System.currentTimeMillis() - lastPollAt < NUDGE_COALESCE_MILLIS) {
+				return;
+			}
 			poll(base);
 			fetchOfflineLooks(base);
 		});
@@ -93,7 +122,12 @@ public final class VeloServerClient {
 		}
 		if (response != null && response.has("heartbeatIntervalSeconds") && response.get("heartbeatIntervalSeconds").isJsonPrimitive()) {
 			long seconds = response.get("heartbeatIntervalSeconds").getAsLong();
-			tickIntervalMillis = Math.max(20, Math.min(300, seconds)) * 1000;
+			long applied = Math.max(20, Math.min(300, seconds));
+			if (applied != tickIntervalMillis / 1000) {
+				// the quota audit has to show the client following the server, not just claim it: 300 s must pass through
+				RequestCounts.note("HEARTBEAT interval=" + applied + "s advertised=" + seconds + "s");
+			}
+			tickIntervalMillis = applied * 1000;
 		}
 	}
 	/** Other players' cosmetics are fetched this often (the public /v1/online list, cheap) - 20 s felt laggy. */
@@ -207,8 +241,9 @@ public final class VeloServerClient {
 			thread.setDaemon(true);
 			return thread;
 		});
-		// Fork backend (free Cloudflare plan): the heartbeat period is the one the server advertises (60 s there),
-		// and the online poll is 8 s while other Velo players are around (emotes, new cosmetics) and 20 s when alone.
+		// Fork backend (free Cloudflare plan): the heartbeat period is the one the server advertises (60 s there).
+		// The online poll only runs at 8 s/20 s when there is no socket; with one open, the socket's nudges are the
+		// updates and the timer is a 300 s (or 60 s, if the socket has gone quiet) safety net.
 		scheduler.scheduleWithFixedDelay(() -> {
 			if (System.currentTimeMillis() - lastTickAt >= tickIntervalMillis) {
 				tick();
@@ -216,8 +251,24 @@ public final class VeloServerClient {
 		}, 0, 5, TimeUnit.SECONDS);
 		scheduler.scheduleWithFixedDelay(() -> {
 			String base = serverBaseUrl();
-			long every = VeloRealtime.connected() ? POLL_SAFETY_MILLIS : ONLINE.size() > 1 ? POLL_BUSY_MILLIS : POLL_IDLE_MILLIS;
-			if (base != null && sessionToken.get() != null && System.currentTimeMillis() - lastPollAt >= every) {
+			long every;
+			if (VeloRealtime.connected()) {
+				long sinceNudge = System.currentTimeMillis() - VeloRealtime.lastNudgeAt;
+				every = sinceNudge < NUDGE_FRESH_MILLIS ? POLL_SAFETY_MILLIS : POLL_SOCKET_QUIET_MILLIS;
+			} else {
+				// A socket that keeps failing to connect is not coming back soon and this player has no real-time updates
+				// either way, so the poll slows to 60 s instead of spending 13,200 requests a day at 8 s. Any successful
+				// connect puts it straight back to the normal cadence.
+				every = VeloRealtime.noSocketPollMillis(POLL_BUSY_MILLIS, POLL_IDLE_MILLIS, ONLINE.size() > 1);
+			}
+			if (every != loggedPollEvery) {
+				loggedPollEvery = every;
+				VeloClient.LOGGER.info("Velo poll: every={}s socket={} hopeless={} connectFailures={} players={} hopelessAfter={}",
+						every / 1000, VeloRealtime.connected(), VeloRealtime.socketHopeless(),
+						VeloRealtime.connectFailureCount(), ONLINE.size(), VeloRealtime.hopelessAfter());
+			}
+			long now = System.currentTimeMillis();
+			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {
 				poll(base);
 				fetchOfflineLooks(base);
 			}
@@ -316,6 +367,39 @@ public final class VeloServerClient {
 			if (realtimeAdvertised) {
 				VeloRealtime.ensure(base, token);
 			}
+			// Safety net (Gemini's plan): pull the four publish-relevant files before the body is built, so a change the
+			// tick watcher missed still reaches the server on this heartbeat. pull() is the existing thread-safe read.
+			for (String shared : new String[] {"cosmetics-cape.json", "cosmetics-wear.json", "name-style.json", "cosmetics-emotes.json"}) {
+				net.veloclient.velo.client.cosmetics.LockerFileSync.pull(shared);
+			}
+			// TEMPORARY INSTRUMENT (locker proof): the built value and the gate behind it, for the four categories that
+			// were not reaching the feed. Remove with the wings instrument.
+			try {
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES cape: moduleOn=" + net.veloclient.velo.client.cosmetics.CapeManager.moduleOn("cape-cosmetics")
+						+ " equipped=" + net.veloclient.velo.client.cosmetics.CapeManager.equipped().map(d -> d.id()).orElse("-")
+						+ " published=" + publishedCapeId(base, token));
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES cape file: equipped=" + net.veloclient.velo.client.cosmetics.CapeManager.fileEquippedId()
+						+ " resolved=" + net.veloclient.velo.client.cosmetics.CapeManager.resolveLibraryId(
+								net.veloclient.velo.client.cosmetics.CapeManager.fileEquippedId())
+						+ " library=" + net.veloclient.velo.client.cosmetics.CapeManager.library().size());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES wear: built=" + net.veloclient.velo.client.cosmetics.wear.WearManager.networkValue()
+						+ " slots=" + net.veloclient.velo.client.cosmetics.wear.WearManager.equippedAll()
+						+ " catalog=" + net.veloclient.velo.client.cosmetics.wear.WearManager.all().size());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES namestyle: ownEnabled=" + net.veloclient.velo.client.namestyle.NameStyles.ownEnabled()
+						+ " plus=" + net.veloclient.velo.client.namestyle.NameStyles.plus()
+						+ " own=" + net.veloclient.velo.client.namestyle.NameStyles.own().encode()
+						+ " networkValue=" + net.veloclient.velo.client.namestyle.NameStyles.networkValue());
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug(
+						"GATES emote: networkValue=" + net.veloclient.velo.client.emotes.Emotes.networkValue()
+						+ " slot0=" + net.veloclient.velo.client.emotes.EmoteCatalog.slot(0)
+						+ " owned=" + net.veloclient.velo.client.emotes.EmoteCatalog.owned());
+			} catch (Throwable t) {
+				net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("GATES failed: " + t);
+			}
 			String capeId = publishedCapeId(base, token);
 			try {
 				String accepted = heartbeat(base, token, capeId);
@@ -348,6 +432,17 @@ public final class VeloServerClient {
 		// Cosmetic Cloaks off = no cloak for others either. (Switching it off used to unequip the cloak for good - a
 		// profile or server auto-profile with the module off wiped the Locker's choice on every load.)
 		Optional<CapeDefinition> equipped = CapeManager.moduleOn("cape-cosmetics") ? CapeManager.equipped() : Optional.empty();
+		// TEMPORARY INSTRUMENT (locker proof run 31): which of the three gates stopped the cloak from being published.
+		net.veloclient.velo.client.cosmetics.CapeManager.capeDebug("publishedCapeId moduleOn="
+				+ CapeManager.moduleOn("cape-cosmetics") + " equippedPresent=" + equipped.isPresent()
+				+ " id=" + equipped.map(d -> d.id() + "/" + d.sourceItemId()).orElse("-"));
+		try {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape publish: moduleOn={} equippedPresent={} id={}",
+					CapeManager.moduleOn("cape-cosmetics"), equipped.isPresent(),
+					equipped.map(d -> d.id() + "/" + d.sourceItemId()).orElse("-"));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape publish: instrument failed {}", t.toString());
+		}
 		if (equipped.isEmpty()) {
 			return null;
 		}
@@ -568,6 +663,7 @@ public final class VeloServerClient {
 				ONLINE.clear();
 			}
 			String url = base + "/v1/online" + (onlineVersion >= 0 ? "?since=" + onlineVersion : "");
+			RequestCounts.hit(url);
 			HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 					.timeout(Duration.ofSeconds(10))
 					.header("Accept-Encoding", "gzip")
@@ -575,6 +671,7 @@ public final class VeloServerClient {
 					.build();
 			HttpResponse<byte[]> response = HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
 			if (response.statusCode() / 100 != 2) {
+				pollFailed(response.statusCode());
 				return;
 			}
 			byte[] body = response.body();
@@ -584,70 +681,109 @@ public final class VeloServerClient {
 				}
 			}
 			JsonObject json = JsonParser.parseString(new String(body, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-			boolean delta = json.has("delta") && json.get("delta").isJsonPrimitive() && json.get("delta").getAsBoolean();
-			boolean changed = false;
-			if (!delta) {
-				Map<String, JsonObject> full = new java.util.LinkedHashMap<>();
-				for (var element : json.getAsJsonArray("users")) {
-					JsonObject user = element.getAsJsonObject();
-					String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
-					if (uuid != null) {
-						full.put(uuid, user);
-					}
-				}
-				changed = !full.equals(ONLINE);
-				ONLINE.clear();
-				ONLINE.putAll(full);
-			} else {
-				for (var element : json.getAsJsonArray("users")) {
-					JsonObject user = element.getAsJsonObject();
-					String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
-					if (uuid != null) {
-						changed |= !user.equals(ONLINE.put(uuid, user));
-					}
-				}
-				if (json.has("removed")) {
-					for (var element : json.getAsJsonArray("removed")) {
-						changed |= ONLINE.remove(normalizeUuid(element.getAsString())) != null;
-					}
-				}
-			}
-			onlineVersion = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
-			if (!changed && onlineSeen) {
-				return; // nothing new: the registry, emotes and pets are already up to date
-			}
-			onlineSeen = true;
-			Map<String, VeloUserRegistry.Entry> entries = new HashMap<>();
-			Map<String, String> emotes = new HashMap<>();
-			com.google.gson.JsonArray users = new com.google.gson.JsonArray();
-			for (Map.Entry<String, JsonObject> e : ONLINE.entrySet()) {
-				String uuid = e.getKey();
-				JsonObject user = e.getValue();
-				users.add(user);
-				String username = user.has("username") && !user.get("username").isJsonNull() ? user.get("username").getAsString() : null;
-				// Fork backend stamps when the emote started (server clock): one that began over 8 s before this answer is
-				// too old to play now, so skip it instead of replaying it late.
-				boolean staleEmote = user.has("emoteAtMillis") && json.has("serverTimeMillis")
-						&& json.get("serverTimeMillis").getAsLong() - user.get("emoteAtMillis").getAsLong() > 8_000;
-				if (!staleEmote && user.has("emote") && !user.get("emote").isJsonNull()) {
-					emotes.put(uuid, user.get("emote").getAsString());
-				}
-				if (username != null) {
-					boolean plus = user.has("plus") && !user.get("plus").isJsonNull() && user.get("plus").getAsBoolean();
-					boolean og = user.has("og") && !user.get("og").isJsonNull() && user.get("og").getAsBoolean();
-					entries.put(uuid, new VeloUserRegistry.Entry(username, str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), plus,
-							str(user, "nameStyle"), str(user, "wear"), og));
-				}
-			}
-			VeloUserRegistry.replaceAll(entries);
-			net.veloclient.velo.client.emotes.Emotes.onOnline(emotes);
-			for (var listener : ONLINE_LISTENERS) {
-				listener.accept(users);
-			}
+			mergeOnlineFrame(json);
+			pollFailures = 0;
+			pollRetryAt = 0;
 		} catch (Exception e) {
 			onlineVersion = -1; // start over with the full list next time
 			VeloClient.LOGGER.debug("Velo Network online-list poll failed", e);
+			pollFailed(0);
 		}
+	}
+
+	/**
+	 * Applies an online frame. The HTTP read and a socket nudge carry the same shape, so both come through
+	 * here: {@code users} with {@code delta:true} merges into what this client holds, without it the list is
+	 * replaced. Returns false when the frame is not usable - no user list, or the server said to read - so the
+	 * caller can fall back to the HTTP read exactly as before.
+	 */
+	private static synchronized boolean mergeOnlineFrame(JsonObject json) {
+		if (json == null || !json.has("users") || !json.get("users").isJsonArray()) {
+			return false;
+		}
+		if (json.has("read") && json.get("read").isJsonPrimitive() && json.get("read").getAsBoolean()) {
+			return false;
+		}
+		boolean delta = json.has("delta") && json.get("delta").isJsonPrimitive() && json.get("delta").getAsBoolean();
+		boolean changed = false;
+		if (!delta) {
+			Map<String, JsonObject> full = new java.util.LinkedHashMap<>();
+			for (var element : json.getAsJsonArray("users")) {
+				JsonObject user = element.getAsJsonObject();
+				String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
+				if (uuid != null) {
+					full.put(uuid, user);
+				}
+			}
+			changed = !full.equals(ONLINE);
+			ONLINE.clear();
+			ONLINE.putAll(full);
+		} else {
+			for (var element : json.getAsJsonArray("users")) {
+				JsonObject user = element.getAsJsonObject();
+				String uuid = normalizeUuid(user.has("uuid") ? user.get("uuid").getAsString() : null);
+				if (uuid != null) {
+					changed |= !user.equals(ONLINE.put(uuid, user));
+				}
+			}
+			if (json.has("removed")) {
+				for (var element : json.getAsJsonArray("removed")) {
+					changed |= ONLINE.remove(normalizeUuid(element.getAsString())) != null;
+				}
+			}
+		}
+		onlineVersion = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
+		if (!changed && onlineSeen) {
+			return true; // nothing new: the registry, emotes and pets are already up to date
+		}
+		onlineSeen = true;
+		Map<String, VeloUserRegistry.Entry> entries = new HashMap<>();
+		Map<String, String> emotes = new HashMap<>();
+		com.google.gson.JsonArray users = new com.google.gson.JsonArray();
+		for (Map.Entry<String, JsonObject> e : ONLINE.entrySet()) {
+			String uuid = e.getKey();
+			JsonObject user = e.getValue();
+			users.add(user);
+			String username = user.has("username") && !user.get("username").isJsonNull() ? user.get("username").getAsString() : null;
+			// Fork backend stamps when the emote started (server clock): one that began over 8 s before this answer is
+			// too old to play now, so skip it instead of replaying it late.
+			boolean staleEmote = user.has("emoteAtMillis") && json.has("serverTimeMillis")
+					&& json.get("serverTimeMillis").getAsLong() - user.get("emoteAtMillis").getAsLong() > 8_000;
+			if (!staleEmote && user.has("emote") && !user.get("emote").isJsonNull()) {
+				emotes.put(uuid, user.get("emote").getAsString());
+			}
+			if (username != null) {
+				boolean plus = user.has("plus") && !user.get("plus").isJsonNull() && user.get("plus").getAsBoolean();
+				boolean og = user.has("og") && !user.get("og").isJsonNull() && user.get("og").getAsBoolean();
+				entries.put(uuid, new VeloUserRegistry.Entry(username, str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), plus,
+						str(user, "nameStyle"), str(user, "wear"), og));
+			}
+		}
+		VeloUserRegistry.replaceAll(entries);
+		net.veloclient.velo.client.emotes.Emotes.onOnline(emotes);
+		for (var listener : ONLINE_LISTENERS) {
+			listener.accept(users);
+		}
+		return true;
+	}
+
+	/**
+	 * A socket nudge that carries the change itself: apply it and skip the HTTP read. False means the frame was not
+	 * usable (an older server, or one that said "read"), so the caller falls back to the read exactly as before.
+	 */
+	static boolean applyPushedOnline(JsonObject frame) {
+		return mergeOnlineFrame(frame);
+	}
+
+	/**
+	 * One failed online poll: space the next attempt out (15 s doubling to a 5 min cap) instead of retrying at the
+	 * normal pace. A refused backend is not a reason to ask it more often.
+	 */
+	private static void pollFailed(int status) {
+		pollFailures = Math.min(pollFailures + 1, 8);
+		long delay = Math.min(POLL_BACKOFF_MAX_MILLIS, POLL_BACKOFF_FIRST_MILLIS << (pollFailures - 1));
+		pollRetryAt = System.currentTimeMillis() + delay;
+		VeloClient.LOGGER.info("Velo Network online poll failed ({}), next try in {} s", status == 0 ? "error" : String.valueOf(status), delay / 1000);
 	}
 
 	private static boolean onlineSeen;
@@ -701,6 +837,7 @@ public final class VeloServerClient {
 	}
 
 	static JsonObject postJson(String url, JsonObject payload) throws Exception {
+		RequestCounts.hit(url);
 		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
 				.header("Content-Type", "application/json")
 				.header("Accept", "application/json")

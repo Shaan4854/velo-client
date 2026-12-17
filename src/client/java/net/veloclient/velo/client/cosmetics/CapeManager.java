@@ -72,12 +72,49 @@ public final class CapeManager {
 
 	/** Only the equipped cloak changed on disk - no need to read every bundle again. */
 	public static synchronized void reloadEquipped() {
+		// TEMPORARY INSTRUMENT (locker proof run 31): entry, before the early return, so "reload never ran" and
+		// "reload ran but the library did not have it" are different lines.
+		try {
+			EquipState probe = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape entry: loaded={} library={} file-id={} inLibrary={}",
+					loaded, LIBRARY.size(), probe.equippedCapeId(),
+					probe.equippedCapeId() != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(probe.equippedCapeId())));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape entry: instrument failed {}", t.toString());
+		}
 		if (!loaded) {
 			loadLibrary();
 			return;
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		// Gemini's review 2026-12-15: the launcher can import a Store cloak after this game loaded its library, and then
+		// the file names an id no bundle in LIBRARY carries - LIBRARY.get(id) is null, so the cloak is neither drawn nor
+		// published even though the file is on disk. Pick the new bundles up, and read the whole library again if the id
+		// is still unknown.
+		if (equippedCapeId != null && LIBRARY.values().stream().noneMatch(d -> d.id().equals(equippedCapeId))) {
+			int adopted = adoptNewBundles();
+			capeDebug("reloadEquipped adopted " + adopted + " new bundle(s) for id=" + equippedCapeId
+					+ " library=" + LIBRARY.size()
+					+ " inLibrary=" + LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId)));
+			if (LIBRARY.values().stream().noneMatch(d -> d.id().equals(equippedCapeId))) {
+				loaded = false;
+				loadLibrary();
+				return;
+			}
+		}
+		capeDebug("loadLibrary read file-id=" + equippedCapeId + " library=" + LIBRARY.size()
+				+ " inLibrary=" + (equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId)))
+				+ " moduleOn=" + moduleOn("cape-cosmetics"));
+		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
+		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
+		try {
+			boolean inLibrary = equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: file-id={} library={} inLibrary={} moduleOn={}",
+					equippedCapeId, LIBRARY.size(), inLibrary, moduleOn("cape-cosmetics"));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: instrument failed {}", t.toString());
+		}
 	}
 
 	/**
@@ -86,19 +123,45 @@ public final class CapeManager {
 	 * restored a freshly granted cloak and it showed up twice (1.5.1.1).
 	 */
 	public static synchronized boolean adoptFromDisk(String itemId) {
+		adoptNewBundles();
+		return LIBRARY.values().stream().anyMatch(def -> java.util.Objects.equals(def.sourceItemId(), itemId));
+	}
+
+	/** Reads every .velocape in the capes folder that isn't in {@link #LIBRARY} yet; the number added. */
+	private static int adoptNewBundles() {
 		java.util.Set<Path> known = new java.util.HashSet<>();
 		LIBRARY.values().forEach(def -> known.add(def.bundleFile()));
+		int added = 0;
 		try (var files = Files.list(VeloPaths.capes())) {
 			for (Path file : files.filter(p -> p.toString().endsWith(".velocape") && !known.contains(p)).toList()) {
-				readBundleMetadata(file).ifPresent(def -> LIBRARY.put(def.id(), def));
+				var definition = readBundleMetadata(file).orElse(null);
+				if (definition != null) {
+					LIBRARY.put(definition.id(), definition);
+					added++;
+				}
 			}
 		} catch (IOException ignored) {
 			// nothing new
 		}
-		return LIBRARY.values().stream().anyMatch(def -> java.util.Objects.equals(def.sourceItemId(), itemId));
+		return added;
+	}
+
+	/** TEMPORARY INSTRUMENT (locker proof): the game's stdout is not captured by the launcher, so cape decisions go
+	 * to <gameDir>/velo/cape-debug.log, which the proof run copies into the artifact. Remove with the wings one. */
+	public static void capeDebug(String message) {
+		try {
+			java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+			java.nio.file.Files.createDirectories(dir);
+			java.nio.file.Files.writeString(dir.resolve("cape-debug.log"), message + System.lineSeparator(),
+					java.nio.charset.StandardCharsets.UTF_8,
+					java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+		} catch (Throwable ignored) {
+			// best effort
+		}
 	}
 
 	public static synchronized void loadLibrary() {
+		capeDebug("loadLibrary enter loaded=" + loaded);
 		if (loaded) {
 			return;
 		}
@@ -114,6 +177,52 @@ public final class CapeManager {
 		}
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-cape", EquipState.class, new EquipState(null));
 		equippedCapeId = state.equippedCapeId();
+		capeDebug("reloadEquipped set file-id=" + equippedCapeId + " library=" + LIBRARY.size());
+		// TEMPORARY INSTRUMENT (locker proof): the id from the file, the library size, and whether the id is in it -
+		// the three things that decide whether a store cloak can be published. Remove with the wings instrument.
+		try {
+			boolean inLibrary = equippedCapeId != null && LIBRARY.values().stream().anyMatch(d -> d.id().equals(equippedCapeId));
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: file-id={} library={} inLibrary={} moduleOn={}",
+					equippedCapeId, LIBRARY.size(), inLibrary, moduleOn("cape-cosmetics"));
+		} catch (Throwable t) {
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo cape: instrument failed {}", t.toString());
+		}
+	}
+
+	/**
+	 * The library id for {@code wanted}: the id itself, the bundle imported for that Store item, or the id without its
+	 * "cape_" prefix. The launcher's Locker writes the Store item id ("cape_wildfire") while a Store bundle carries a
+	 * random id with the item in {@code sourceItemId} (launcher CapeLibrary.importAnimatedGif), so the raw value from
+	 * the file matched no bundle at all - run 49590715638 logged file-id=cape_wildfire library=63 inLibrary=false and
+	 * the cloak was neither drawn nor published. Null: nothing in the library answers to it.
+	 */
+	/** TEMPORARY INSTRUMENT (locker proof): the id the file names, before any resolution. */
+	public static String fileEquippedId() {
+		return equippedCapeId;
+	}
+
+	public static synchronized String resolveLibraryId(String wanted) {
+		if (wanted == null) {
+			return null;
+		}
+		if (LIBRARY.containsKey(wanted)) {
+			return wanted;
+		}
+		for (CapeDefinition definition : LIBRARY.values()) {
+			if (wanted.equals(definition.sourceItemId())) {
+				return definition.id();
+			}
+		}
+		String bare = CosmeticsIds.bare(wanted);
+		if (!bare.equals(wanted) && LIBRARY.containsKey(bare)) {
+			return bare;
+		}
+		for (CapeDefinition definition : LIBRARY.values()) {
+			if (bare.equals(definition.sourceItemId())) {
+				return definition.id();
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -165,7 +274,7 @@ public final class CapeManager {
 	}
 
 	public static Optional<CapeDefinition> equipped() {
-		return Optional.ofNullable(equippedCapeId).map(LIBRARY::get).filter(CapeManager::usable);
+		return Optional.ofNullable(resolveLibraryId(equippedCapeId)).map(LIBRARY::get).filter(CapeManager::usable);
 	}
 
 	/** The Store catalog id of the equipped cape, if it's a purchased Store cape (see {@link CapeDefinition#sourceItemId()}) - what {@code VeloServerClient} publishes to a Velo Client server. */

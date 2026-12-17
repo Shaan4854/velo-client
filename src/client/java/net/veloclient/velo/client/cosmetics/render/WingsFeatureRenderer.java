@@ -36,6 +36,32 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	private final java.util.Map<Integer, Posed> posedCache = new java.util.HashMap<>();
 	/** Glow colours per posed geometry (same lifetime as {@link #posed}). Render thread. */
 	private static final java.util.Map<float[][], int[][]> GLOW_COLORS = new java.util.WeakHashMap<>();
+	/** TEMPORARY INSTRUMENT (locker proof run 21): last debug line per player, so the log is not flooded. Remove. */
+	private static final java.util.Map<String, String> WINGS_DEBUG_SEEN = new java.util.concurrent.ConcurrentHashMap<>();
+	/** TEMPORARY INSTRUMENT (locker proof run 26): one "renderer alive" line per session. Remove. */
+	private static volatile boolean ALIVE_LOGGED;
+	/** TEMPORARY INSTRUMENT (locker proof run 27): writes to <gameDir>/velo/wings-debug.log, at most once a second. */
+	private static final java.util.Map<String, Long> DEBUG_AT = new java.util.concurrent.ConcurrentHashMap<>();
+
+	static void wingsDebug(String message) {
+		long now = System.currentTimeMillis();
+		String kind = message.length() > 40 ? message.substring(0, 40) : message;
+		Long last = DEBUG_AT.get(kind);
+		if (last != null && now - last < 1000L) {
+			return;
+		}
+		DEBUG_AT.put(kind, now);
+		try {
+			java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+			java.nio.file.Files.createDirectories(dir);
+			java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
+					"[VELO WINGS DEBUG] " + message + System.lineSeparator(),
+					java.nio.charset.StandardCharsets.UTF_8,
+					java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+		} catch (Throwable ignored) {
+			// best effort
+		}
+	}
 	private float[][] scratch;
 
 	private float[][] posed(int key, WingModel model, WingAnimator.Pose pose, WingsManager.Worn worn, float offsetY) {
@@ -77,7 +103,11 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 	public void render(net.minecraft.client.util.math.MatrixStack matrices, net.minecraft.client.render.command.OrderedRenderCommandQueue queue, int light,
 			net.minecraft.client.render.entity.state.PlayerEntityRenderState state, float limbAngle, float limbDistance) {
 		var client = net.minecraft.client.MinecraftClient.getInstance();
+		// ===== TEMPORARY INSTRUMENT (locker proof run 27): the first call, and every early return, go to the log, so
+		// "the file is missing" can no longer mean two different things. Remove with the rest. =====
+		wingsDebug("enter state.id=" + state.id + " invisible=" + state.invisible + " world=" + (client.world != null));
 		if (state.invisible) {
+			wingsDebug("return: state.invisible for " + state.id);
 			return;
 		}
 		// The title screen's menu avatar has no entity: it's you, standing still.
@@ -85,6 +115,7 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		net.minecraft.entity.player.PlayerEntity player = menu || client.world == null ? null
 				: client.world.getEntityById(state.id) instanceof net.minecraft.entity.player.PlayerEntity p ? p : null;
 		if (player == null && !menu) {
+			wingsDebug("return: no player entity for state.id=" + state.id);
 			return;
 		}
 		boolean self = menu || player == client.player;
@@ -92,6 +123,76 @@ public final class WingsFeatureRenderer extends net.minecraft.client.render.enti
 		WingsManager.Worn worn = tag != null ? tag.worn() : self ? WingsManager.wornByLocalPlayer()
 				: WingsManager.parseNetworkValue(net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(player.getUuid(), player.getGameProfile().name()));
 		String id = worn == null ? null : worn.id();
+		// ===== TEMPORARY INSTRUMENT - locker proof run 21. Remove this whole block and WINGS_DEBUG_SEEN before any
+		// release: it prints why a pair is or is not drawn and changes nothing else. Guarded by -Dvelo.debugWings. =====
+		String wingsDebug = System.getProperty("velo.debugWings", System.getenv("VELO_DEBUG_WINGS"));
+		boolean debugOn = wingsDebug != null && !wingsDebug.isEmpty() && !"0".equals(wingsDebug) && !"false".equals(wingsDebug);
+		if (!debugOn) {
+			// The launcher builds the game's JVM arguments itself, so a flag set on the launcher JVM need not reach the
+			// game. A file in the game directory always does.
+			try {
+				debugOn = java.nio.file.Files.exists(net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir()
+						.resolve("velo").resolve("debug-wings"));
+			} catch (Throwable ignored) {
+				// no loader (unit tests): leave it off
+			}
+		}
+		if (debugOn) {
+			try {
+				String who = player != null ? player.getGameProfile().name() : "menu";
+				boolean showsNow = tag != null || menu || net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self);
+				String meshPath = id == null ? null : "cosmetics/wings/" + id + ".vmesh";
+				String mesh = meshPath == null ? "-"
+						: net.veloclient.velo.client.cosmetics.RemoteAssets.remote(meshPath) ? "remote" : "bundled";
+				String have = meshPath == null ? "-"
+						: net.veloclient.velo.client.cosmetics.RemoteAssets.file(meshPath) == null ? "no-file-yet" : "file-ok";
+				var typeNow = id == null ? null : WingsManager.type(id).orElse(null);
+				WingModel modelNow = typeNow == null || id == null ? null : WingsManager.model(id);
+				String modelState = (modelNow == null ? "model=NULL" : "model=ok");
+				String rawEquipped = "?";
+				boolean walletOn = false;
+				String ownFlag = "-";
+				int ownedCount = -1;
+				String hasWingsItem = "?";
+				String hasAura = "?";
+				try {
+					rawEquipped = String.valueOf(net.veloclient.velo.client.cosmetics.wings.WingsManager.equippedId());
+					walletOn = net.veloclient.velo.client.network.StoreClient.walletLoaded();
+					java.util.Set<String> ownedNow = net.veloclient.velo.client.network.StoreClient.owned();
+					ownFlag = id == null ? "-" : (net.veloclient.velo.client.cosmetics.wings.WingsManager.owns(id) ? "yes" : "NO");
+					ownedCount = ownedNow.size();
+					hasWingsItem = String.valueOf(ownedNow.contains("wings_phoenix"));
+					hasAura = String.valueOf(ownedNow.contains("aura_orbit"));
+				} catch (Throwable t) {
+					rawEquipped = "extra-failed:" + t;
+				}
+				String key = who + "|" + id + "|" + showsNow + "|" + mesh + "|" + have + "|" + modelState;
+				if (!key.equals(WINGS_DEBUG_SEEN.put(who, key))) {
+					String line = "[VELO WINGS DEBUG] who=" + who + " self=" + self + " worn=" + id
+							+ " shows=" + showsNow + " type=" + (typeNow == null ? "none" : typeNow.id())
+							+ " mesh=" + mesh + " file=" + have + " " + modelState
+							+ " | equipped=" + rawEquipped + " walletLoaded=" + walletOn + " owns=" + ownFlag
+							+ " ownedCount=" + ownedCount
+							+ " hasWingsItem=" + hasWingsItem
+							+ " hasAura=" + hasAura;
+					System.out.println(line);
+					// The launcher starts the game as its own process and nothing captures that process's stdout, so the
+					// line also goes to a file in the game directory, which the proof run copies into the artifact.
+					try {
+						java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+						java.nio.file.Files.createDirectories(dir);
+						java.nio.file.Files.writeString(dir.resolve("wings-debug.log"), line + System.lineSeparator(),
+								java.nio.charset.StandardCharsets.UTF_8,
+								java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+					} catch (Throwable ignored) {
+						// best effort: the print still happened
+					}
+				}
+			} catch (Throwable t) {
+				System.out.println("[VELO WINGS DEBUG] failed: " + t);
+			}
+		}
+		// ===== end temporary instrument =====
 		// Wings module: hidden for you or for others (previews always show).
 		if (tag == null && !menu && !net.veloclient.velo.client.modules.cosmetics.WingsCosmeticsModule.shows(self)) {
 			return;

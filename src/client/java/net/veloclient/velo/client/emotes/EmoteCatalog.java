@@ -124,8 +124,14 @@ public final class EmoteCatalog {
 		if (slots == null) {
 			WheelState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-emotes", WheelState.class, new WheelState(null, null));
 			slots = state != null && state.slots() != null ? Arrays.copyOf(state.slots(), SLOTS) : new String[SLOTS];
+			// the launcher's Locker writes "emote_wave", this catalog works in "wave"
+			for (int i = 0; i < slots.length; i++) {
+				slots[i] = net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(slots[i]);
+			}
 			if (state != null && state.known() != null) {
-				KNOWN.addAll(Arrays.asList(state.known()));
+				for (String known : state.known()) {
+					KNOWN.add(net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(known));
+				}
 			}
 		}
 		return slots;

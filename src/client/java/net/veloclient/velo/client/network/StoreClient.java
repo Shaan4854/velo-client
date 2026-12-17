@@ -253,20 +253,56 @@ public final class StoreClient {
 	// ---- Actions (results on the client thread; errors carry the server's message) ----
 
 	public static void buy(String itemId, Runnable onOk, Consumer<String> onError) {
+		buy(itemId, -1L, onOk, onError);
+	}
+
+	/**
+	 * Buys one item. {@code expectedPrice} is the price the player was shown: the server refuses a rise (409
+	 * PRICE_CHANGED) and charges a cut, so a sale that starts while the player is looking never costs them more than
+	 * the tile said. -1 means the caller has no price to show (a bundle, where the server prices the rest).
+	 * The request carries an idempotency key that survives a retry of the same action, so a buy that times out after
+	 * the debit replays the answer instead of charging twice.
+	 */
+	public static void buy(String itemId, long expectedPrice, Runnable onOk, Consumer<String> onError) {
 		JsonObject body = new JsonObject();
 		body.addProperty("itemId", itemId);
+		if (expectedPrice >= 0) body.addProperty("expectedPrice", expectedPrice);
+		String action = "buy:" + itemId;
+		body.addProperty("idempotencyKey", idemKey(action));
 		async(() -> post("/v1/store/buy", body), wallet -> {
+			IDEM.remove(action);
 			applyWallet(wallet);
 			onOk.run();
 		}, onError);
 	}
 
+	/** One key per purchase action, kept for a minute: a retry of the same action replays, a new purchase does not. */
+	private record Idem(String key, long at) {
+	}
+
+	private static final java.util.Map<String, Idem> IDEM = new java.util.concurrent.ConcurrentHashMap<>();
+
+	private static String idemKey(String action) {
+		long now = System.currentTimeMillis();
+		Idem current = IDEM.get(action);
+		if (current != null && now - current.at() < 60_000L) {
+			return current.key();
+		}
+		String key = java.util.UUID.randomUUID().toString();
+		IDEM.put(action, new Idem(key, now));
+		return key;
+	}
+
 	/** A single item's action: the free welcome gift while it's available, otherwise a normal coin purchase. */
 	public static void buyOrClaim(String itemId, Runnable onOk, Consumer<String> onError) {
+		buyOrClaim(itemId, -1L, onOk, onError);
+	}
+
+	public static void buyOrClaim(String itemId, long expectedPrice, Runnable onOk, Consumer<String> onError) {
 		if (welcomeGift) {
 			claimWelcomeGift(itemId, onOk, onError);
 		} else {
-			buy(itemId, onOk, onError);
+			buy(itemId, expectedPrice, onOk, onError);
 		}
 	}
 
@@ -728,6 +764,7 @@ public final class StoreClient {
 	}
 
 	private static JsonObject send(HttpRequest request) throws Exception {
+		RequestCounts.hit(request.uri().getPath());
 		HttpResponse<String> response = VeloServerClient.HTTP.send(request, HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() / 100 != 2) {
 			throw new VeloServerClient.HttpStatusException(response.statusCode(), response.body());

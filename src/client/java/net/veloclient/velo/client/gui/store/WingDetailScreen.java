@@ -121,7 +121,8 @@ public final class WingDetailScreen extends VeloWindow {
 		busy = true;
 		status = "Buying...";
 		layoutContent();
-		StoreClient.buyOrClaim(type.itemId(), () -> {
+		int shownPrice = StoreClient.price(type.itemId(), type.price());
+		StoreClient.buyOrClaim(type.itemId(), shownPrice, () -> {
 			busy = false;
 			WingsManager.equip(type.id());
 			status = "They're yours - equipped!";

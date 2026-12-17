@@ -195,6 +195,22 @@ pub fn start_lag_tour(ui: &mut Ui) {
                             mark(format!("lag_action {a} {}", began.elapsed().as_micros()));
                             return;
                         }
+                        // `nodes`: every visible node's path and text, so a step that missed says what was really on
+                        // screen instead of only that the label was not there.
+                        if a == "nodes" {
+                            if let Some(win) = crate::app::app().try_shell_win() {
+                                let dump = ui.dump_bounds(win);
+                                if let Some(arr) = dump.as_array() {
+                                    for n in arr {
+                                        let text = n["text"].as_str().unwrap_or("");
+                                        if !text.is_empty() {
+                                            mark(format!("lag_text {} | {}", n["p"].as_str().unwrap_or(""), text));
+                                        }
+                                    }
+                                }
+                            }
+                            return;
+                        }
                         let Some(win) = crate::app::app().try_shell_win() else { return };
                         let (click, target) = match a.strip_prefix("click:") {
                             Some(t) => (true, t),

@@ -198,6 +198,8 @@ thread_local! {
     static BUILT: RefCell<std::collections::HashMap<String, NodeId>> = RefCell::default();
     /// Members who already waved hello: coming back to Home doesn't make the whole party wave again.
     static GREETED: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    /// Members whose tile already waited for a late cosmetics answer: one extra wait per member, never a chain.
+    static RETRIED: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }
 
 static SKINS: std::sync::LazyLock<velo_net::sandbox::RemoteSkins> = std::sync::LazyLock::new(Default::default);
@@ -251,16 +253,19 @@ fn fill_model(ui: &mut Ui, model: NodeId, member: &Member) {
     let member = member.clone();
     let uuid = member.uuid.clone();
     let cosmetics = app().net.cosmetics.clone();
+    let backend = app().net.core.base_url();
     widgets::background(
         ui,
         move || {
             let look = std::thread::scope(|scope| {
                 let look = scope.spawn(|| cosmetics.of(&uuid));
                 // Mojang's skin server turns quick repeats away for a moment: one more try
+                // Mojang first (a signed-in friend), then the fork's backend (an offline one): without the second
+                // half an offline member never got a body, so their wings had nowhere to draw.
                 let skin = SKINS.fetch(&uuid).or_else(|| {
                     std::thread::sleep(std::time::Duration::from_secs(2));
                     SKINS.fetch(&uuid)
-                });
+                }).or_else(|| backend.as_deref().and_then(|base| SKINS.fetch_with_backend(base, &uuid)));
                 (skin, look.join().ok().flatten())
             });
             look
@@ -271,7 +276,36 @@ fn fill_model(ui: &mut Ui, model: NodeId, member: &Member) {
             }
             let Some(skin) = skin else { return show_viewer(ui, model, &member, None) };
             let worn = |key: &str| look.as_ref().and_then(|l| l.get(key)).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+            let retry_member = member.clone();
             build_other(ui, skin, worn("capeId"), worn("wingsId"), worn("auraId"), move |ui, viewer| show_viewer(ui, model, &member, viewer));
+            // A member's launcher publishes their look a moment after they equip, so an empty answer here is not
+            // "wears nothing": a tile built on it stood wingless until the screen was rebuilt (the two-player frame
+            // of 2026-12-12: the first seven /v1/cosmetics/of polls came back with no user, the eighth had phoenix).
+            // Ask again for a while and rebuild the body once the answer arrives - the body is already drawn, so
+            // this only costs the tile a second build, and only when the first answer was empty.
+            if look.is_none() && RETRIED.with(|r| r.borrow_mut().insert(retry_member.uuid.clone())) {
+                let cosmetics = app().net.cosmetics.clone();
+                let uuid = retry_member.uuid.clone();
+                widgets::background(
+                    ui,
+                    move || {
+                        for _ in 0..10 {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            if cosmetics.of(&uuid).is_some() {
+                                return true;
+                            }
+                        }
+                        false
+                    },
+                    move |ui, arrived| {
+                        if !arrived || !ui.exists(model) {
+                            return;
+                        }
+                        BUILT.with(|b| b.borrow_mut().remove(&retry_member.uuid));
+                        fill_model(ui, model, &retry_member);
+                    },
+                );
+            }
         },
     );
 }
@@ -287,7 +321,12 @@ fn build_other(
     on_ready: impl FnOnce(&mut Ui, Option<NodeId>) + 'static,
 ) {
     let env = app().env.clone();
-    let wing = wing.filter(|w| wings::by_id(&env, w).is_some());
+    // The Worker answers with the id and its settings run together ("phoenix;100;0;0;6;100;100;0"), while by_id
+    // wants the bare id ("phoenix"). Without this the wings were dropped here and the member stood there without
+    // them, which is exactly what the two-player frame showed.
+    let wing = wing
+        .map(|w| w.split(';').next().unwrap_or(w.as_str()).to_string())
+        .filter(|w| wings::by_id(&env, w).is_some());
     let aura = aura.filter(|a| auras::by_id(&env, a).is_some());
     let item = cape.and_then(|id| store_items::by_id(&env, &id));
     let create = move |ui: &mut Ui, frames: Option<cosmetic_ui::Frames>| {

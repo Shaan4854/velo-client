@@ -19,7 +19,7 @@ public final class StorePurchase {
 			onDone.accept("You already own this cloak.");
 			return;
 		}
-		StoreClient.buyOrClaim(item.id(), () -> {
+		StoreClient.buyOrClaim(item.id(), item.priceCoins(), () -> {
 			StoreRestore.restoreMissing();
 			onDone.accept(null);
 		}, onDone);

@@ -243,6 +243,7 @@ public final class CosmeticsCatalog {
 		IO.execute(() -> {
 			try {
 				// /v1/assets/file: public art for anyone, a cosmetic's own art with the session (AssetRoutes on the server)
+				net.veloclient.velo.client.network.RequestCounts.hit("/v1/assets/file/" + sha256);
 				HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(VeloServerClient.serverBaseUrl() + "/v1/assets/file/" + sha256))
 						.timeout(Duration.ofSeconds(60)).GET();
 				String token = VeloServerClient.sessionToken();
@@ -264,6 +265,9 @@ public final class CosmeticsCatalog {
 				if (!lowRes) {
 					Files.deleteIfExists(preview);
 				}
+				// TEMPORARY INSTRUMENT (locker proof): the proof run empties B's art cache before launch, so a line here is
+				// a file this client pulled over the network - the answer to "a cached .preview passed silently".
+				RenderProof.fetch(sha256, lowRes, bytes.length, target.getFileName().toString());
 				pending.remove(sha256);
 				version++;
 				// An owned server-only cape can be put in the library now.
@@ -271,6 +275,19 @@ public final class CosmeticsCatalog {
 			} catch (Exception e) {
 				pending.put(sha256, System.currentTimeMillis());
 				VeloClient.LOGGER.debug("Couldn't download cosmetic file {}: {}", sha256, e.toString());
+				// ===== TEMPORARY INSTRUMENT - locker proof run 26. Remove with the wings debug block. The download
+				// failure is the one thing that would explain wings and capes not drawing while hat and aura do. =====
+				try {
+					java.nio.file.Path dir = net.fabricmc.loader.api.FabricLoader.getInstance().getGameDir().resolve("velo");
+					java.nio.file.Files.createDirectories(dir);
+					java.nio.file.Files.writeString(dir.resolve("wings-debug.log"),
+							"[VELO ASSET DEBUG] sha=" + sha256 + " base=" + VeloServerClient.serverBaseUrl()
+									+ " error=" + e + System.lineSeparator(),
+							java.nio.charset.StandardCharsets.UTF_8,
+							java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+				} catch (Throwable ignored) {
+					// best effort
+				}
 			}
 		});
 		return allowPreview && previewAge >= 0 ? preview : null;

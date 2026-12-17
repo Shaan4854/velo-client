@@ -49,7 +49,40 @@ import java.util.Map;
  */
 public final class PerfTelemetry {
 
-	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", 0);
+	private static final int TEST_SECONDS = Integer.getInteger("velo.perfReportTest", envInt("VELO_PERF_REPORT_TEST", fileInt("perf-report-seconds.txt", 0)));
+
+	/** The knob a proof can always set: {@code <gameDir>/velo/perf-report-seconds.txt}. */
+	private static int fileInt(String fileName, int fallback) {
+		try {
+			var loader = net.fabricmc.loader.api.FabricLoader.getInstance();
+			java.nio.file.Path path = loader.getConfigDir().resolve("velo-client").resolve(fileName);
+			String home = System.getProperty("velo.home");
+			if (home != null && java.nio.file.Files.exists(java.nio.file.Path.of(home).resolve(fileName))) {
+				path = java.nio.file.Path.of(home).resolve(fileName);
+			} else if (!java.nio.file.Files.exists(path)) {
+				path = loader.getGameDir().resolve("velo").resolve(fileName);
+			}
+			if (!java.nio.file.Files.exists(path)) {
+				return fallback;
+			}
+			return Integer.parseInt(java.nio.file.Files.readString(path).trim());
+		} catch (Throwable ignored) {
+			return fallback;
+		}
+	}
+
+	/** The environment variable, for when the JVM property did not arrive. */
+	private static int envInt(String name, int fallback) {
+		String value = System.getenv(name);
+		if (value == null) {
+			return fallback;
+		}
+		try {
+			return Integer.parseInt(value.trim());
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
 	private static final int FPS_SECONDS = TEST_SECONDS > 0 ? TEST_SECONDS : 60;
 	private static final boolean AB = PerfAB.listed("telemetry");
 	/** Ticks of play before frames count: after entering a world (chunks loading), and after a menu or tabbing back. */
@@ -473,6 +506,11 @@ public final class PerfTelemetry {
 					.filter(id -> !id.startsWith("java@") && !id.startsWith("minecraft@") && !id.startsWith("fabricloader@"))
 					.sorted().forEach(modList::add);
 			r.add("modList", modList);
+			// Logged before the send, not after: a server with no telemetry route throws on the POST and the report
+			// used to be lost with it, which is exactly when a measurement run needs it.
+			if (TEST_SECONDS > 0) {
+				net.veloclient.velo.VeloClient.LOGGER.info("[Velo] test report: {}", r);
+			}
 			if (base == null) {
 				return;
 			}

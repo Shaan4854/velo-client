@@ -125,7 +125,8 @@ public final class ShieldCosmetics {
 		}
 		loaded = true;
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-shield", EquipState.class, new EquipState(null));
-		String id = state == null ? null : state.shieldId();
+		// the launcher's Locker writes "shield_lionheart", this manager works in "lionheart"
+		String id = state == null ? null : net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(state.shieldId());
 		equippedId = id != null && id.matches("[a-z0-9_-]{1,40}") ? id : null;
 	}
 

@@ -1,0 +1,40 @@
+name: Social poll interval check (throwaway)
+
+# Compile proof for the pollAfterMs fix in velo-net: the launcher's social loop must wait for the interval the
+# Worker sends (30 s, 8 s in a party) instead of polling again at once. Check only - no jar, no launcher.
+on:
+  push:
+    branches: [fix/social-poll-interval]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: launcher-rs
+
+      - name: Linux deps
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev libasound2-dev libfontconfig1-dev libfreetype-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcursor-dev libxi-dev \
+            libxrandr-dev libssl-dev pkg-config dpkg-dev cmake
+
+      - name: cargo check velo-net
+        working-directory: launcher-rs
+        run: cargo check -p velo-net --release 2>&1 | tail -20
+
+      - name: cargo check the launcher that uses it
+        working-directory: launcher-rs
+        run: cargo check -p velo-app --release 2>&1 | tail -20

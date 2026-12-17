@@ -55,9 +55,11 @@ check() {
 	python3 tools/assets/remote_assets.py --check || bad=1
 	python3 tools/assets/remote_assets.py --live https://api.velo-client.com || bad=1
 	for u in https://api.velo-client.com/v1/update-policy; do curl -sf "$u" >/dev/null || { echo "$u is down"; bad=1; }; done
-	# the Java zips are named after launcher/build.gradle's launcherAppVersion, the native ones after the tag: they must be the same
+	# the Java zips are named after launcher/build.gradle's launcherAppVersion, the native ones after the tag. A dash-form
+	# tag (v1.6.7-5) builds as 1.6.7.5, so the app zips come out dotted while the launchers ask for the tag form:
+	# package-launcher.yml now uploads both names of every app zip (release_assets.py alias), so the two forms may differ.
 	LV=$(grep -E '^def launcherAppVersion' launcher/build.gradle | sed -E 's/.*\?: "([^"]+)".*/\1/')
-	[[ "$LV" == "$V" ]] || { echo "launcher/build.gradle launcherAppVersion is '$LV', the release is $V (bump it: the Java and native zips would get different names)"; bad=1; }
+	[[ "$LV" == "$V" || "$LV" == "${V/-/.}" ]] || { echo "launcher/build.gradle launcherAppVersion is '$LV', the release is $V (bump it: the Java and native zips would get different names)"; bad=1; }
 	case "$MODE" in java|both|native) echo "launcher engine mode: $MODE (tester: $(engine_of tester))" ;; *) echo "bad engine mode '$MODE' in $ENGINE_FILE"; bad=1 ;; esac
 	[[ $bad == 0 ]] && echo "all in place for $TAG" || { echo "NOT READY"; return 1; }
 }

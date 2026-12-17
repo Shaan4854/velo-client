@@ -1,5 +1,6 @@
 package net.veloclient.velo.client.cosmetics;
 
+import net.veloclient.velo.client.cosmetics.CapeManager;
 import net.veloclient.velo.config.ConfigManager;
 import net.veloclient.velo.config.SharedFileState;
 import net.veloclient.velo.config.VeloPaths;
@@ -43,14 +44,21 @@ public final class LockerFileSync {
 		FILES.put("cosmetics-shield.json", net.veloclient.velo.dev.shields.ShieldCosmetics::reloadFromDisk);
 		// a launcher equipped something: its module goes on (equipped means visible)
 		FILES.put(LockerVisibility.FILE, LockerVisibility::applyRequests);
+		// Gemini's review: name-style.json was outside the shared-file set and its own reader compared mtime only, so a
+		// Locker write in the same clock tick was never seen. It is watched here now, by content like the rest.
+		FILES.put("name-style.json", net.veloclient.velo.client.namestyle.NameStyles::reloadFromDisk);
 	}
 
 	private LockerFileSync() {
 	}
 
+
+
 	/** Client tick: try-on previews every tick, the files every 10 ticks (a few stat calls). */
 	public static void tick() {
 		CosmeticPreviews.tick();
+		// TEMPORARY INSTRUMENT (locker proof): what this client can resolve for the other players it can see.
+		RenderProof.tick();
 		if (++ticks % 10 != 0) {
 			return;
 		}
@@ -63,11 +71,25 @@ public final class LockerFileSync {
 			boolean switched = started;
 			started = true;
 			account = now;
+			// Proof line: the exact folder this game reads cosmetics from, next to the two JVM flags the launcher set.
+			// The launcher logs the same file from its own side (launch.rs), so a mismatch is visible in one diff.
+			net.veloclient.velo.VeloClient.LOGGER.info("Velo paths: account={} account-flag={} home={} wings-file={}",
+					now, System.getProperty("velo.account"), System.getProperty("velo.home"),
+					VeloPaths.accountConfig("cosmetics-wings.json"));
 			STATE.clear();
 			for (String name : FILES.keySet()) {
 				STATE.baseline(VeloPaths.accountConfig(name));
+				// TEMPORARY INSTRUMENT (locker proof): a baseline taken after the launcher already wrote the file
+				// swallows that write for good - this says which files were baselined and when.
+				CapeManager.capeDebug("baseline " + name + " exists=" + java.nio.file.Files.exists(VeloPaths.accountConfig(name))
+						+ " account=" + now + " started=" + started);
 			}
 			capesStamp = capesStamp();
+			// A baseline taken now says "known"; without this the first write after startup was swallowed for good,
+			// because the file never changes again and nothing re-read it (runs 37-39: cloak and the second wear slot).
+			for (Runnable reload : FILES.values()) {
+				run(reload);
+			}
 			// equips a launcher made while this game wasn't running (or for this account) switch their modules on now
 			run(LockerVisibility::applyRequests);
 			if (switched) {
@@ -83,7 +105,9 @@ public final class LockerFileSync {
 		}
 		boolean changed = false;
 		for (Map.Entry<String, Runnable> entry : FILES.entrySet()) {
-			if (STATE.changed(VeloPaths.accountConfig(entry.getKey()))) {
+			boolean moved = STATE.changed(VeloPaths.accountConfig(entry.getKey()));
+			if (moved) {
+				CapeManager.capeDebug("changed " + entry.getKey() + " -> reloading");
 				run(entry.getValue());
 				changed = true;
 			}
@@ -110,13 +134,47 @@ public final class LockerFileSync {
 		}
 		if (STATE.changed(VeloPaths.accountConfig(fileName))) {
 			run(reload);
-			changedOutside();
+			// Gemini's review 2026-12-15: pull() runs on heartbeat()'s thread as well as on the client thread. Reading
+			// the file again is fine anywhere; the screen check and the window redraw are not - they go to the client
+			// thread. And a heartbeat that pulled is about to send the new state itself, so no second sync is queued.
+			if (onClientThread()) {
+				changedOutside();
+			} else {
+				changedOutsideLater();
+			}
 		}
+	}
+
+	private static boolean onClientThread() {
+		//? if <26.1 {
+		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();
+		return client == null || client.isOnThread();
+		//?} else {
+		/*net.minecraft.client.Minecraft client = net.minecraft.client.Minecraft.getInstance();
+		return client == null || client.isSameThread();
+		*///?}
 	}
 
 	private static void changedOutside() {
 		net.veloclient.velo.client.network.VeloServerClient.syncSoon();
-		// an open Locker (or other Locker-type window) redraws its "equipped" marks
+		redrawLocker();
+		refreshWalletIfStale();
+	}
+
+	/** The UI half of {@link #changedOutside()} for a caller on a background thread (the heartbeat). */
+	private static void changedOutsideLater() {
+		net.minecraft.client.MinecraftClient client = net.minecraft.client.MinecraftClient.getInstance();
+		if (client == null) {
+			return;
+		}
+		client.execute(() -> {
+			redrawLocker();
+			refreshWalletIfStale();
+		});
+	}
+
+	/** An open Locker (or other Locker-type window) redraws its "equipped" marks. Client thread only. */
+	private static void redrawLocker() {
 		if (net.veloclient.velo.client.util.ClientCompat.currentScreen() instanceof net.veloclient.velo.client.gui.window.VeloWindow window) {
 			try {
 				window.lockerChangedOutside();
@@ -124,8 +182,13 @@ public final class LockerFileSync {
 				net.veloclient.velo.VeloClient.LOGGER.debug("Locker redraw failed", e);
 			}
 		}
-		// Bought or granted in the launcher while the game runs: the wallet the game loaded at sign-in doesn't list it,
-		// and every "do you own it" check (what's drawn on you, what's sent to others) would hide it. At most every 3 s.
+	}
+
+	/**
+	 * Bought or granted in the launcher while the game runs: the wallet the game loaded at sign-in doesn't list it, and
+	 * every "do you own it" check (what's drawn on you, what's sent to others) would hide it. At most every 3 s.
+	 */
+	private static void refreshWalletIfStale() {
 		long time = System.currentTimeMillis();
 		if (time - lastWalletAsk > 3_000 && net.veloclient.velo.client.network.VeloServerClient.sessionToken() != null) {
 			lastWalletAsk = time;

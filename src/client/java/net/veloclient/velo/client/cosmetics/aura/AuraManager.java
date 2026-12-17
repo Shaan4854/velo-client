@@ -106,7 +106,9 @@ public final class AuraManager {
 		}
 		loaded = true;
 		EquipState state = net.veloclient.velo.config.ConfigManager.load("cosmetics-aura", EquipState.class, new EquipState(null, null));
-		equippedId = state != null && state.auraId() != null && IDS.contains(state.auraId()) ? state.auraId() : null;
+		// the launcher's Locker writes "aura_orbit", this manager works in "orbit"
+		String wanted = state == null ? null : net.veloclient.velo.client.cosmetics.CosmeticsIds.bare(state.auraId());
+		equippedId = wanted != null && IDS.contains(wanted) ? wanted : null;
 		if (state != null && state.perAura() != null) {
 			state.perAura().forEach((id, s) -> {
 				if (s != null && IDS.contains(id)) {

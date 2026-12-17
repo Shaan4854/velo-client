@@ -96,7 +96,8 @@ public final class EmoteDetailScreen extends VeloWindow {
 		busy = true;
 		status = "Buying...";
 		layoutContent();
-		StoreClient.buyOrClaim(type.itemId(), () -> {
+		int shownPrice = StoreClient.price(type.itemId(), type.price());
+		StoreClient.buyOrClaim(type.itemId(), shownPrice, () -> {
 			busy = false;
 			int slot = EmoteCatalog.slot(0) == null ? 0 : EmoteCatalog.slotOf(type.id());
 			status = slot >= 0 ? "It's yours - on your emote wheel (hold B)" : "It's yours - pick a wheel slot below";

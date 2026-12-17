@@ -238,6 +238,9 @@ public final class SocialClient {
 					lastError = null;
 					publish(new Event("state", null, null, null, null));
 				}
+				if (pushedSeq > since) {
+					since = pushedSeq; // a socket frame already delivered up to here
+				}
 				JsonObject result = get("/v1/social/poll?since=" + since, Duration.ofSeconds(40));
 				if (result.has("reset") && result.get("reset").getAsBoolean()) {
 					since = 0;
@@ -257,7 +260,9 @@ public final class SocialClient {
 				}
 				if (pollAfter > 0) {
 					// With the realtime socket open it nudges us on every event, so the timer is only a safety net.
-					waitForNudge(VeloRealtime.connected() ? 90_000 : Math.min(pollAfter, 60_000));
+					// Quota (2026-12-16): with the socket open every event also arrives as a nudge, so the timer here is a
+					// safety net only - 300 s, not 90. Without the socket it keeps the server's own pace.
+					waitForNudge(VeloRealtime.connected() ? 300_000 : Math.min(pollAfter, 60_000));
 				}
 			} catch (InterruptedException e) {
 				if (!running) {
@@ -280,6 +285,39 @@ public final class SocialClient {
 
 	private static final Object NUDGE = new Object();
 	private static boolean nudged;
+	/** The newest social seq a socket frame has already delivered, so the loop can skip a read it would repeat. */
+	private static volatile long pushedSeq = -1;
+
+	/**
+	 * The socket carried the events themselves (worker 9ff5030b): run them through the same handler the poll loop uses
+	 * and move the cursor, so the loop can stay asleep instead of spending a request to fetch what just arrived. A reset,
+	 * or an event this build does not understand, falls back to the read.
+	 */
+	static void applyPushed(long seq, boolean reset, com.google.gson.JsonArray events) {
+		if (reset) {
+			nudge();
+			return;
+		}
+		boolean reload = false;
+		if (events != null) {
+			for (JsonElement element : events) {
+				try {
+					if (element != null && element.isJsonObject()) {
+						reload |= handleEvent(element.getAsJsonObject());
+					}
+				} catch (Exception e) {
+					reload = true; // unreadable event: let the loop do the full read
+				}
+			}
+		}
+		if (reload) {
+			nudge();
+			return;
+		}
+		if (seq > 0) {
+			pushedSeq = seq;
+		}
+	}
 
 	/** The realtime socket says there is something to fetch: end the wait between polls now. */
 	static void nudge() {
@@ -358,6 +396,13 @@ public final class SocialClient {
 				if (data != null && data.isJsonObject()) {
 					net.veloclient.velo.client.hosting.WorldHosting.onEvent(type, data.getAsJsonObject());
 				}
+				return false;
+			}
+			case "state_changed" -> {
+				// The backend says this about your own account after a presence update or an action you just took. Nothing
+				// here is news to this client, and a reload would cost a /v1/party/state + /v1/social/state pair - measured
+				// at 0.67/min each in run 49712410313. The events that do change the list (friend_added, friend_request,
+				// friend_removed) arrive separately and still resync.
 				return false;
 			}
 			case "notes", "note_mention" -> {
@@ -894,7 +939,10 @@ public final class SocialClient {
 	public static void reportPresence(String kind, String detail) {
 		String fingerprint = kind + "\u0000" + detail;
 		long now = System.currentTimeMillis();
-		if (fingerprint.equals(lastPresenceFingerprint) && now - lastPresenceSentMillis < 60_000) {
+		// Quota (2026-12-16): this was a flat 60 s refresh, which cost 1,440 requests a day per client just to say
+		// "still here". With the socket open a friend sees the change as it happens, so the refresh is a 5 min net.
+		long presenceRefreshMillis = VeloRealtime.connected() ? 300_000 : 60_000;
+		if (fingerprint.equals(lastPresenceFingerprint) && now - lastPresenceSentMillis < presenceRefreshMillis) {
 			return;
 		}
 		if (VeloServerClient.sessionToken() == null) {
@@ -985,6 +1033,7 @@ public final class SocialClient {
 	}
 
 	private static JsonObject send(HttpRequest request) throws Exception {
+		RequestCounts.hit(request.uri().getPath());
 		HttpResponse<String> response = VeloServerClient.HTTP.send(request, HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() / 100 != 2) {
 			throw new VeloServerClient.HttpStatusException(response.statusCode(), response.body());

@@ -1,0 +1,28 @@
+{
+ "title": "Velo Client 1.6.7.7",
+ "summary": "Cosmetics now show up for other players, and the client asks the server for far less.",
+ "tag": "Update",
+ "version": "1.6.7.7",
+ "accent": "#ff3b44",
+ "pinned": true,
+ "blocks": [
+  {
+   "type": "text",
+   "text": "This update fixes cosmetics that did not show up for other players. A cape, bodywear or emote equipped in the Locker now reaches the game and the people around you, name styles that were being dropped now come through, and the client talks to the server far less, so a long session no longer eats through the daily allowance."
+  },
+  {
+   "type": "heading",
+   "text": "What changed"
+  },
+  {
+   "type": "list",
+   "items": [
+    "A cape, bodywear or an emote you equip in the Locker shows up for the players around you",
+    "Name styles that were being dropped now come through",
+    "The client asks the server far less, and slows down instead of hammering a server that is struggling",
+    "Shared notes wait between tries instead of retrying every tick",
+    "The launcher backs off when a connection fails"
+   ]
+  }
+ ]
+}
