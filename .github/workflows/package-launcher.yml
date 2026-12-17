@@ -220,7 +220,15 @@ jobs:
         run: |
           set -euo pipefail
           V="${GITHUB_REF_NAME#v}"
-          gh release view "${GITHUB_REF_NAME}" --json assets > assets.json
+          # The tag creates a DRAFT, and `gh release view <tag>` cannot see a draft (the releases/tags endpoint answers
+          # 404 for one), so this gate used to fail on the very release it exists to check - and would have passed a bad
+          # one the day it started working. The list endpoint does return drafts, so read it there.
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | {assets: .assets}" > assets.json
+          if [ "$(jq -r '.assets | length' assets.json)" = "0" ]; then
+            echo "::error::release ${GITHUB_REF_NAME} not found, or it has no assets yet"
+            exit 1
+          fi
           python3 tools/release/release_assets.py check-app-aliases --version "$V" --json assets.json
           # The full name check too, where the release carries its installers: it is silent on a healthy release, which is
           # the only way a gate stays read. Mode both parks the installers, so there it would only produce noise.
@@ -247,7 +255,9 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 30); do
-            if gh release view "${GITHUB_REF_NAME}" --json assets >/dev/null 2>&1; then
+            # Drafts are invisible to releases/tags, so look for the tag in the list endpoint instead.
+            if [ -n "$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+              --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .id" 2>/dev/null)" ]; then
               echo "release ${GITHUB_REF_NAME} is there"
               exit 0
             fi
@@ -272,7 +282,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          draft=$(gh release view "${GITHUB_REF_NAME}" --json isDraft -q .isDraft)
+          draft=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
+            --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .draft")
           if [ "$draft" = "true" ]; then
             gh release edit "${GITHUB_REF_NAME}" --draft=false --latest
             echo "published ${GITHUB_REF_NAME}"
