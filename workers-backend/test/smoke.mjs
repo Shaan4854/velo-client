@@ -82,6 +82,9 @@ ok(r.j.capeId === null, "someone else's/unknown custom cape id is dropped");
   ok((await fetch(BASE + "/v1/skin/of/" + uuid)).status === 404, "skin gone after remove");
 }
 
+// Disconnect while wearing fresh cosmetics; unlike an explicit unequip, this should keep the last look.
+r = await post("/v1/heartbeat", { sessionToken: token, capeId: upj.capeId, wingsId: "phoenix" });
+ok(r.s === 200 && r.j.capeId === upj.capeId, "re-equip before disconnect");
 await post("/v1/session/end", { sessionToken: token });
 on = await (await get("/v1/online")).json();
 ok(!on.users.some((u) => u.uuid === uuid), "ended session leaves the online list");

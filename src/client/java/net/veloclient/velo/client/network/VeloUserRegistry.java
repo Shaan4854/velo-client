@@ -19,7 +19,10 @@ public final class VeloUserRegistry {
 	 * {@code nameStyle}: a Velo+ member's name style in its wire form (see {@code NameStyle}), or null; {@code wear}: their
 	 * bodywear, "id[:colour],..." (see {@code WearManager}), or null.
 	 */
-	public record Entry(String username, String capeId, String wingsId, String auraId, boolean plus, String nameStyle, String wear, boolean og) {
+	public record Entry(String username, String capeId, String wingsId, String auraId, boolean plus, String nameStyle, String wear, boolean og, String shield) {
+		public Entry(String username, String capeId, String wingsId, String auraId, boolean plus, String nameStyle, String wear, boolean og) {
+			this(username, capeId, wingsId, auraId, plus, nameStyle, wear, og, null);
+		}
 		public Entry(String username, String capeId) {
 			this(username, capeId, null, null, false, null, null, false);
 		}
@@ -70,7 +73,7 @@ public final class VeloUserRegistry {
 		}
 		String key = dashless(uuid);
 		Entry known = OFFLINE.get(key);
-		if (known == null && !BY_UUID.containsKey(key)) {
+		if (!BY_UUID.containsKey(key)) {
 			Long at = ASKED_AT.get(key);
 			if (at == null || System.currentTimeMillis() - at > ASK_AGAIN_MILLIS) {
 				WANTED.add(key);
@@ -183,12 +186,26 @@ public final class VeloUserRegistry {
 		if (net.veloclient.velo.client.cosmetics.CosmeticHide.hidden(uuid, "cape")) {
 			return null;
 		}
-		String byUuid = capeIdFor(uuid);
-		if (byUuid != null) {
-			return byUuid;
-		}
-		Entry entry = entryForName(username);
+		Entry npcLook = npc(uuid);
+		Entry entry = npcLook == null ? appearanceFor(uuid, username) : npcLook;
 		return entry == null ? null : entry.capeId();
+	}
+
+	// A live look wins over cached art, even when the live player has no item equipped.
+	private static Entry appearanceFor(UUID uuid, String username) {
+		Entry entry = uuid == null ? null : BY_UUID.get(dashless(uuid));
+		if (entry == null) {
+			entry = entryForName(username);
+		}
+		return entry == null ? offline(uuid) : entry;
+	}
+
+	public static String shieldIdFor(UUID uuid, String username) {
+		if (uuid == null || net.veloclient.velo.client.cosmetics.CosmeticHide.hidden(uuid, "cosmetics")) {
+			return null;
+		}
+		Entry entry = appearanceFor(uuid, username);
+		return entry == null ? null : entry.shield();
 	}
 
 	/** The 3D wings this player has equipped (a bundled cosmetic id), if any and if they're online. */

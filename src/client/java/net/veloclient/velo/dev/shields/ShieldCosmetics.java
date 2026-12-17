@@ -29,7 +29,6 @@ public final class ShieldCosmetics {
 
 	private static boolean loaded;
 	private static String equippedId;
-	private static volatile Map<String, String> remote = Map.of();
 	/** Ids seen so far; a handle is the index + 1. */
 	private static final List<String> HANDLES = new ArrayList<>();
 	private static final Map<String, Integer> HANDLE_OF = new HashMap<>();
@@ -49,19 +48,6 @@ public final class ShieldCosmetics {
 			if (id != null && owns(id)) {
 				body.addProperty("shield", id);
 			}
-		});
-		net.veloclient.velo.client.network.VeloServerClient.ONLINE_LISTENERS.add(users -> {
-			Map<String, String> next = new HashMap<>();
-			for (var element : users) {
-				var user = element.getAsJsonObject();
-				if (user.has("shield") && !user.get("shield").isJsonNull() && user.has("uuid")) {
-					String id = user.get("shield").getAsString();
-					if (id.matches("[a-z0-9_-]{1,40}")) {
-						next.put(user.get("uuid").getAsString().replace("-", "").toLowerCase(java.util.Locale.ROOT), id);
-					}
-				}
-			}
-			remote = next;
 		});
 		ShieldScreens.register();
 	}
@@ -161,15 +147,16 @@ public final class ShieldCosmetics {
 
 	/** The shield skin a player shows: your equipped one, or what the online list says for someone else. */
 	public static String forPlayer(java.util.UUID uuid, boolean local) {
+		return forPlayer(uuid, null, local);
+	}
+
+	public static String forPlayer(java.util.UUID uuid, String username, boolean local) {
 		if (local) {
 			String id = equippedId();
 			return id != null && owns(id) ? id : null;
 		}
-		if (uuid == null || remote.isEmpty() || net.veloclient.velo.client.cosmetics.CosmeticHide.hidden(uuid, "cosmetics")) {
-			return null;
-		}
-		return remote.get(java.util.HexFormat.of().toHexDigits(uuid.getMostSignificantBits())
-				+ java.util.HexFormat.of().toHexDigits(uuid.getLeastSignificantBits()));
+		String id = net.veloclient.velo.client.network.VeloUserRegistry.shieldIdFor(uuid, username);
+		return id != null && id.matches("[a-z0-9_-]{1,40}") ? id : null;
 	}
 
 	/** The handle (> 0) of the skin the current {@link #holder} shows, or 0. Render thread. */
@@ -178,7 +165,7 @@ public final class ShieldCosmetics {
 		if (!(entity instanceof net.minecraft.entity.player.PlayerEntity player)) {
 			return 0;
 		}
-		String id = forPlayer(player.getUuid(), player == net.minecraft.client.MinecraftClient.getInstance().player);
+		String id = forPlayer(player.getUuid(), player.getGameProfile().name(), player == net.minecraft.client.MinecraftClient.getInstance().player);
 		if (id == null) {
 			return 0;
 		}

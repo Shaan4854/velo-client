@@ -72,8 +72,10 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 	private static final Map<String, Integer> REMOTE_SEEN = new HashMap<>();
 
 	/** The pet you picked ("" = none) - kept per account in config/accounts/<uuid>/pets.json, shared with the launcher's Locker. */
-	private static String pet = readPet();
+	private static volatile String pet = readPet();
 	private static long petStamp;
+	/** Last pet included in a heartbeat or queued for one; null is the put-away state. */
+	private volatile String queuedNetworkPet;
 	/** How big the pets are drawn (yours and others'), 50-150%: the module's "Size" and the Locker's slider are this one value. */
 	private double size = 1.0;
 	static final double SIZE_MIN = 0.5;
@@ -273,6 +275,24 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		return net.veloclient.velo.client.network.StoreClient.owns("pet_" + id);
 	}
 
+	/** Exactly what the heartbeat may publish, not the local preview or a cosmetic you don't own. */
+	private String networkPet() {
+		String selected = pet;
+		return isEnabled() && !selected.isEmpty() && owns(selected) ? selected : null;
+	}
+
+	/** Queue one coalesced push for an effective change, including ownership finally arriving at sign-in/purchase. */
+	private void syncNetworkPet() {
+		if (net.veloclient.velo.client.network.VeloServerClient.sessionToken() == null) {
+			return; // the initial heartbeat publishes the normal authenticated state
+		}
+		String next = networkPet();
+		if (!java.util.Objects.equals(next, queuedNetworkPet)) {
+			queuedNetworkPet = next;
+			net.veloclient.velo.client.network.VeloServerClient.syncSoon();
+		}
+	}
+
 	/** Your own pet's brain this frame (null if none) - the renderer measures riding only on it. */
 	static PetBrain ownBrain() {
 		PetsModule m = instance;
@@ -456,8 +476,10 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 		net.veloclient.velo.client.cosmetics.Loadouts.registerExtra("pet", PetsModule::pet, PetsModule::setPet);
 		// Your pet travels with the heartbeat (the server only passes it on if you own it), others' come with the online list.
 		net.veloclient.velo.client.network.VeloServerClient.HEARTBEAT_EXTRAS.add(body -> {
-			if (isEnabled() && !pet.isEmpty() && owns(pet)) {
-				body.addProperty("pet", pet);
+			String selected = networkPet();
+			queuedNetworkPet = selected;
+			if (selected != null) {
+				body.addProperty("pet", selected);
 				body.addProperty("petAct", (staying ? "1" : "0") + ";" + (lastAct.isEmpty() ? "none" : lastAct) + ";" + actSeq);
 			}
 		});
@@ -509,11 +531,15 @@ public final class PetsModule extends AbstractModule implements Configurable, Pe
 				long stamp = java.nio.file.Files.exists(petFile()) ? java.nio.file.Files.getLastModifiedTime(petFile()).toMillis() : 0;
 				if (stamp != petStamp) {
 					pet = readPet();
+					if (stamp == 0) {
+						petStamp = 0; // deletion is a put-away, not another read every second
+					}
 				}
 			} catch (Exception ignored) {
 				// keep the current one
 			}
 		}
+		syncNetworkPet();
 		LivingEntity self = PvpCompat.localPlayer();
 		if (!isEnabled() || self == null || brain == null) {
 			attacked.clear();

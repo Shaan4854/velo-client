@@ -104,7 +104,8 @@ public final class VeloServerClient {
 		}
 		s.execute(() -> {
 			// several nudges can land inside one change (online + social); they are one read, not several
-			if (System.currentTimeMillis() - lastPollAt < NUDGE_COALESCE_MILLIS) {
+			long now = System.currentTimeMillis();
+			if (now < pollRetryAt || now - lastPollAt < NUDGE_COALESCE_MILLIS) {
 				return;
 			}
 			poll(base);
@@ -140,6 +141,10 @@ public final class VeloServerClient {
 	public static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
 
 	private static final AtomicReference<String> sessionToken = new AtomicReference<>();
+	// Keep an origin binding for queued cosmetic requests, without retaining an invalidated token.
+	private record EndpointSession(String base, java.lang.ref.WeakReference<String> token) {
+	}
+	private static volatile EndpointSession endpointSession;
 	private static volatile String authenticatedUuid;
 	private static volatile long nextAuthAttemptMillis;
 	private static ScheduledExecutorService scheduler;
@@ -184,6 +189,14 @@ public final class VeloServerClient {
 
 	public static String sessionToken() {
 		return sessionToken.get();
+	}
+
+	/** A token may only go to the configured server that issued it. */
+	public static String sessionTokenForServer(String base) {
+		String token = sessionToken.get();
+		EndpointSession endpoint = endpointSession;
+		return token != null && endpoint != null && endpoint.token().get() == token && endpoint.base().equals(base)
+				? token : null;
 	}
 
 	/** True while the live session came from an offline claim (not Microsoft). */
@@ -268,8 +281,11 @@ public final class VeloServerClient {
 						VeloRealtime.connectFailureCount(), ONLINE.size(), VeloRealtime.hopelessAfter());
 			}
 			long now = System.currentTimeMillis();
-			if (base != null && sessionToken.get() != null && now >= pollRetryAt && now - lastPollAt >= every) {
-				poll(base);
+			if (base != null && sessionToken.get() != null) {
+				if (now >= pollRetryAt && now - lastPollAt >= every) {
+					poll(base);
+				}
+				// A newly visible offline player should not have to wait for the socket safety poll.
 				fetchOfflineLooks(base);
 			}
 		}, POLL_INTERVAL_SECONDS, POLL_INTERVAL_SECONDS, TimeUnit.SECONDS);
@@ -414,8 +430,13 @@ public final class VeloServerClient {
 				}
 				return;
 			}
-			poll(base);
-			fetchOfflineLooks(base);
+			// A heartbeat publishes the local change; the socket sends the remote delta. Bootstrap once if
+			// the socket has not connected, then let the existing poll timer handle HTTP fallback/backoff.
+			long now = System.currentTimeMillis();
+			if (!VeloRealtime.connected() && (!onlineSeen || !base.equals(onlineBase))
+					&& now >= pollRetryAt && now - lastPollAt >= NUDGE_COALESCE_MILLIS) {
+				poll(base);
+			}
 			reportReachable("Connected");
 		} catch (HttpStatusException e) {
 			reportUnreachable(e.status >= 500
@@ -525,6 +546,7 @@ public final class VeloServerClient {
 			applyAdvertisedIntervals(response);
 			authenticatedUuid = uuid;
 			offlineClaimSession = true;
+			endpointSession = new EndpointSession(base, new java.lang.ref.WeakReference<>(token));
 			sessionToken.set(token);
 			net.veloclient.velo.client.cosmetics.CosmeticsCatalog.refresh(true);
 			return true;
@@ -550,6 +572,7 @@ public final class VeloServerClient {
 			String token = verifySession(base, uuid, serverId);
 			authenticatedUuid = uuid;
 			offlineClaimSession = false;
+			endpointSession = new EndpointSession(base, new java.lang.ref.WeakReference<>(token));
 			sessionToken.set(token);
 			// Fetch what you own right away - until then your equipped wings/cape couldn't be shown on you.
 			StoreClient.refresh(true, null);
@@ -756,7 +779,7 @@ public final class VeloServerClient {
 				boolean plus = user.has("plus") && !user.get("plus").isJsonNull() && user.get("plus").getAsBoolean();
 				boolean og = user.has("og") && !user.get("og").isJsonNull() && user.get("og").getAsBoolean();
 				entries.put(uuid, new VeloUserRegistry.Entry(username, str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), plus,
-						str(user, "nameStyle"), str(user, "wear"), og));
+						str(user, "nameStyle"), str(user, "wear"), og, str(user, "shield")));
 			}
 		}
 		VeloUserRegistry.replaceAll(entries);
@@ -801,15 +824,23 @@ public final class VeloServerClient {
 		}
 	}
 
+	private static long nextOfflineLookAt;
+	private static int offlineLookFailures;
+
 	/**
 	 * The last in-game look of players we see who aren't online with Velo right now (they play on another client) - asked
 	 * for in batches of up to 100 the render code queued (see VeloUserRegistry#offline). Failing is harmless.
 	 */
 	private static void fetchOfflineLooks(String base) {
+		long now = System.currentTimeMillis();
+		if (now < nextOfflineLookAt) {
+			return;
+		}
 		java.util.List<String> wanted = VeloUserRegistry.takeWanted(100);
 		if (wanted.isEmpty()) {
 			return;
 		}
+		nextOfflineLookAt = now + 5_000;
 		try {
 			JsonObject body = new JsonObject();
 			com.google.gson.JsonArray uuids = new com.google.gson.JsonArray();
@@ -824,11 +855,13 @@ public final class VeloServerClient {
 					continue;
 				}
 				found.put(uuid, new VeloUserRegistry.Entry("", str(user, "capeId"), str(user, "wingsId"), str(user, "auraId"), false, null,
-						str(user, "wear"), false));
+						str(user, "wear"), false, str(user, "shield")));
 			}
 			VeloUserRegistry.putOffline(wanted, found);
+			offlineLookFailures = 0;
 		} catch (Exception e) {
-			// older server or a network blip: they're asked for again later
+			offlineLookFailures = Math.min(offlineLookFailures + 1, 6);
+			nextOfflineLookAt = System.currentTimeMillis() + Math.min(300_000L, 15_000L << (offlineLookFailures - 1));
 		}
 	}
 

@@ -73,6 +73,24 @@ for (let i = 1; i <= 5; i++) {
 lat.sort((a, b) => a - b);
 console.log("EMOTE_LATENCY_MS median=" + lat[Math.floor(lat.length / 2)] + " max=" + lat[lat.length - 1] + " n=" + lat.length);
 
+// Idle and read-only posts must not fan out empty online deltas.
+wb.inbox.length = 0;
+await call("POST", "/v1/heartbeat", null, { sessionToken: A.token, emote: "wave;5" });
+await call("POST", "/v1/cosmetics/of", B.token, { uuids: [A.uuid], includeOnline: true });
+await call("POST", "/v1/heartbeat", null, { sessionToken: "invalid" });
+await new Promise((r) => setTimeout(r, 150));
+ok(!wb.inbox.some((x) => x.msg.t === "online"), "unchanged, read-only and rejected POSTs send no online frame");
+
+await call("POST", "/v1/heartbeat", null, { sessionToken: A.token, capeId: "wildfire", wingsId: "phoenix", shield: "lionheart" });
+const look = await wb.next((m) => m.t === "online" && m.users?.some((u) =>
+  u.uuid === A.uuid && u.capeId === "wildfire" && u.wingsId === "phoenix" && u.shield === "lionheart"), 3000).catch(() => null);
+ok(!!look && look.msg.version === look.msg.v, "B receives all three fields in a versioned online frame");
+
+await call("POST", "/v1/heartbeat", null, { sessionToken: A.token });
+const removeLook = await wb.next((m) => m.t === "online" && m.users?.some((u) =>
+  u.uuid === A.uuid && !u.capeId && !u.wingsId && !u.shield), 3000).catch(() => null);
+ok(!!removeLook, "B receives explicit unequip as an online change");
+
 // social: a message must nudge B, and only B
 wa.inbox.length = 0;
 await call("POST", "/v1/social/request", A.token, { target: B.name });
@@ -96,6 +114,9 @@ const gone = await wb.next((m) => m.t === "online", 3000).catch(() => null);
 ok(!!gone, "going offline nudges B");
 const ol2 = await call("GET", "/v1/online?since=0", B.token);
 ok(!(ol2.j.users ?? []).some((x) => x.uuid === A.uuid), "A gone from the online list");
+const offlineLook = await call("POST", "/v1/cosmetics/of", B.token, { uuids: [A.uuid] });
+ok(offlineLook.s === 200 && !offlineLook.j.users.some((u) => u.uuid === A.uuid),
+  "A's previous cloak, wings and shield do not reappear after going offline");
 
 // second socket for the same player replaces the first
 const wb2 = await connect(B.token);

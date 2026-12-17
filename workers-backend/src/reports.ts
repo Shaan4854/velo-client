@@ -75,6 +75,7 @@ export class Reports {
     this.sql.exec(
       `CREATE TABLE IF NOT EXISTS reports (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, username TEXT, uuid TEXT, kind TEXT, title TEXT, preview TEXT, size INTEGER NOT NULL, data TEXT NOT NULL)`,
     );
+    this.sql.exec(`CREATE INDEX IF NOT EXISTS reports_newest ON reports (ts DESC, id DESC)`);
   }
 
   private limited(who: string): void {

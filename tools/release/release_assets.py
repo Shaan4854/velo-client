@@ -19,6 +19,7 @@ usage:
   release_assets.py alias   --version V --dir DIR                             copies each app zip to the tag-form name a dash-form tag needs
   release_assets.py check   --version V --mode M (--dir DIR | --json FILE) [--tester] [--manifests]
   release_assets.py check-app-aliases --version V (--dir DIR | --json FILE)   both names of every app zip (or neither)
+  release_assets.py check-java-manifests --version V --dir DIR [--platform P] [--java-feature N]
 """
 import argparse, hashlib, json, os, re, shutil, sys, zipfile
 
@@ -218,6 +219,56 @@ def check(names, v, mode, tester=False, appimage=False):
     return errors + check_app_aliases(names, v, tester)
 
 
+def check_java_manifests(directory, v, tester=False, platform=None, java_feature=None):
+    """Check the actual Java app archive(s) before release upload, without expanding launcher jars."""
+    version = app_version(v)
+    if not re.fullmatch(r"\d+(?:\.\d+)+", version):
+        return [f"invalid Java app version: {v}"]
+    metadata = "velo-launcher-app.json"
+    errors = []
+    for pl in ([platform] if platform else PLATFORMS):
+        name = zips(version, tester)["java"][pl]
+        try:
+            with zipfile.ZipFile(os.path.join(directory, name)) as z:
+                entries = z.namelist()
+                names = set(entries)
+                if len(entries) != len(names):
+                    errors.append(f"{name}: duplicate ZIP entry")
+                    continue
+                if metadata not in names:
+                    errors.append(f"{name}: no {metadata}")
+                    continue
+                if z.getinfo(metadata).file_size > 64 * 1024:
+                    errors.append(f"{name}: {metadata} is too large")
+                    continue
+                m = json.loads(z.read(metadata))
+                if not isinstance(m, dict):
+                    errors.append(f"{name}: manifest must be a JSON object")
+                    continue
+                if m.get("version") != version or m.get("platform") != pl:
+                    errors.append(f"{name}: manifest identifies {m.get('version')!r}/{m.get('platform')!r}; expected {version}/{pl}")
+                feature = m.get("javaFeature")
+                if type(feature) is not int or feature <= 0:
+                    errors.append(f"{name}: javaFeature must be a positive integer")
+                elif java_feature is not None and feature != java_feature:
+                    errors.append(f"{name}: javaFeature {feature}; expected {java_feature}")
+                files = m.get("files")
+                if not isinstance(files, list) or not all(
+                    isinstance(f, str) and f and "/" not in f and "\\" not in f and ".." not in f
+                    for f in files
+                ):
+                    errors.append(f"{name}: manifest files must be flat filenames")
+                elif len(set(files)) != len(files) or set(files) != names - {metadata}:
+                    errors.append(f"{name}: manifest files do not match the package")
+                if "launcher.jar" not in names or z.getinfo("launcher.jar").file_size == 0:
+                    errors.append(f"{name}: missing or empty launcher.jar")
+        except FileNotFoundError:
+            errors.append(f"missing {name}")
+        except (OSError, RuntimeError, ValueError, zipfile.BadZipFile) as error:
+            errors.append(f"{name}: cannot read app ZIP or manifest ({error})")
+    return errors
+
+
 def check_manifests(directory, v, tester=False):
     """The native zips' own manifests: version, kind, platform, javaFeature, binary and files must agree with the name and the content."""
     errors = []
@@ -251,7 +302,7 @@ def listing(directory):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["names", "expected", "collect", "select", "alias", "check", "check-app-aliases"])
+    ap.add_argument("cmd", choices=["names", "expected", "collect", "select", "alias", "check", "check-app-aliases", "check-java-manifests"])
     ap.add_argument("--version", required=True)
     ap.add_argument("--mode", choices=MODES, default="java")
     ap.add_argument("--tester", action="store_true")
@@ -263,6 +314,8 @@ def main():
     ap.add_argument("--part", choices=["all", "zips", "installers"], default="all")
     ap.add_argument("--manifests", action="store_true")
     ap.add_argument("--manifests-only", action="store_true", help="check only the native zips' manifests (one runner's folder)")
+    ap.add_argument("--platform", choices=PLATFORMS)
+    ap.add_argument("--java-feature", type=int)
     a = ap.parse_args()
     v = a.version
     if a.cmd == "names":
@@ -327,6 +380,14 @@ def main():
         for e in errors:
             print("FAIL", e)
         print(f"{'FAIL' if errors else 'ok'}: app zip names for {v}")
+        return 1 if errors else 0
+    if a.cmd == "check-java-manifests":
+        if not a.dir:
+            ap.error("check-java-manifests needs --dir")
+        errors = check_java_manifests(a.dir, v, a.tester, a.platform, a.java_feature)
+        for error in errors:
+            print("FAIL", error)
+        print(f"{'FAIL' if errors else 'ok'}: Java app manifests for {v}")
         return 1 if errors else 0
     # check
     if a.manifests_only:

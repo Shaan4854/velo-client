@@ -49,16 +49,20 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
+            app-platform: linux-x64
             # .deb for Debian/Ubuntu, .tar.gz (app folder + runtime) for Arch (packaging/aur) and other distros
             asset-glob: launcher/build/jpackage-dist/*.deb launcher/build/jpackage-dist/*.tar.gz launcher/build/jpackage-dist/*-app-*.zip
           - os: windows-latest
+            app-platform: windows-x64
             asset-glob: launcher/build/jpackage-dist/*.exe launcher/build/jpackage-dist/*-app-*.zip
           # macOS: one runner per CPU, since jpackage bundles the JDK that runs it -
           # macos-latest is Apple Silicon (arm64), macos-15-intel is Intel (x64).
           # launcher/build.gradle names the results ...-macos-arm64.dmg / ...-macos-x64.dmg.
           - os: macos-latest
+            app-platform: macos-arm64
             asset-glob: launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip
           - os: macos-15-intel
+            app-platform: macos-x64
             asset-glob: launcher/build/jpackage-dist/*.dmg launcher/build/jpackage-dist/*-app-*.zip
     runs-on: ${{ matrix.os }}
     steps:
@@ -89,10 +93,11 @@ jobs:
         run: ./gradlew :1.21.1:build :1.21.4:build :1.21.10:build :1.21.11:build :26.1:build :26.2:build :26.3:build -q
 
       - name: Build the legacy 1.8.9 jar
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
+        if: github.repository == 'Shaan4854/velo-client' && startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
         shell: bash
         working-directory: legacy
         run: |
+          set -euo pipefail
           chmod +x ./gradlew
           ./gradlew build -x test --max-workers=2 2>&1 | tail -20
 
@@ -102,7 +107,7 @@ jobs:
       # Minecraft <version>". One runner carries all eight jars, the 1.8.9 build included: the legacy jar is built on
       # windows-latest only, so the upload cannot live on another runner.
       - name: Attach the game jars for every supported version
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
+        if: github.repository == 'Shaan4854/velo-client' && startsWith(github.ref, 'refs/tags/v') && matrix.os == 'windows-latest'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -126,7 +131,21 @@ jobs:
         shell: bash
         env:
           GAME_JARS: ${{ needs.decide.outputs.release == 'native' && '-PgameJars=legacy' || '' }}
-        run: ./gradlew :launcher:jpackageDist -q $GAME_JARS ${{ github.event.inputs.launcher_version != '' && format('-PlauncherVersion={0}', github.event.inputs.launcher_version) || '' }}
+          REQUESTED_VERSION: ${{ github.event.inputs.launcher_version }}
+          APP_PLATFORM: ${{ matrix.app-platform }}
+        run: |
+          set -euo pipefail
+          VERSION="$REQUESTED_VERSION"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          if [[ -z "$VERSION" ]]; then
+            VERSION=$(sed -nE 's/^def launcherAppVersion.*\?: "([0-9.]+)"\).*/\1/p' launcher/build.gradle)
+          fi
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)+(-[0-9]+)?$ ]] || { echo "::error::invalid launcher version"; exit 1; }
+          APP_VERSION="${VERSION/-/.}"
+          ./gradlew :launcher:jpackageDist -q $GAME_JARS "-PlauncherVersion=$APP_VERSION"
+          python3 tools/release/release_assets.py check-java-manifests --version "$VERSION" --dir launcher/build/jpackage-dist --platform "$APP_PLATFORM" --java-feature 25
 
       - uses: actions/upload-artifact@v4
         with:
@@ -138,7 +157,7 @@ jobs:
       # LAST installer that fits, so both families in one release would be a lottery) - only the Java app zips go, for
       # launchers that still hop through them. The installers stay in the workflow artifacts above (tools/release/go.sh java-park).
       - name: Attach to the tag's release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: github.repository == 'Shaan4854/velo-client' && startsWith(github.ref, 'refs/tags/v')
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MODE: ${{ needs.decide.outputs.release }}
@@ -168,7 +187,7 @@ jobs:
   # ones), native = the zips and the native installers. tools/release/release_assets.py is the one place that knows the names.
   attach-native:
     needs: [decide, native]
-    if: startsWith(github.ref, 'refs/tags/v') && needs.decide.outputs.release != 'java'
+    if: github.repository == 'Shaan4854/velo-client' && startsWith(github.ref, 'refs/tags/v') && needs.decide.outputs.release != 'java'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -223,8 +242,8 @@ jobs:
           # The tag creates a DRAFT, and `gh release view <tag>` cannot see a draft (the releases/tags endpoint answers
           # 404 for one), so this gate used to fail on the very release it exists to check - and would have passed a bad
           # one the day it started working. The list endpoint does return drafts, so read it there.
-          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
-            --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | {assets: .assets}" > assets.json
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate --slurp \
+            --jq "[.[][] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | {assets: .assets}" > assets.json
           if [ "$(jq -r '.assets | length' assets.json)" = "0" ]; then
             echo "::error::release ${GITHUB_REF_NAME} not found, or it has no assets yet"
             exit 1
@@ -240,7 +259,11 @@ jobs:
   # version and rejected any empty or truncated one. A failed check leaves the draft unpublished.
   verify-jars:
     needs: [decide, package, native, attach-native, verify-app-names]
-    if: always() && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      ${{ !cancelled() && github.repository == 'Shaan4854/velo-client' && startsWith(github.ref, 'refs/tags/v') &&
+          needs.decide.result == 'success' && needs.package.result == 'success' && needs.verify-app-names.result == 'success' &&
+          (needs.decide.outputs.release == 'java' ||
+           (needs.native.result == 'success' && needs.attach-native.result == 'success')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -256,8 +279,8 @@ jobs:
           set -euo pipefail
           for i in $(seq 1 30); do
             # Drafts are invisible to releases/tags, so look for the tag in the list endpoint instead.
-            if [ -n "$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
-              --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .id" 2>/dev/null)" ]; then
+            if [ -n "$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate --slurp \
+              --jq "[.[][] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .id" 2>/dev/null)" ]; then
               echo "release ${GITHUB_REF_NAME} is there"
               exit 0
             fi
@@ -270,7 +293,7 @@ jobs:
       - name: Every supported Minecraft version has a jar, and none is empty or truncated
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 tools/release/verify_release_jars.py --tag "${GITHUB_REF_NAME}"
+        run: python3 tools/release/verify_release_jars.py --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
 
       # Reached only when the check above passed: this step is what makes a jar-less release impossible.
       # Set the repository variable RELEASE_DRAFT_ONLY=true to run the whole guard on a throwaway tag and leave the
@@ -282,8 +305,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          draft=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate \
-            --jq "[.[] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .draft")
+          draft=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --paginate --slurp \
+            --jq "[.[][] | select(.tag_name == \"${GITHUB_REF_NAME}\")] | first | .draft")
           if [ "$draft" = "true" ]; then
             gh release edit "${GITHUB_REF_NAME}" --draft=false --latest
             echo "published ${GITHUB_REF_NAME}"

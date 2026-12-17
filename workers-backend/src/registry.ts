@@ -113,6 +113,12 @@ interface OnlineUser {
   shield?: string | null;
 }
 
+class DatabaseUnavailable extends Error {
+  constructor() { super("Durable Object database quota unavailable"); }
+}
+const quotaRefused = (error: unknown) =>
+  error instanceof DatabaseUnavailable || /rows read|Exceeded allowed/i.test(String((error as Error)?.message ?? error));
+
 class HttpError extends Error {
   constructor(public status: number, message: string, public body: Record<string, unknown> = {}) {
     super(message);
@@ -164,7 +170,7 @@ const cleanNameStyle = (v: unknown): string | null => {
 
 export class RegistryDO {
   private sql: SqlStorage;
-  /** Rows-read accounting: every statement is counted, and every row it materialises. Used by the test hook only. */
+  /** Count statements and SQLite cursor rowsRead, not the number of returned rows. Test hook only. */
   private sqlQueries = 0;
   private sqlRows = 0;
   /** True once the database has refused a read (the free-tier rows-read cap). Reads then serve empty/defaults. */
@@ -172,10 +178,10 @@ export class RegistryDO {
 
   /** Marks the object degraded once, with a log line, so a spent database is visible in the Worker's logs. */
   private markDegraded(why: string): void {
-    this.lastDegradedAt = Date.now();
+    this.lastDegradedAt = this.nowMs();
     if (this.degraded) return;
     this.degraded = true;
-    console.log(`velo: DEGRADED - ${why} - reads answer empty, writes fail closed until the limit resets`);
+    console.log(`velo: DEGRADED - ${why} - database-dependent features are temporarily unavailable`);
   }
   /** Test seam: pretend the quota is exhausted, so the degraded paths can be proven without waiting for a real cap. */
   private simulateDbFailure = false;
@@ -194,49 +200,29 @@ export class RegistryDO {
       get(target, prop) {
         if (prop === "exec") {
           return (query: string, ...args: unknown[]) => {
-            // While degraded, try the database again only every 30 s: a spent quota must not cost a real query per
-            // request, and the object recovers by itself once the limit resets.
-            if (self.simulateDbFailure || (self.degraded && Date.now() - self.lastDegradedAt < RegistryDO.DEGRADED_RETRY_MS)) {
-              // A read that cannot run answers "nothing" instead of throwing: a player must still be able to connect and
-              // see an empty world while the quota is spent. A write still throws, so nothing silently half-lands.
-              const isRead = /^\s*(SELECT|EXPLAIN|PRAGMA|WITH)\b/i.test(query);
-              if (isRead) {
-                self.markDegraded("database refused a read");
-                self.sqlQueries++;
-                return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator](), rowsWritten: 0 };
-              }
-              throw new Error("Exceeded allowed rows read in Durable Objects free tier.");
+            // Skipped operations do not move the retry deadline. Only a real attempt can back it off.
+            if (self.degraded && self.nowMs() - self.lastDegradedAt < RegistryDO.DEGRADED_RETRY_MS) {
+              throw new DatabaseUnavailable();
             }
-            // Past the 30 s retry window the real database is tried again, and a spent quota makes that read throw.
-            // Letting it out of here is what still turned offline-claim and heartbeat into a 503 on production even
-            // after the sweep was fixed: the route's first read was the throw. A refused READ answers "nothing" and
-            // marks the object degraded, so the next 30 s are quiet again; a refused WRITE still throws, so nothing
-            // silently half-lands.
-            let res: { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number };
             try {
-              res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
-            } catch (e) {
-              const refused = /rows read|Exceeded allowed/i.test(String((e as Error)?.message ?? e));
-              if (!refused || !/^\s*(SELECT|EXPLAIN|PRAGMA|WITH)\b/i.test(query)) throw e;
-              self.markDegraded("database refused a read");
+              if (self.simulateDbFailure) throw new DatabaseUnavailable();
+              const res = (target as unknown as { exec(q: string, ...a: unknown[]): { toArray(): unknown[]; rowsWritten?: number; rowsRead?: number; size?: number } }).exec(query, ...args);
+              // SQLite can refuse while materialising the cursor, not just during exec().
+              const rows = res.toArray();
               self.sqlQueries++;
-              return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator](), rowsWritten: 0 };
+              self.sqlRows += res.rowsRead ?? 0;
+              return {
+                toArray: () => rows,
+                [Symbol.iterator]: () => rows[Symbol.iterator](),
+                rowsWritten: res.rowsWritten,
+                rowsRead: res.rowsRead,
+                size: res.size,
+              };
+            } catch (error) {
+              if (!quotaRefused(error)) throw error;
+              self.markDegraded("database refused an operation");
+              throw new DatabaseUnavailable();
             }
-            if (self.degraded) {
-              self.degraded = false;
-              console.log("velo: RECOVERED - the database answers again");
-            }
-            let rows: unknown[] = [];
-            try { rows = res.toArray(); } catch { rows = []; }
-            self.sqlQueries++;
-            self.sqlRows += rows.length;
-            return {
-              toArray: () => rows,
-              [Symbol.iterator]: () => rows[Symbol.iterator](),
-              rowsWritten: res.rowsWritten,
-              rowsRead: res.rowsRead,
-              size: res.size,
-            };
           };
         }
         const value = (target as unknown as Record<string | symbol, unknown>)[prop as string];
@@ -244,13 +230,17 @@ export class RegistryDO {
       },
     }) as unknown as SqlStorage;
   }
-  private social: Social;
-  private parties: Parties;
+  private social!: Social;
+  private parties!: Parties;
   private reports: Reports;
-  private notes: Notes;
+  private notes!: Notes;
+  private socialReady = false;
+  private storageReady = false;
+  private onlineDirty = false;
   private sessions = new Map<string, Session>();
   private challenges = new Map<string, Challenge>();
   private lastLooks = new Map<string, { capeId: string | null; wingsId: string | null; auraId: string | null; wear: string | null; pet: string | null; shield?: string | null }>();
+  private pendingLooks = new Set<string>();
   private capeOf = new Map<string, string>(); // uuid -> hash
   private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
   private rate = new Map<string, number[]>();
@@ -273,33 +263,17 @@ export class RegistryDO {
       this.simulateDbFailure = true;
       this.degraded = true;
     }
-    // These constructors read their tables. When the account is over its rows-read cap that read throws, and a throw
-    // here used to take the whole Durable Object down - every route 500. Come up degraded instead: presence, sessions
-    // and the online feed live in memory and keep working; social, party and notes routes answer 503.
-    try {
-      this.social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
-      this.parties = new Parties(this.social);
-      this.notes = new Notes(this.sql, this.social, this.parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
-    } catch {
-      // A stub that answers empties: the routes that need the social journal answer 200 with nothing rather than 500.
-      this.markDegraded("database refused the social/notes tables");
-      const empty: unknown = new Proxy({}, {
-        get: (_t, prop) => (..._args: unknown[]) => {
-          if (prop === "currentSeq") return 0;
-          if (prop === "hasEventsAfter") return false;
-          if (prop === "list" || prop === "inbox" || prop === "messages") return [];
-          if (prop === "state") return { friends: [], requests: [], blocked: [], invisible: false };
-          if (prop === "poll") return { events: [], seq: 0 };
-          return undefined;
-        },
-      });
-      this.social = empty as Social;
-      this.parties = empty as Parties;
-      this.notes = empty as Notes;
-    }
     this.reports = new Reports(this.sql);
     state.blockConcurrencyWhile(async () => {
-      try {
+      try { this.initializeStorage(); } catch (error) {
+        if (!quotaRefused(error)) throw error;
+      }
+    });
+  }
+
+  /** Retry a partially failed cold start before serving database-backed routes. */
+  private initializeStorage(): void {
+    if (!this.storageReady) {
       this.reports.init();
       this.sql.exec(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, data TEXT NOT NULL)`);
       this.sql.exec(`CREATE TABLE IF NOT EXISTS mc_names (lname TEXT PRIMARY KEY, uuid TEXT NOT NULL)`);
@@ -353,46 +327,92 @@ export class RegistryDO {
       }
       const now = Date.now();
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
-        const s = JSON.parse(row.data as string) as Session;
-        if (s.expires >= now) this.sessions.set(row.token as string, s);
+        const session = JSON.parse(row.data as string) as Session;
+        const token = row.token as string;
+        if (session.expires >= now && !this.sessions.has(token)) this.sessions.set(token, session);
       }
-      for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) this.lastLooks.set(row.uuid as string, JSON.parse(row.data as string));
-      for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) this.skinOf.set(row.uuid as string, { hash: row.hash as string, slim: row.slim === 1 });
-      for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) this.capeOf.set(row.uuid as string, row.hash as string);
-      } catch {
-        // The free-tier rows-read cap refuses even the schema check. Come up degraded rather than throwing out of the
-        // constructor, which is what turned a spent quota into a 500 on every single route.
-        this.markDegraded("database refused the schema check");
+      for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) {
+        const uuid = row.uuid as string;
+        if (!this.lastLooks.has(uuid)) this.lastLooks.set(uuid, JSON.parse(row.data as string));
       }
+      for (const row of this.sql.exec(`SELECT uuid, hash, slim FROM skins`)) {
+        const uuid = row.uuid as string;
+        if (!this.skinOf.has(uuid)) this.skinOf.set(uuid, { hash: row.hash as string, slim: row.slim === 1 });
+      }
+      for (const row of this.sql.exec(`SELECT uuid, hash FROM cape_owners`)) {
+        const uuid = row.uuid as string;
+        if (!this.capeOf.has(uuid)) this.capeOf.set(uuid, row.hash as string);
+      }
+      this.storageReady = true;
+    }
+    if (!this.socialReady) {
+      const social = new Social(this.sql, { hasLive: (u, k) => this.hasLive(u, k) });
+      const parties = new Parties(social);
+      const notes = new Notes(this.sql, social, parties, (u) => this.isPlus(u), () => this.notesPlusOnly(), () => this.nowMs());
+      this.social = social;
+      this.parties = parties;
+      this.notes = notes;
+      this.socialReady = true;
+    }
+  }
+
+  private recoverDatabase(): void {
+    if (!this.degraded || this.nowMs() - this.lastDegradedAt < RegistryDO.DEGRADED_RETRY_MS) return;
+    try {
+      this.sql.exec("SELECT 1").toArray();
+      this.initializeStorage();
+      for (const uuid of this.pendingLooks) this.saveLook(uuid);
+      this.degraded = false;
+      this.dropPlusCache();
+      console.log("velo: RECOVERED - the database answers again");
+    } catch (error) {
+      if (!quotaRefused(error)) throw error;
+    }
+  }
+
+  private unavailable(): Response {
+    return json(503, { error: "The server is over its database limit for today. Velo features will retry automatically." }, {
+      "retry-after": String(RegistryDO.DEGRADED_RETRY_MS / 1000),
+      "cache-control": "no-store",
     });
   }
 
   async fetch(request: Request): Promise<Response> {
-    const seqBefore = this.social.currentSeq();
+    const path = new URL(request.url).pathname;
     // A test may pin the clock for one request; the header is inert outside TEST_HOOKS, which no deploy sets.
     this.testNow = null;
     if (this.env.TEST_HOOKS === "1") {
       const raw = request.headers.get("x-test-now");
       if (raw && /^\d{1,16}$/.test(raw)) this.testNow = Number(raw);
     }
+    const isSocialPath = /^\/v1\/(social|party|notes)\//.test(path);
+    let seqBefore = this.social?.currentSeq() ?? 0;
+    const versionBefore = this.version;
     try {
+      this.recoverDatabase();
+      seqBefore = this.social?.currentSeq() ?? 0;
       this.sweep();
-      if (new URL(request.url).pathname === "/v1/ws") return this.openSocket(request);
-      return await this.route(request);
-    } catch (e) {
-      if (e instanceof HttpError) return json(e.status, { error: e.message, ...e.body });
-      if (e instanceof SocialError || e instanceof ReportError) return json(e.status, { error: e.message });
-      console.error(e);
-      const message = String((e as Error)?.message ?? e);
-      // A write the database refused because the account is over its rows-read cap fails closed with a clear 503.
-      if (/rows read|Exceeded allowed/i.test(message)) {
-        return json(503, { error: "The server is over its database limit for today. Velo features are paused until it resets at 00:00 UTC." }, { "retry-after": "600" });
+      if (path === "/v1/ws") return this.openSocket(request);
+      // A synthesized empty state is not a successful social response. In particular, seq=0
+      // with no pollAfterMs makes old Java launchers retry all three social endpoints at once.
+      if (isSocialPath && (this.degraded || !this.socialReady)) return this.unavailable();
+      const response = await this.route(request);
+      try { this.social?.flush(); } catch (error) {
+        if (!quotaRefused(error)) console.error(error);
+        else if (isSocialPath) return this.unavailable();
       }
+      return response;
+    } catch (error) {
+      if (error instanceof HttpError) return json(error.status, { error: error.message, ...error.body });
+      if (error instanceof SocialError || error instanceof ReportError) return json(error.status, { error: error.message });
+      if (quotaRefused(error)) return this.unavailable();
+      console.error(error);
       return json(500, { error: "Internal server error" });
     } finally {
-      // flush() writes the social journal; a refused write must not turn a served request into a 500.
-      try { this.social.flush(); } catch { this.degraded = true; }
-      if (request.method === "POST") this.pushChanges(seqBefore);
+      if (this.onlineDirty || this.version !== versionBefore || this.notesChanged ||
+          (!this.degraded && (this.social?.currentSeq() ?? 0) > seqBefore)) {
+        try { this.pushChanges(seqBefore); } catch (error) { console.error(error); }
+      }
     }
   }
 
@@ -416,6 +436,7 @@ export class RegistryDO {
     server.serializeAttachment({ v: -1, s: 0 });
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     server.send(JSON.stringify({ t: "hello" }));
+    this.pushChanges(this.social?.currentSeq() ?? 0);
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -432,43 +453,56 @@ export class RegistryDO {
    * survives hibernation, so the deltas are per socket and nothing is held in memory per connection.
    */
   private pushChanges(seqBefore: number): void {
-    const sockets = this.state.getWebSockets();
-    if (!sockets.length) return;
+    const sockets = this.state.getWebSockets().filter((ws) => ws.readyState === 1);
+    if (!sockets.length) {
+      this.notesChanged = false;
+      return;
+    }
     const notes = this.notesChanged;
     this.notesChanged = false;
-    const socialNow = this.social.currentSeq();
-    let pushed = 0;
+    const socialNow = this.degraded ? seqBefore : this.social?.currentSeq() ?? seqBefore;
+    const now = Date.now();
+    if (this.onlineDirty) this.refreshOnline(now);
+    // Most sockets have the same cursor; build/encode each delta only once.
+    const onlineFrames = new Map<number, { frame: string; advance: boolean }>();
     for (const ws of sockets) {
       const at = (ws.deserializeAttachment() as { v: number; s: number } | null) ?? { v: -1, s: 0 };
-      const ans = this.onlineAnswer(at.v);
+      let v = at.v;
+      let s = at.s;
       const msgs: string[] = [];
-      // Cap the payload: a full list of a big server is not worth a message this size - tell the client to read once.
-      const users = (ans.users ?? []).slice(0, ONLINE_PUSH_MAX_USERS);
-      const tooMany = (ans.users ?? []).length > ONLINE_PUSH_MAX_USERS;
-      msgs.push(JSON.stringify({
-        t: "online",
-        v: ans.version,
-        users: tooMany ? [] : users,
-        removed: ans.removed ?? [],
-        delta: ans.delta === true,
-        full: ans.delta !== true,
-        ...(tooMany ? { read: true } : {}),
-      }));
-      if (notes) msgs.push(JSON.stringify({ t: "notes" }));
+      if (at.v !== this.version) {
+        let entry = onlineFrames.get(at.v);
+        if (!entry) {
+          const ans = this.onlineAnswer(at.v, now, false);
+          const tooMany = ans.users.length > ONLINE_PUSH_MAX_USERS;
+          entry = {
+            frame: JSON.stringify({
+              t: "online", v: ans.version, version: ans.version, serverTimeMillis: now,
+              users: tooMany ? [] : ans.users, removed: ans.removed ?? [],
+              delta: ans.delta === true, full: ans.delta !== true,
+              ...(tooMany ? { read: true } : {}),
+            }),
+            advance: !tooMany,
+          };
+          onlineFrames.set(at.v, entry);
+        }
+        msgs.push(entry.frame);
+        // The client has to fetch a capped message, so do not pretend it received that snapshot.
+        if (entry.advance) v = this.version;
+      }
+      if (notes && !this.degraded) msgs.push(JSON.stringify({ t: "notes" }));
       const uuid = this.state.getTags(ws)[0];
-      if (socialNow > seqBefore && uuid && this.social.hasEventsAfter(uuid, at.s)) {
+      if (socialNow > seqBefore && uuid && this.social?.hasEventsAfter(uuid, at.s)) {
         const p = this.social.poll(uuid, at.s);
         msgs.push(JSON.stringify({ t: "social", seq: p.seq, reset: p.reset === true, events: p.events ?? [] }));
-        ws.serializeAttachment({ ...at, s: p.seq });
-      } else {
-        ws.serializeAttachment({ ...at, v: ans.version });
+        s = p.seq;
       }
-      for (const m of msgs) {
-        try { ws.send(m); } catch { /* socket gone, close handler cleans up */ }
-      }
-      pushed++;
+      if (!msgs.length) continue;
+      try {
+        for (const message of msgs) ws.send(message);
+        ws.serializeAttachment({ v, s });
+      } catch { /* socket gone, close handler cleans up */ }
     }
-    if (pushed && this.version !== undefined) this.onlineCache = null;
   }
 
   webSocketMessage(_ws: WebSocket, _message: string | ArrayBuffer): void {
@@ -496,12 +530,12 @@ export class RegistryDO {
     // Another tab may still be connected; the closing socket itself is still in this list, so count only open ones.
     const stillOpen = this.state.getWebSockets(uuid).filter((other) => other !== ws && other.readyState === 1);
     if (stillOpen.length > 0) return;
-    const seqBefore = this.social.currentSeq();
+    const seqBefore = this.social?.currentSeq() ?? 0;
     let changed = false;
     for (const s of this.sessions.values()) {
       if (s.uuid !== uuid || s.kind !== "game" || s.closedAt) continue;
       s.closedAt = Date.now();
-      this.onlineCache = null;
+      this.onlineDirty = true;
       changed = true;
     }
     if (!changed) return;
@@ -521,17 +555,18 @@ export class RegistryDO {
       case "/v1/health":
         need("GET");
         // `degraded` is the honest answer to "is it fine": a 200 with a spent database looks healthy from the outside,
-        // so the health body says which state the object is in and why. `database: refused` means reads are being
-        // answered empty because the rows-read cap is spent - serving, but not saving.
+        // so the health body says when DB-dependent routes are temporarily unavailable.
+        // Already-connected players can still use the in-memory cosmetics feed.
+        const onlineCount = this.liveGameSessions().size;
         return json(200, {
           status: this.degraded ? "degraded" : "ok",
-          onlineCount: this.onlineUsers().length,
+          onlineCount,
           degraded: this.degraded,
           database: this.degraded ? "refused" : "ok",
         });
       case "/v1/stats/live":
         need("GET");
-        return json(200, { online: this.onlineUsers().length, today: this.seenToday.size, at: Date.now() }, { "cache-control": "public, max-age=30" });
+        return json(200, { online: this.liveGameSessions().size, today: this.seenToday.size, at: Date.now() }, { "cache-control": "public, max-age=30" });
       case "/v1/session/challenge":
         need("POST");
         return this.challenge(request);
@@ -547,7 +582,7 @@ export class RegistryDO {
         const body = await this.body(request);
         const token = typeof body.sessionToken === "string" ? body.sessionToken : null;
         if (token) path.endsWith("end-game") ? this.endGameSessions(token) : this.endSession(token);
-        return json(200, { ok: true, onlineCount: this.onlineUsers().length, capeId: null, ogEligible: false });
+        return json(200, { ok: true, onlineCount: this.liveGameSessions().size, capeId: null, ogEligible: false });
       }
       case "/v1/heartbeat":
         need("POST");
@@ -933,8 +968,12 @@ export class RegistryDO {
       }
       case "dbfail": {
         this.simulateDbFailure = b.on === true;
-        if (this.simulateDbFailure) this.degraded = true;
-        else this.degraded = false;
+        if (this.simulateDbFailure) this.markDegraded("simulated quota refusal");
+        else if (b.deferRecovery !== true) {
+          // Existing tests clear the fault immediately; deferRecovery exercises the real retry deadline.
+          this.lastDegradedAt = this.nowMs() - RegistryDO.DEGRADED_RETRY_MS;
+          this.recoverDatabase();
+        }
         return json(200, { simulating: this.simulateDbFailure, degraded: this.degraded });
       }
       case "sqlstats": {
@@ -1027,7 +1066,8 @@ export class RegistryDO {
     const uuid = this.authed(request);
     await this.seedCatalogOnce();
     let balance = 0;
-    try { balance = this.creditLogin(uuid); } catch { this.degraded = true; }
+    try { balance = this.creditLogin(uuid); }
+    catch (error) { if (!quotaRefused(error)) throw error; }
     return json(200, {
       balance,
       owner: false,
@@ -1792,9 +1832,8 @@ export class RegistryDO {
   }
 
   /** The daily login bonus: once per UTC day, on the player's first request of that day. Returns the balance. */
-  private creditLogin(uuid: string): number {
+  private creditLogin(uuid: string, w = this.wallet(uuid)): number {
     const today = utcDay(this.nowMs()); // one clock for every time decision, so a test can move it
-    const w = this.wallet(uuid);
     if (w.day === today) return w.balance;
     // Relative, and the day guard lives in the WHERE clause: a second request for the same day updates nothing.
     this.state.storage.transactionSync(() => {
@@ -1806,9 +1845,8 @@ export class RegistryDO {
     return this.wallet(uuid).balance;
   }
 
-  private creditPlaytime(uuid: string, now = this.nowMs()): void {
+  private creditPlaytime(uuid: string, now: number, w: Wallet): void {
     if (COINS.playtimePerHeartbeat <= 0) return;
-    const w = this.wallet(uuid);
     if (w.play * COINS.playtimePerHeartbeat >= COINS.playtimeDailyCap) return;
     // A real minute of play, measured on the JS clock: a burst inside the gap earns nothing. Both guards are in the
     // WHERE clause as well, so a heartbeat that raced another one still credits once.
@@ -2369,15 +2407,23 @@ export class RegistryDO {
     for (const [token, s] of this.sessions) {
       if (s.expires < now) {
         this.sessions.delete(token);
-        this.sql.exec(`DELETE FROM sessions WHERE token = ?`, token);
+        if (s.kind === "game") this.onlineDirty = true;
         gone.add(s.uuid);
+        if (!this.degraded) {
+          try { this.sql.exec(`DELETE FROM sessions WHERE token = ?`, token); }
+          catch (error) { if (!quotaRefused(error)) throw error; }
+        }
       }
     }
-    for (const u of gone) this.social.refreshPresence(u);
+    if (!this.degraded) {
+      for (const u of gone) {
+        try { this.social?.refreshPresence(u); } catch (error) { if (!quotaRefused(error)) throw error; }
+      }
+    }
     if (now - this.lastLimitSweep > 600_000) {
       this.lastLimitSweep = now;
-      this.social.sweepLimits();
-      this.parties.sweep();
+      this.social?.sweepLimits();
+      this.parties?.sweep();
     }
     for (const [id, c] of this.challenges) if (c.expires < now) this.challenges.delete(id);
     if (this.rate.size > 2000) this.rate.clear();
@@ -2446,9 +2492,10 @@ export class RegistryDO {
       if (!existing) {
         this.sql.exec(`INSERT INTO offline_claims (lname, uuid, secret_hash) VALUES (?, ?, ?)`, lname, uuid, secretHash);
       }
-    } catch {
-      // The claim is a convenience (it reserves the name); a refused write must not stop a player logging in.
-      this.degraded = true;
+    } catch (error) {
+      // Do not report a successful claim when the name checks/claim cannot be finished.
+      if (!quotaRefused(error)) throw error;
+      throw new DatabaseUnavailable();
     }
     // A wallet belongs to the account (the uuid), never to the name and never to the secret - but the offline uuid is
     // derived from the name alone, so a stranger who claims this name gets a session for the same uuid, and with it the
@@ -2466,20 +2513,22 @@ export class RegistryDO {
       emote: null, wear: null, pet: null, petAct: null, og: false, expires: Date.now() + SESSION_TTL_MS,
     };
     this.sessions.set(token, s);
+    if (kind === "game") this.onlineDirty = true;
     this.persist(token, s);
     this.seenToday.add(uuid);
-    try { this.social.onAuthenticated(uuid, username); } catch { this.degraded = true; }
+    if (!this.degraded) {
+      try { this.social?.onAuthenticated(uuid, username); } catch (error) { if (!quotaRefused(error)) throw error; }
+    }
     return { sessionToken: token, heartbeatIntervalSeconds: HEARTBEAT_INTERVAL_S, sessionTtlSeconds: SESSION_TTL_MS / 1000, realtime: true, staffRoute: false };
   }
 
   private lastPersist = new Map<string, number>();
 
   /** Extends a live session; the new expiry is persisted at most every SESSION_PERSIST_EVERY_MS. */
-  private touch(token: string, s: Session): void {
+  private touch(token: string, s: Session, force = false): void {
     const now = Date.now();
     s.expires = now + SESSION_TTL_MS;
-    if (now - (this.lastPersist.get(token) ?? 0) >= SESSION_PERSIST_EVERY_MS) {
-      this.lastPersist.set(token, now);
+    if (force || now - (this.lastPersist.get(token) ?? 0) >= SESSION_PERSIST_EVERY_MS) {
       this.persist(token, s);
     }
   }
@@ -2487,17 +2536,19 @@ export class RegistryDO {
   private persist(token: string, s: Session): void {
     try {
       this.sql.exec(`INSERT OR REPLACE INTO sessions (token, data) VALUES (?, ?)`, token, JSON.stringify(s));
-    } catch {
-      // The session still lives in memory, so a player can play; it just will not survive a Durable Object restart.
-      this.degraded = true;
+      this.lastPersist.set(token, Date.now());
+    } catch (error) {
+      // The session still lives in memory; keep it until quota is restored.
+      if (!quotaRefused(error)) throw error;
     }
   }
 
   private endSession(token: string): void {
     const s = this.sessions.get(token);
     if (this.sessions.delete(token)) {
+      if (s?.kind === "game") this.onlineDirty = true;
+      if (s) this.social?.refreshPresence(s.uuid);
       this.sql.exec(`DELETE FROM sessions WHERE token = ?`, token);
-      if (s) this.social.refreshPresence(s.uuid);
     }
   }
 
@@ -2532,22 +2583,26 @@ export class RegistryDO {
     if (!token) throw new HttpError(400, "sessionToken is required");
     const s = this.session(token);
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    this.touch(token, s);
-    // A heartbeat is proof the client is alive again (a reconnect after the socket dropped), so presence comes back.
-    if (s.closedAt) {
+    // A heartbeat proves the client is alive again. Save a restored session and changed cosmetics only once.
+    const reopened = !!s.closedAt;
+    if (reopened) {
       s.closedAt = 0;
-      this.persist(token, s);
+      if (s.kind === "game") this.onlineDirty = true;
     }
     this.seenToday.add(s.uuid);
-    // Presence just changed (or the look did): the cached online list must not hide it.
-    this.onlineCache = null;
     // Coins: the day's first request pays the login bonus, and a game heartbeat is a minute of play. Both are writes,
     // and a write the database refuses must not stop a player from being present: presence is in memory.
     try {
-      this.creditLogin(s.uuid);
-      if (s.kind === "game") this.creditPlaytime(s.uuid);
-    } catch {
-      this.degraded = true;
+      const now = this.nowMs();
+      const today = utcDay(now);
+      const wallet = this.wallet(s.uuid);
+      const needsDailyCredit = wallet.day !== today;
+      const balance = needsDailyCredit ? this.creditLogin(s.uuid, wallet) : wallet.balance;
+      if (s.kind === "game") {
+        this.creditPlaytime(s.uuid, now, needsDailyCredit ? { balance, day: today, play: 0, beat: 0 } : wallet);
+      }
+    } catch (error) {
+      if (!quotaRefused(error)) throw error;
     }
     let capeId = cleanId(b.capeId, 80);
     if (capeId && capeId.startsWith(CUSTOM_PREFIX)) {
@@ -2573,19 +2628,39 @@ export class RegistryDO {
       s.og = false;
     }
     const after = JSON.stringify([s.capeId, s.wingsId, s.auraId, s.nameStyle, s.emote, s.wear, s.pet, s.petAct, s.shield]);
+    this.touch(token, s, reopened || before !== after);
     if (before !== after) {
-      this.persist(token, s);
+      if (s.kind === "game") this.onlineDirty = true;
       // recordLook writes the last-looks table; presence and the equipped looks are already in memory.
-      if (s.kind === "game") { try { this.recordLook(s); } catch { this.degraded = true; } }
+      if (s.kind === "game") { try { this.recordLook(s); } catch (error) { if (!quotaRefused(error)) throw error; } }
     }
-    return json(200, { ok: true, onlineCount: this.onlineUsers().length, capeId: s.capeId, ogEligible: false });
+    return json(200, { ok: true, onlineCount: this.liveGameSessions().size, capeId: s.capeId, ogEligible: false });
   }
 
   private recordLook(s: Session): void {
     const look = { capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, wear: s.wear, pet: s.pet, shield: s.shield ?? null };
-    if (!look.capeId && !look.wingsId && !look.auraId && !look.wear && !look.pet && !look.shield) return;
+    const prior = this.lastLooks.get(s.uuid);
+    if (prior) {
+      if (prior.capeId === look.capeId && prior.wingsId === look.wingsId && prior.auraId === look.auraId &&
+          prior.wear === look.wear && prior.pet === look.pet && (prior.shield ?? null) === look.shield) return;
+    } else if (this.storageReady && !(look.capeId || look.wingsId || look.auraId || look.wear || look.pet || look.shield)) {
+      return;
+    }
+    // Keep an explicit empty lookup while storage is unavailable so recovery cannot resurrect an older look.
     this.lastLooks.set(s.uuid, look);
-    this.sql.exec(`INSERT OR REPLACE INTO last_looks (uuid, data) VALUES (?, ?)`, s.uuid, JSON.stringify(look));
+    this.pendingLooks.add(s.uuid);
+    this.saveLook(s.uuid);
+  }
+
+  private saveLook(uuid: string): void {
+    const look = this.lastLooks.get(uuid);
+    if (look && (look.capeId || look.wingsId || look.auraId || look.wear || look.pet || look.shield)) {
+      this.sql.exec(`INSERT OR REPLACE INTO last_looks (uuid, data) VALUES (?, ?)`, uuid, JSON.stringify(look));
+    } else {
+      this.sql.exec(`DELETE FROM last_looks WHERE uuid = ?`, uuid);
+      this.lastLooks.delete(uuid);
+    }
+    this.pendingLooks.delete(uuid);
   }
 
   /**
@@ -2603,8 +2678,9 @@ export class RegistryDO {
       if (!chunk.length) continue;
       const marks = chunk.map(() => "?").join(",");
       this.plusLookupQueries++;
-      const rows = this.sql.exec(`SELECT uuid FROM wallets WHERE plusUntil > ? AND uuid IN (${marks})`, now, ...chunk).toArray();
-      this.plusLookupRows += rows.length;
+      const cursor = this.sql.exec(`SELECT uuid FROM wallets WHERE plusUntil > ? AND uuid IN (${marks})`, now, ...chunk);
+      const rows = cursor.toArray();
+      this.plusLookupRows += cursor.rowsRead ?? 0;
       for (const r of rows) set.add(String(r.uuid));
     }
     this.plusCache = { at: now, set };
@@ -2614,38 +2690,27 @@ export class RegistryDO {
   /** Any write to a wallet's Velo+ has to drop the cached set, or a grant would be invisible for up to a second. */
   private dropPlusCache(): void {
     this.plusCache = null;
+    this.onlineDirty = true;
   }
 
-  /**
-   * The last online list we could build. It is a fallback for a refused database and nothing else: it used to answer
-   * normal reads for up to a minute, which meant a player who changed a look or sent an emote could be seen by others
-   * with the old one for a whole minute after the nudge had already arrived (realtime suite, 2026-12-16). A normal read
-   * now always rebuilds - the build is memory plus the one-second Velo+ cache, so it costs no extra rows - and the
-   * cache is written on the way through, cleared on every push.
-   */
-  private onlineCache: { at: number; users: OnlineUser[] } | null = null;
-
-  private onlineUsers(): OnlineUser[] {
-    try {
-      const users = this.buildOnline();
-      this.onlineCache = { at: Date.now(), users };
-      return users;
-    } catch {
-      // A refused read must not cost a player the online list: serve the last one, or an empty world. Filter by what
-      // memory already knows, so the fallback cannot resurrect someone whose session has expired.
-      this.degraded = true;
-      const live = new Set([...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= Date.now() && !s.closedAt).map((s) => s.uuid));
-      return (this.onlineCache?.users ?? []).filter((u) => live.has(u.uuid));
+  private liveGameSessions(now = Date.now()): Map<string, Session> {
+    const online = new Map<string, Session>();
+    for (const s of this.sessions.values()) {
+      if (s.kind === "game" && s.expires >= now && !s.closedAt) online.set(s.uuid, s);
     }
+    return online;
   }
 
-  private buildOnline(): OnlineUser[] {
-    const now = Date.now();
-    const online = [...this.sessions.values()].filter((s) => s.kind === "game" && s.expires >= now && !s.closedAt);
-    const plusSet = this.plusFor(online.map((s) => s.uuid), this.nowMs());
+  private buildOnline(now: number): OnlineUser[] {
+    const online = this.liveGameSessions(now);
+    // Cosmetic state is available in memory even while SQLite is refusing reads.
+    let plusSet = this.plusCache?.set ?? new Set<string>();
+    if (!this.degraded) {
+      try { plusSet = this.plusFor([...online.keys()], this.nowMs()); }
+      catch (error) { if (!quotaRefused(error)) throw error; }
+    }
     const out = new Map<string, OnlineUser>();
-    for (const s of online) {
-      if (s.kind !== "game" || s.expires < now) continue;
+    for (const s of online.values()) {
       out.set(s.uuid, {
         uuid: s.uuid, username: s.username, capeId: s.capeId, wingsId: s.wingsId, auraId: s.auraId, plus: plusSet.has(s.uuid),
         nameStyle: s.nameStyle, emote: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emote : null,
@@ -2656,9 +2721,9 @@ export class RegistryDO {
     return [...out.values()];
   }
 
-  private onlineAnswer(since: number) {
-    const now = Date.now();
-    const next = new Map(this.onlineUsers().map((u) => [u.uuid, u]));
+  private refreshOnline(now: number): void {
+    this.onlineDirty = false;
+    const next = new Map(this.buildOnline(now).map((u) => [u.uuid, u]));
     const v = this.version + 1;
     let dirty = false;
     for (const [id, u] of next) {
@@ -2675,12 +2740,19 @@ export class RegistryDO {
         dirty = true;
       }
     }
-    for (const [id, r] of this.removedAt) if (now - r.t > 600_000) this.removedAt.delete(id);
+    for (const [id, r] of this.removedAt) {
+      if (now - r.t <= 600_000) continue;
+      this.removedAt.delete(id);
+      this.oldest = Math.max(this.oldest, r.v);
+    }
     if (dirty) {
       this.version = v;
-      this.oldest = Math.min(this.oldest, v);
       this.current = next;
     }
+  }
+
+  private onlineAnswer(since: number, now = Date.now(), refresh = true) {
+    if (refresh) this.refreshOnline(now);
     if (since < this.oldest || since > this.version) {
       return { users: [...this.current.values()], version: this.version, serverTimeMillis: now };
     }
@@ -2707,7 +2779,7 @@ export class RegistryDO {
     const b = await this.body(request);
     const includeOnline = b.includeOnline === true;
     const uuids = Array.isArray(b.uuids) ? (b.uuids as unknown[]).slice(0, 200) : [];
-    const online = new Map(this.onlineUsers().map((u) => [u.uuid, u]));
+    const online = this.liveGameSessions();
     const users: unknown[] = [];
     for (const raw of uuids) {
       const uuid = normalizeUuid(raw);
@@ -2720,7 +2792,7 @@ export class RegistryDO {
         continue;
       }
       const look = this.lastLooks.get(uuid);
-      if (look) users.push({ uuid, ...look });
+      if (look && (look.capeId || look.wingsId || look.auraId || look.wear || look.pet || look.shield)) users.push({ uuid, ...look });
     }
     return json(200, { users });
   }

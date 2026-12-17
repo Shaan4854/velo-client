@@ -241,15 +241,19 @@ public final class SocialClient {
 				if (pushedSeq > since) {
 					since = pushedSeq; // a socket frame already delivered up to here
 				}
+				long pollStarted = System.nanoTime();
 				JsonObject result = get("/v1/social/poll?since=" + since, Duration.ofSeconds(40));
-				if (result.has("reset") && result.get("reset").getAsBoolean()) {
+				long pollAfter = result.has("pollAfterMs") && result.get("pollAfterMs").isJsonPrimitive()
+						? result.get("pollAfterMs").getAsLong() : 0;
+				boolean reset = result.has("reset") && result.get("reset").getAsBoolean();
+				long nextSeq = result.get("seq").getAsLong();
+				if (reset || nextSeq <= 0) {
 					since = 0;
+					// A reset asks us to reload state, but must not start an immediate state+poll loop.
+					Thread.sleep(socialPollDelay(pollAfter, 0, true));
 					continue;
 				}
-				since = result.get("seq").getAsLong();
-				// Fork backend answers at once and says when to ask again (30 s, 8 s in a party); the official server
-				// long-polls and sends no hint.
-				long pollAfter = result.has("pollAfterMs") && result.get("pollAfterMs").isJsonPrimitive() ? result.get("pollAfterMs").getAsLong() : 0;
+				since = nextSeq;
 				boolean reload = false;
 				for (JsonElement element : result.getAsJsonArray("events")) {
 					reload |= handleEvent(element.getAsJsonObject());
@@ -258,12 +262,9 @@ public final class SocialClient {
 					reloadState();
 					publish(new Event("state", null, null, null, null));
 				}
-				if (pollAfter > 0) {
-					// With the realtime socket open it nudges us on every event, so the timer is only a safety net.
-					// Quota (2026-12-16): with the socket open every event also arrives as a nudge, so the timer here is a
-					// safety net only - 300 s, not 90. Without the socket it keeps the server's own pace.
-					waitForNudge(VeloRealtime.connected() ? 300_000 : Math.min(pollAfter, 60_000));
-				}
+				long elapsed = (System.nanoTime() - pollStarted) / 1_000_000;
+				long delay = socialPollDelay(pollAfter, elapsed, false);
+				waitForNudge(VeloRealtime.connected() ? 300_000 : delay);
 			} catch (InterruptedException e) {
 				if (!running) {
 					return;
@@ -274,13 +275,19 @@ public final class SocialClient {
 				}
 				fail("server answered HTTP " + e.status + (e.status == 404 ? " - the Velo server needs updating" : ""), e);
 				since = 0;
-				sleepQuietly(5000);
+				sleepQuietly(e.status == 429 || e.status >= 500 ? 30_000 : 5_000);
 			} catch (Exception e) {
 				fail(e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : ""), e);
 				since = 0;
-				sleepQuietly(5000);
+				sleepQuietly(15_000);
 			}
 		}
+	}
+
+	// Fork replies immediately; the upstream long poll already spends part of the fallback interval waiting.
+	static long socialPollDelay(long hint, long elapsed, boolean resync) {
+		long cadence = hint > 0 ? Math.min(60_000, hint) : 30_000;
+		return resync ? Math.max(8_000, cadence) : Math.max(0, Math.max(2_000, cadence) - elapsed);
 	}
 
 	private static final Object NUDGE = new Object();
@@ -328,10 +335,12 @@ public final class SocialClient {
 	}
 
 	private static void waitForNudge(long millis) throws InterruptedException {
-		long end = System.currentTimeMillis() + millis;
+		long start = System.currentTimeMillis();
+		long end = start + millis;
+		long earliestNudge = start + Math.min(millis, 2_000);
 		synchronized (NUDGE) {
-			while (!nudged && running) {
-				long left = end - System.currentTimeMillis();
+			while (running) {
+				long left = (nudged ? earliestNudge : end) - System.currentTimeMillis();
 				if (left <= 0) {
 					break;
 				}

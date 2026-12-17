@@ -18,8 +18,8 @@ const BASE = process.env.BASE ?? "http://localhost:8799";
 const ADMIN = process.env.ADMIN_TOKEN ?? "";
 if (!ADMIN) { console.log("no ADMIN_TOKEN in the environment"); process.exit(2); }
 
-// Statements and rows a single request may cost. Rows are rows RETURNED, which is a lower bound on rows billed
-// (Cloudflare bills rows scanned), so these are paired with the query-plan check below.
+// Statements and SQLite cursor rowsRead, the row-read metric Cloudflare exposes for billing.
+// These ceilings are paired with query-plan checks to catch table scans.
 const CEILINGS = {
   "GET /v1/health": { statements: 0, rows: 0 },
   "POST /v1/session/offline-claim": { statements: 8, rows: 4 },
@@ -81,7 +81,11 @@ async function measure(name, fn) {
   }));
   await measure("POST /v1/heartbeat", () => post("/v1/heartbeat", { sessionToken: tok, wingsId: "phoenix", nameStyle: "1|rainbow|10|b|ffffff|0|ctn" }));
   await new Promise((r) => setTimeout(r, 1100));
+  await hook({ op: "counters", reset: true });
   await measure("GET /v1/online (cold)", () => get("/v1/online?since=-1"));
+  const counted = await hook({ op: "counters" });
+  ok("wallet rows inspected are counted even when no player has Plus",
+    counted.plusLookupRows > 0 && counted.plusLookupQueries > 0, JSON.stringify(counted));
   await measure("GET /v1/online (warm)", () => get("/v1/online?since=-1"));
   await measure("GET /v1/online (delta)", () => get(`/v1/online?since=${Date.now()}`));
   await measure("POST /v1/cosmetics/of", () => post("/v1/cosmetics/of", { uuid: me }));
@@ -125,7 +129,7 @@ async function measure(name, fn) {
   // "SELECT uuid FROM wallets WHERE plusUntil > ?" on every poll - a full scan - and returned zero rows, so a
   // rows-returned ceiling alone would have missed it. The poll path must scope that lookup to the online uuids.
   const source = readFileSync(new URL("../src/registry.ts", import.meta.url), "utf8");
-  const onlineFn = source.slice(source.indexOf("private onlineUsers()"), source.indexOf("private onlineAnswer("));
+  const onlineFn = source.slice(source.indexOf("private buildOnline("), source.indexOf("private onlineAnswer("));
   // The old query, as it would be written in code: a plusUntil filter with no uuid list. Comments quoting it are fine.
   const unscoped = /this\.sql\.exec\(`SELECT uuid FROM wallets WHERE plusUntil > \?(?! AND uuid IN)/.test(source);
   ok("the online path never scans the wallets table", !unscoped, "found an unscoped plusUntil query");

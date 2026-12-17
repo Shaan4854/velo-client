@@ -63,7 +63,9 @@ public final class RenderProof {
 		}
 
 		// ---- wings: model mesh + texture
-		String wingsId = net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(uuid, who);
+		var wings = net.veloclient.velo.client.cosmetics.wings.WingsManager.parseNetworkValue(
+				net.veloclient.velo.client.network.VeloUserRegistry.wingsIdFor(uuid, who));
+		String wingsId = wings == null ? null : wings.id();
 		if (wingsId == null) {
 			say("wings", who, "none");
 		} else {
@@ -111,7 +113,7 @@ public final class RenderProof {
 		say("pet", who, net.veloclient.velo.dev.pets.PetsModule.artStatus(uuid));
 
 		// ---- shield: the skin id the online list carries for this player, then the loaded art
-		String shieldId = net.veloclient.velo.dev.shields.ShieldCosmetics.forPlayer(uuid, false);
+		String shieldId = net.veloclient.velo.dev.shields.ShieldCosmetics.forPlayer(uuid, who, false);
 		if (shieldId == null) {
 			say("shield", who, "none");
 		} else {

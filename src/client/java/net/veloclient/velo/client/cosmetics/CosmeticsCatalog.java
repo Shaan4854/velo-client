@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.veloclient.velo.VeloClient;
+import net.veloclient.velo.client.network.RequestCounts;
 import net.veloclient.velo.client.network.VeloServerClient;
 import net.veloclient.velo.config.VeloPaths;
 
@@ -50,6 +51,9 @@ public final class CosmeticsCatalog {
 
 	/** A failed lookup or download is tried again after this (short: someone's cosmetics shouldn't stay hidden for minutes). */
 	private static final long RETRY_MILLIS = 15_000;
+	/** An explicit missing file stays missing until its content hash is published; retry briefly for rolling deploys. */
+	private static final long MISSING_ASSET_NANOS = java.util.concurrent.TimeUnit.SECONDS.toNanos(60);
+	private static final int MAX_MISSING_ASSETS = 512;
 	private static final int MAX_FILE_BYTES = 12 * 1024 * 1024;
 
 	private static volatile Map<String, Item> items = Map.of();
@@ -61,6 +65,14 @@ public final class CosmeticsCatalog {
 	private static volatile int version;
 	private static volatile long lastRefresh;
 	private static final Map<String, Long> pending = new ConcurrentHashMap<>();
+	private record MissingAsset(String base, String sha256) {
+	}
+	private static final Map<MissingAsset, Long> missingAssets = java.util.Collections.synchronizedMap(new LinkedHashMap<>() {
+		@Override
+		protected boolean removeEldestEntry(Map.Entry<MissingAsset, Long> eldest) {
+			return size() > MAX_MISSING_ASSETS;
+		}
+	});
 	private static final ExecutorService IO = Executors.newFixedThreadPool(2, r -> {
 		Thread t = new Thread(r, "velo-cosmetics");
 		t.setDaemon(true);
@@ -202,6 +214,7 @@ public final class CosmeticsCatalog {
 		if (sha256 == null || HAVE.containsKey(sha256) || !sha256.matches("[0-9a-f]{64}")) {
 			return;
 		}
+		missingAssets.remove(new MissingAsset(VeloServerClient.serverBaseUrl(), sha256));
 		try {
 			if (Files.deleteIfExists(cacheDir().resolve("files").resolve(sha256 + ".preview"))) {
 				pending.remove(sha256);
@@ -235,22 +248,51 @@ public final class CosmeticsCatalog {
 		Path preview = cacheDir().resolve("files").resolve(sha256 + ".preview");
 		long previewAge = previewAge(preview);
 		Long since = pending.get(sha256);
-		if (since != null && (since == 0L || System.currentTimeMillis() - since < RETRY_MILLIS) || VeloServerClient.serverBaseUrl() == null
-				|| previewAge >= 0 && previewAge < PREVIEW_MILLIS) {
+		if ((since != null && (since == 0L || System.currentTimeMillis() - since < RETRY_MILLIS))
+				|| (previewAge >= 0 && previewAge < PREVIEW_MILLIS)) {
 			return allowPreview && previewAge >= 0 ? preview : null;
 		}
-		pending.put(sha256, 0L);
+		String base = VeloServerClient.serverBaseUrl();
+		if (base == null) {
+			return allowPreview && previewAge >= 0 ? preview : null;
+		}
+		MissingAsset key = new MissingAsset(base, sha256);
+		Long missingAt = missingAssets.get(key);
+		if (missingAt != null && System.nanoTime() - missingAt < MISSING_ASSET_NANOS) {
+			return allowPreview && previewAge >= 0 ? preview : null;
+		}
+		if (missingAt != null) {
+			missingAssets.remove(key, missingAt);
+		}
+		// Render and prefetch can ask for the same hash concurrently.
+		if (since == null ? pending.putIfAbsent(sha256, 0L) != null : !pending.replace(sha256, since, 0L)) {
+			return allowPreview && previewAge >= 0 ? preview : null;
+		}
 		IO.execute(() -> {
 			try {
+				Long missingWhileQueued = missingAssets.get(key);
+				if (!base.equals(VeloServerClient.serverBaseUrl())
+						|| (missingWhileQueued != null && System.nanoTime() - missingWhileQueued < MISSING_ASSET_NANOS)) {
+					pending.remove(sha256, 0L);
+					return;
+				}
 				// /v1/assets/file: public art for anyone, a cosmetic's own art with the session (AssetRoutes on the server)
-				net.veloclient.velo.client.network.RequestCounts.hit("/v1/assets/file/" + sha256);
-				HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(VeloServerClient.serverBaseUrl() + "/v1/assets/file/" + sha256))
+				String route = "/v1/assets/file/" + sha256;
+				HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(base + route))
 						.timeout(Duration.ofSeconds(60)).GET();
-				String token = VeloServerClient.sessionToken();
+				String token = VeloServerClient.sessionTokenForServer(base);
 				if (token != null) {
 					request.header("Authorization", "Bearer " + token);
 				}
+				RequestCounts.hit(route);
 				HttpResponse<byte[]> response = VeloServerClient.HTTP.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+				if (response.statusCode() == 404) {
+					// Only a definitive missing file gets the longer retry. No change for auth, 429, 5xx,
+					// timeouts or a corrupt 200 response, all of which may be fixed quickly.
+					missingAssets.put(key, System.nanoTime());
+					pending.remove(sha256);
+					return;
+				}
 				byte[] bytes = response.body();
 				boolean lowRes = response.statusCode() == 200 && response.headers().firstValue("X-Velo-Preview").isPresent();
 				if (response.statusCode() != 200 || bytes.length > MAX_FILE_BYTES
@@ -368,12 +410,17 @@ public final class CosmeticsCatalog {
 	}
 
 	private static String get(String path) throws Exception {
-		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(VeloServerClient.serverBaseUrl() + path))
+		String base = VeloServerClient.serverBaseUrl();
+		if (base == null) {
+			throw new java.io.IOException("No cosmetics server configured");
+		}
+		HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(base + path))
 				.header("Accept", "application/json").timeout(Duration.ofSeconds(20)).GET();
-		String token = VeloServerClient.sessionToken();
+		String token = VeloServerClient.sessionTokenForServer(base);
 		if (token != null) {
 			builder.header("Authorization", "Bearer " + token);
 		}
+		RequestCounts.hit(path);
 		HttpResponse<String> response = VeloServerClient.HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
 		if (response.statusCode() / 100 != 2) {
 			throw new VeloServerClient.HttpStatusException(response.statusCode(), response.body());

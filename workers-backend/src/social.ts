@@ -50,7 +50,7 @@ const describeWait = (ms: number): string => (ms < 60_000 ? `${Math.max(1, Math.
 
 export class Social {
   private core: Core = { users: {}, friendships: [], requests: {}, blocks: {}, lastRead: {}, nextMessageId: 1 };
-  private convs = new Map<string, Message[]>();
+  private convs = new Map<string, Message[] | null>();
   private dirtyCore = false;
   private dirtyConvs = new Set<string>();
   private startSeq = Date.now();
@@ -64,19 +64,25 @@ export class Social {
 
   constructor(private sql: SqlStorage, private host: PresenceHost) {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)`);
-    for (const row of this.sql.exec(`SELECT k, v FROM kv`)) {
-      const k = row.k as string;
-      const v = JSON.parse(row.v as string);
-      if (k === "core") this.core = { ...this.core, ...v };
-      else if (k.startsWith("conv:")) this.convs.set(k.slice(5), v);
-    }
+    const row = this.sql.exec(`SELECT v FROM kv WHERE k = 'core'`).toArray()[0];
+    if (row) this.core = { ...this.core, ...JSON.parse(row.v as string) };
+  }
+
+  // An unrelated health/report request must not hydrate every DM after a hibernation.
+  private conversation(key: string): Message[] | undefined {
+    const cached = this.convs.get(key);
+    if (cached !== undefined) return cached ?? undefined;
+    const row = this.sql.exec(`SELECT v FROM kv WHERE k = ?`, "conv:" + key).toArray()[0];
+    const loaded = row ? JSON.parse(row.v as string) as Message[] : null;
+    this.convs.set(key, loaded);
+    return loaded ?? undefined;
   }
 
   /** Writes whatever changed. Called once at the end of each request. */
   flush(): void {
     if (this.dirtyCore) {
-      this.dirtyCore = false;
       this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES ('core', ?)`, JSON.stringify(this.core));
+      this.dirtyCore = false;
     }
     for (const key of this.dirtyConvs) {
       this.sql.exec(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`, "conv:" + key, JSON.stringify(this.convs.get(key) ?? []));
@@ -147,7 +153,7 @@ export class Social {
   }
 
   private unreadFrom(reader: string, other: string): number {
-    const conv = this.convs.get(pair(reader, other));
+    const conv = this.conversation(pair(reader, other));
     if (!conv) return 0;
     const readUpTo = this.core.lastRead[reader]?.[other] ?? 0;
     let n = 0;
@@ -278,8 +284,9 @@ export class Social {
   }
 
   messages(me: string, other: string, before: number) {
-    if (!this.areFriends(me, other) && !this.convs.has(pair(me, other))) throw new SocialError(403, "You aren't friends with that player");
-    const conv = this.convs.get(pair(me, other)) ?? [];
+    const loaded = this.conversation(pair(me, other));
+    if (!this.areFriends(me, other) && !loaded) throw new SocialError(403, "You aren't friends with that player");
+    const conv = loaded ?? [];
     const out: Message[] = [];
     for (let i = conv.length - 1; i >= 0 && out.length < 60; i--) {
       if (before > 0 && conv[i].time >= before) continue;
@@ -289,7 +296,7 @@ export class Social {
   }
 
   recentConversation(a: string, b: string, count: number): Message[] {
-    const conv = this.convs.get(pair(a, b)) ?? [];
+    const conv = this.conversation(pair(a, b)) ?? [];
     return conv.slice(Math.max(0, conv.length - count));
   }
 
@@ -433,7 +440,7 @@ export class Social {
     if (!this.areFriends(me, to)) throw new SocialError(403, "You can only message friends");
     if (this.hasBlocked(to, me) || this.hasBlocked(me, to)) throw new SocialError(403, "This player isn't accepting messages from you");
     const key = pair(me, to);
-    const conv = this.convs.get(key) ?? [];
+    const conv = this.conversation(key) ?? [];
     this.convs.set(key, conv);
     const last = conv.length ? conv[conv.length - 1].time : 0;
     const msg: Message = { id: this.core.nextMessageId++, from: me, to, text, time: Math.max(Date.now(), last + 1), kind, waypoint };
@@ -449,7 +456,7 @@ export class Social {
   }
 
   markRead(me: string, other: string): void {
-    const conv = this.convs.get(pair(me, other));
+    const conv = this.conversation(pair(me, other));
     const last = conv && conv.length ? conv[conv.length - 1].time : 0;
     (this.core.lastRead[me] ??= {})[other] = Math.max(Date.now(), last);
     this.dirtyCore = true;
