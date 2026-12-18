@@ -264,6 +264,7 @@ public final class VeloServerClient {
 		}, 0, 5, TimeUnit.SECONDS);
 		scheduler.scheduleWithFixedDelay(() -> {
 			String base = serverBaseUrl();
+			resetOnlineFor(base);
 			long every;
 			if (VeloRealtime.connected()) {
 				long sinceNudge = System.currentTimeMillis() - VeloRealtime.lastNudgeAt;
@@ -316,7 +317,7 @@ public final class VeloServerClient {
 		status = "Disabled";
 		String token = sessionToken.getAndSet(null);
 		authenticatedUuid = null;
-		VeloUserRegistry.clear();
+		clearOnlineFor(null);
 		if (token != null) {
 			// Best-effort "going offline now" rather than waiting out the
 			// server's own session TTL - fire-and-forget on a throwaway
@@ -359,6 +360,7 @@ public final class VeloServerClient {
 		lastTickAt = System.currentTimeMillis();
 		try {
 			String base = serverBaseUrl();
+			resetOnlineFor(base);
 			if (base == null) {
 				return;
 			}
@@ -678,13 +680,13 @@ public final class VeloServerClient {
 	private static String onlineBase;
 
 	private static synchronized void poll(String base) {
+		String configured = serverBaseUrl();
+		resetOnlineFor(configured);
+		if (!base.equals(configured)) {
+			return;
+		}
 		lastPollAt = System.currentTimeMillis();
 		try {
-			if (!base.equals(onlineBase)) {
-				onlineBase = base;
-				onlineVersion = -1;
-				ONLINE.clear();
-			}
 			String url = base + "/v1/online" + (onlineVersion >= 0 ? "?since=" + onlineVersion : "");
 			RequestCounts.hit(url);
 			HttpRequest request = HttpRequest.newBuilder(URI.create(url))
@@ -693,6 +695,11 @@ public final class VeloServerClient {
 					.GET()
 					.build();
 			HttpResponse<byte[]> response = HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
+			configured = serverBaseUrl();
+			if (!base.equals(configured)) {
+				resetOnlineFor(configured);
+				return;
+			}
 			if (response.statusCode() / 100 != 2) {
 				pollFailed(response.statusCode());
 				return;
@@ -704,7 +711,7 @@ public final class VeloServerClient {
 				}
 			}
 			JsonObject json = JsonParser.parseString(new String(body, java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
-			mergeOnlineFrame(json);
+			mergeOnlineFrame(json, false);
 			pollFailures = 0;
 			pollRetryAt = 0;
 		} catch (Exception e) {
@@ -720,7 +727,22 @@ public final class VeloServerClient {
 	 * replaced. Returns false when the frame is not usable - no user list, or the server said to read - so the
 	 * caller can fall back to the HTTP read exactly as before.
 	 */
-	private static synchronized boolean mergeOnlineFrame(JsonObject json) {
+	private static synchronized void resetOnlineFor(String base) {
+		if (!java.util.Objects.equals(base, onlineBase)) {
+			clearOnlineFor(base);
+		}
+	}
+
+	private static void clearOnlineFor(String base) {
+		onlineBase = base;
+		onlineVersion = -1;
+		onlineSeen = false;
+		ONLINE.clear();
+		VeloUserRegistry.clear();
+		net.veloclient.velo.client.skins.RemoteSkinCache.reset(base);
+	}
+
+	private static synchronized boolean mergeOnlineFrame(JsonObject json, boolean pushed) {
 		if (json == null || !json.has("users") || !json.get("users").isJsonArray()) {
 			return false;
 		}
@@ -728,6 +750,12 @@ public final class VeloServerClient {
 			return false;
 		}
 		boolean delta = json.has("delta") && json.get("delta").isJsonPrimitive() && json.get("delta").getAsBoolean();
+		long version = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
+		// A socket frame delayed behind the HTTP poll must not roll the applied look back.
+		// An authoritative full HTTP snapshot can reset the server epoch after a restart.
+		if ((pushed || delta) && version >= 0 && version < onlineVersion) {
+			return true;
+		}
 		boolean changed = false;
 		if (!delta) {
 			Map<String, JsonObject> full = new java.util.LinkedHashMap<>();
@@ -755,7 +783,7 @@ public final class VeloServerClient {
 				}
 			}
 		}
-		onlineVersion = json.has("version") && json.get("version").isJsonPrimitive() ? json.get("version").getAsLong() : -1;
+		onlineVersion = version;
 		if (!changed && onlineSeen) {
 			return true; // nothing new: the registry, emotes and pets are already up to date
 		}
@@ -783,6 +811,7 @@ public final class VeloServerClient {
 			}
 		}
 		VeloUserRegistry.replaceAll(entries);
+		net.veloclient.velo.client.skins.RemoteSkinCache.acceptOnline(ONLINE);
 		net.veloclient.velo.client.emotes.Emotes.onOnline(emotes);
 		for (var listener : ONLINE_LISTENERS) {
 			listener.accept(users);
@@ -794,8 +823,11 @@ public final class VeloServerClient {
 	 * A socket nudge that carries the change itself: apply it and skip the HTTP read. False means the frame was not
 	 * usable (an older server, or one that said "read"), so the caller falls back to the read exactly as before.
 	 */
-	static boolean applyPushedOnline(JsonObject frame) {
-		return mergeOnlineFrame(frame);
+	static synchronized boolean applyPushedOnline(JsonObject frame, String base, int generation) {
+		if (scheduler == null || !VeloRealtime.ownsGeneration(generation) || !base.equals(onlineBase)) {
+			return true; // a stopped or stale socket need not trigger an HTTP read
+		}
+		return mergeOnlineFrame(frame, true);
 	}
 
 	/**

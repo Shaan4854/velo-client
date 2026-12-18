@@ -18,8 +18,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -41,8 +43,15 @@ public final class RemoteSkinCache {
 	private static final long RECHECK_MISSING_MILLIS = 5 * 60_000;
 	private static final int MAX_BYTES = 1_000_000;
 
-	private static final Map<UUID, Entry> READY = new ConcurrentHashMap<>();
-	private static final Map<UUID, Long> CHECKED_AT = new ConcurrentHashMap<>();
+	private record AdvertisedSkin(String hash, boolean slim) {}
+	private record Scope(String base) {}
+	private record Feed(Scope scope, Map<UUID, AdvertisedSkin> advertised) {}
+	private record ReadySkin(Scope scope, String hash, Entry entry) {}
+	private record Attempt(Scope scope, AdvertisedSkin target, long at) {}
+	private static final AdvertisedSkin CLEAR = new AdvertisedSkin(null, false);
+	private static volatile Feed feed = new Feed(new Scope(null), Map.of());
+	private static final Map<UUID, ReadySkin> READY = new ConcurrentHashMap<>();
+	private static final Map<UUID, Attempt> ATTEMPTS = new ConcurrentHashMap<>();
 	private static final ExecutorService LOADER = Executors.newSingleThreadExecutor(r -> {
 		Thread thread = new Thread(r, "velo-remote-skin");
 		thread.setDaemon(true);
@@ -53,44 +62,160 @@ public final class RemoteSkinCache {
 	private RemoteSkinCache() {
 	}
 
-	/** The shared skin to draw for this player, or null (not an offline-account Velo player, none shared, or not loaded yet). */
-	public static Entry forPlayer(UUID uuid, String username) {
-		if (uuid == null || uuid.version() != 3) { // only offline accounts have a UUID made from their name
-			return null;
+	/** Consume the merged online snapshot; absence stays compatible with older Workers. */
+	public static synchronized void acceptOnline(Map<String, JsonObject> users) {
+		Map<UUID, AdvertisedSkin> next = new HashMap<>();
+		for (var row : users.entrySet()) {
+			String key = row.getKey();
+			var field = row.getValue().get("skin");
+			if (key.length() != 32 || key.charAt(12) != '3' || field == null) {
+				continue;
+			}
+			UUID uuid;
+			try {
+				uuid = parseUuid(key);
+			} catch (IllegalArgumentException ignored) {
+				continue;
+			}
+			if (field.isJsonNull()) {
+				next.put(uuid, CLEAR);
+			} else if (field.isJsonObject()) {
+				JsonObject skin = field.getAsJsonObject();
+				if (skin.has("hash") && skin.get("hash").isJsonPrimitive() && skin.has("slim") && skin.get("slim").isJsonPrimitive()) {
+					String hash = skin.get("hash").getAsString();
+					if (hash.matches("[0-9a-f]{64}") && skin.get("slim").getAsJsonPrimitive().isBoolean()) {
+						next.put(uuid, new AdvertisedSkin(hash, skin.get("slim").getAsBoolean()));
+					}
+				}
+			}
 		}
-		Entry ready = READY.get(uuid);
-		long now = System.currentTimeMillis();
-		Long at = CHECKED_AT.get(uuid);
-		if ((at == null || now - at > (ready != null ? RECHECK_FOUND_MILLIS : RECHECK_MISSING_MILLIS))
-				&& VeloUserRegistry.isOnline(uuid, username)) {
-			CHECKED_AT.put(uuid, now);
-			LOADER.execute(() -> refresh(uuid));
+		Feed beforeFeed = feed;
+		Map<UUID, AdvertisedSkin> old = beforeFeed.advertised();
+		feed = new Feed(beforeFeed.scope(), Map.copyOf(next));
+		for (var before : old.entrySet()) {
+			if (!Objects.equals(before.getValue(), next.get(before.getKey()))) {
+				ATTEMPTS.computeIfPresent(before.getKey(), (uuid, attempt) ->
+						Objects.equals(attempt.target(), before.getValue()) ? null : attempt);
+			}
 		}
-		return ready;
+		for (var row : next.entrySet()) {
+			UUID uuid = row.getKey();
+			if (!old.containsKey(uuid)) {
+				// An in-flight legacy metadata request also loses ownership upon first announcement.
+				ATTEMPTS.computeIfPresent(uuid, (key, attempt) -> attempt.target() == null ? null : attempt);
+			}
+			if (row.getValue() == CLEAR) {
+				READY.remove(uuid);
+			}
+		}
 	}
 
-	private static void refresh(UUID uuid) {
+	private static UUID parseUuid(String key) {
+		return UUID.fromString(key.substring(0, 8) + "-" + key.substring(8, 12) + "-" + key.substring(12, 16)
+				+ "-" + key.substring(16, 20) + "-" + key.substring(20));
+	}
+
+	public static synchronized void reset(String base) {
+		feed = new Feed(new Scope(base), Map.of());
+		ATTEMPTS.clear();
+		READY.clear();
+	}
+
+	/** Only ask for assets of rendered, exact offline-account UUIDs. A clear does not make an HTTP request. */
+	public static Entry forPlayer(UUID uuid, String username) {
+		if (uuid == null || uuid.version() != 3) {
+			return null;
+		}
+		Feed snapshot = feed;
+		Scope scope = snapshot.scope();
+		AdvertisedSkin target = snapshot.advertised().get(uuid);
+		if (scope.base() == null || target == CLEAR) {
+			return null;
+		}
+		ReadySkin ready = READY.get(uuid);
+		if (ready != null && ready.scope() != scope) {
+			ready = null;
+		}
+		if (target != null && ready != null && target.hash().equals(ready.hash())) {
+			// A slim-only change keeps the texture, with a new lightweight entry just once.
+			return entryForHint(uuid, target, ready);
+		}
+		long now = System.currentTimeMillis();
+		Attempt last = ATTEMPTS.get(uuid);
+		if ((target != null || VeloUserRegistry.isOnline(uuid, username))
+				&& (last == null || last.scope() != scope || !Objects.equals(target, last.target())
+						|| now - last.at() > (ready != null ? RECHECK_FOUND_MILLIS : RECHECK_MISSING_MILLIS))) {
+			Attempt attempt = new Attempt(scope, target, now);
+			if (last == null ? ATTEMPTS.putIfAbsent(uuid, attempt) == null : ATTEMPTS.replace(uuid, last, attempt)) {
+				LOADER.execute(() -> refresh(uuid, attempt));
+			}
+		}
+		return target == null && ready != null && feed.scope() == scope && feed.advertised().get(uuid) == null
+				? ready.entry() : null;
+	}
+
+	private static Entry entryForHint(UUID uuid, AdvertisedSkin target, ReadySkin ready) {
+		Feed now = feed;
+		if (now.scope() != ready.scope() || !target.equals(now.advertised().get(uuid))) {
+			return null;
+		}
+		if (ready.entry().slim() == target.slim()) {
+			return ready.entry();
+		}
+		Entry entry = new Entry(ready.entry().texture(), target.slim());
+		READY.replace(uuid, ready, new ReadySkin(ready.scope(), ready.hash(), entry));
+		return entry;
+	}
+
+	private static boolean current(UUID uuid, Attempt attempt) {
+		Feed now = feed;
+		return now.scope() == attempt.scope() && ATTEMPTS.get(uuid) == attempt
+				&& Objects.equals(now.advertised().get(uuid), attempt.target());
+	}
+
+	private static synchronized void clearIfCurrent(UUID uuid, Attempt attempt) {
+		if (current(uuid, attempt)) {
+			READY.remove(uuid);
+		}
+	}
+
+	private static synchronized void setIfCurrent(UUID uuid, Attempt attempt, String hash, Entry entry) {
+		if (current(uuid, attempt)) {
+			READY.put(uuid, new ReadySkin(attempt.scope(), hash, entry));
+		}
+	}
+
+	private static void refresh(UUID uuid, Attempt attempt) {
 		try {
-			String base = VeloServerClient.serverBaseUrl();
-			if (base == null) {
+			String base = attempt.scope().base();
+			if (!current(uuid, attempt) || !base.equals(VeloServerClient.serverBaseUrl())) {
 				return;
 			}
-			HttpResponse<String> info = VeloServerClient.HTTP.send(HttpRequest.newBuilder(
-					URI.create(base + "/v1/skin/of/" + uuid.toString().replace("-", "")))
-					.timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofString());
-			if (info.statusCode() == 404) {
-				READY.remove(uuid);
-				return;
+			AdvertisedSkin target = attempt.target();
+			if (target == null) {
+				// Older Worker: retain the original metadata lookup and its slow fallback cadence.
+				HttpResponse<String> info = VeloServerClient.HTTP.send(HttpRequest.newBuilder(
+						URI.create(base + "/v1/skin/of/" + uuid.toString().replace("-", "")))
+						.timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofString());
+				if (!current(uuid, attempt)) {
+					return;
+				}
+				if (info.statusCode() == 404) {
+					clearIfCurrent(uuid, attempt);
+					return;
+				}
+				if (info.statusCode() / 100 != 2) {
+					return;
+				}
+				JsonObject json = JsonParser.parseString(info.body()).getAsJsonObject();
+				String hash = json.get("skinId").getAsString();
+				if (!hash.matches("[0-9a-f]{64}")) {
+					return;
+				}
+				target = new AdvertisedSkin(hash, json.has("slim") && json.get("slim").getAsBoolean());
 			}
-			if (info.statusCode() / 100 != 2) {
-				return;
-			}
-			JsonObject json = JsonParser.parseString(info.body()).getAsJsonObject();
-			String hash = json.get("skinId").getAsString();
-			boolean slim = json.has("slim") && json.get("slim").getAsBoolean();
-			if (!hash.matches("[0-9a-f]{64}")) {
-				return;
-			}
+			String hash = target.hash();
+			boolean slim = target.slim();
 			String textureId = "remote_" + hash;
 			Path dir = VeloPaths.root().resolve("cache").resolve("remote-skins");
 			Path png = dir.resolve(hash + ".png");
@@ -101,10 +226,16 @@ public final class RemoteSkinCache {
 				Files.write(tmp, bytes);
 				Files.move(tmp, png, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
 			}
+			if (!base.equals(VeloServerClient.serverBaseUrl())) {
+				return;
+			}
 			MinecraftClient.getInstance().execute(() -> {
+				if (!current(uuid, attempt)) {
+					return;
+				}
 				Identifier texture = net.veloclient.velo.client.gui.VeloSkinsScreen.texture(textureId, png);
 				if (texture != null) {
-					READY.put(uuid, new Entry(texture, slim));
+					setIfCurrent(uuid, attempt, hash, new Entry(texture, slim));
 				}
 			});
 		} catch (Exception e) {

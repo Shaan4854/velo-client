@@ -113,6 +113,8 @@ interface OnlineUser {
   petAct: string | null;
   /** Set by the game client's ShieldCosmetics heartbeat extra; absent on sessions written before it existed. */
   shield?: string | null;
+  /** Omitted when unknown or not an offline account; null is an authoritative cleared skin. */
+  skin?: { hash: string; slim: boolean } | null;
 }
 
 class DatabaseUnavailable extends Error {
@@ -245,6 +247,8 @@ export class RegistryDO {
   private pendingLooks = new Set<string>();
   private capeOf = new Map<string, string>(); // uuid -> hash
   private skinOf = new Map<string, { hash: string; slim: boolean }>(); // uuid -> offline-account skin
+  // Exists only while uploads for this player are in flight. Valid later mutations win even if an older hash finishes last.
+  private skinWrites = new Map<string, { issued: number; applied: number; pending: number }>();
   private rate = new Map<string, number[]>();
   private seenToday = new Set<string>();
   private seenDay = "";
@@ -2748,6 +2752,7 @@ export class RegistryDO {
         nameStyle: s.nameStyle, emote: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emote : null,
         emoteAtMillis: s.emote && now - (s.emoteAt ?? 0) < EMOTE_TTL_MS ? s.emoteAt : undefined, wear: s.wear, pet: s.pet, og: false, petAct: s.petAct,
         shield: s.shield ?? null,
+        ...(s.uuid[12] === "3" && this.storageReady ? { skin: this.skinOf.get(s.uuid) ?? null } : {}),
       });
     }
     return [...out.values()];
@@ -2912,30 +2917,55 @@ export class RegistryDO {
   // the PNG here (64x64 or 64x32, up to 1 MB); clients that see that player look it up by uuid and draw it.
 
   private async skinUpload(request: Request, url: URL): Promise<Response> {
-    const s = this.session(this.bearer(request));
+    const token = this.bearer(request);
+    const s = this.session(token);
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    const bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.length > MAX_SKIN_BYTES) throw new HttpError(413, "Skin file too large (max 1 MB)");
-    const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    if (bytes.length < 33 || sig.some((v, i) => bytes[i] !== v)) throw new HttpError(400, "Only PNG skins are supported");
-    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const w = dv.getUint32(16);
-    const h = dv.getUint32(20);
-    if (w !== 64 || (h !== 64 && h !== 32)) throw new HttpError(400, "Skin must be a 64x64 or 64x32 PNG");
-    const slim = url.searchParams.get("slim") === "1";
-    const hash = await sha256Hex(bytes);
-    this.sql.exec(`INSERT OR REPLACE INTO skins (uuid, hash, slim, bytes) VALUES (?, ?, ?, ?)`, s.uuid, hash, slim ? 1 : 0, bytes);
-    this.skinOf.set(s.uuid, { hash, slim });
-    return json(200, { skinId: hash, slim });
+    if (!this.storageReady) return this.unavailable();
+    const order = this.skinWrites.get(s.uuid) ?? { issued: 0, applied: 0, pending: 0 };
+    this.skinWrites.set(s.uuid, order);
+    const sequence = ++order.issued;
+    order.pending++;
+    try {
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      if (bytes.length > MAX_SKIN_BYTES) throw new HttpError(413, "Skin file too large (max 1 MB)");
+      const sig = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+      if (bytes.length < 33 || sig.some((v, i) => bytes[i] !== v)) throw new HttpError(400, "Only PNG skins are supported");
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const w = dv.getUint32(16);
+      const h = dv.getUint32(20);
+      if (w !== 64 || (h !== 64 && h !== 32)) throw new HttpError(400, "Skin must be a 64x64 or 64x32 PNG");
+      const slim = url.searchParams.get("slim") === "1";
+      const hash = await sha256Hex(bytes);
+      // Reading/hashing the upload yielded; do not apply it to a session retired in the meantime.
+      if (this.session(token) !== s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
+      if (order.applied > sequence) throw new HttpError(409, "A newer skin choice already applied");
+      const previous = this.skinOf.get(s.uuid);
+      if (previous?.hash !== hash || previous?.slim !== slim) {
+        this.sql.exec(`INSERT OR REPLACE INTO skins (uuid, hash, slim, bytes) VALUES (?, ?, ?, ?)`, s.uuid, hash, slim ? 1 : 0, bytes);
+        this.skinOf.set(s.uuid, { hash, slim });
+        if (s.uuid[12] === "3") this.onlineDirty = true;
+      }
+      order.applied = sequence;
+      return json(200, { skinId: hash, slim });
+    } finally {
+      if (--order.pending === 0) this.skinWrites.delete(s.uuid);
+    }
   }
 
   private async skinRemove(request: Request): Promise<Response> {
     const s = this.session(this.bearer(request));
     if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    if (!this.skinOf.has(s.uuid)) return json(200, { ok: false });
-    this.sql.exec(`DELETE FROM skins WHERE uuid = ?`, s.uuid);
-    this.skinOf.delete(s.uuid);
-    return json(200, { ok: true });
+    if (!this.storageReady) return this.unavailable();
+    const hadSkin = this.skinOf.has(s.uuid);
+    if (hadSkin) {
+      this.sql.exec(`DELETE FROM skins WHERE uuid = ?`, s.uuid);
+      this.skinOf.delete(s.uuid);
+      if (s.uuid[12] === "3") this.onlineDirty = true;
+    }
+    // Clear also supersedes an earlier pending upload when there is not a saved image yet.
+    const order = this.skinWrites.get(s.uuid);
+    if (order) order.applied = ++order.issued;
+    return json(200, { ok: hadSkin });
   }
 
   private skinOfUser(raw: string): Response {

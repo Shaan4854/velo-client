@@ -9,6 +9,9 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -23,8 +26,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class OfflineSkinShare {
 
 	private static final AtomicBoolean BUSY = new AtomicBoolean();
-	/** What the server last accepted: {@code base|account|skinId|slim}, or null for "nothing published by this run". */
-	private static volatile String published;
+	private record Scope(String base, String account) {}
+	private record Published(String skinId, boolean slim) {}
+	/** Only a successful upload for this account/backend can trigger a later remove there. */
+	private static final Map<Scope, Published> PUBLISHED = new ConcurrentHashMap<>();
 
 	private OfflineSkinShare() {
 	}
@@ -32,14 +37,14 @@ final class OfflineSkinShare {
 	static void sync(String skinId, boolean slim) {
 		try {
 			String base = VeloServerClient.serverBaseUrl();
-			String token = VeloServerClient.sessionToken();
-			if (base == null || token == null) {
-				return; // not connected to the backend (yet): try again on a later call
+			String account = net.veloclient.velo.config.VeloPaths.account();
+			String token = base == null ? null : VeloServerClient.sessionTokenForServer(base);
+			if (token == null || account == null || !account.equals(VeloServerClient.authenticatedUuid())) {
+				return; // offline or account switch in progress
 			}
-			String prefix = base + "|" + net.veloclient.velo.config.VeloPaths.account() + "|";
-			String want = skinId == null ? null : prefix + skinId + "|" + slim;
-			String have = published;
-			if (java.util.Objects.equals(want, have) || (want == null && have == null)) {
+			Scope scope = new Scope(base, account);
+			Published want = skinId == null ? null : new Published(skinId, slim);
+			if (Objects.equals(want, PUBLISHED.get(scope))) {
 				return;
 			}
 			Path png = null;
@@ -56,12 +61,18 @@ final class OfflineSkinShare {
 			Path file = png;
 			Thread thread = new Thread(() -> {
 				try {
+					if (!token.equals(VeloServerClient.sessionTokenForServer(base))
+							|| !account.equals(net.veloclient.velo.config.VeloPaths.account())
+							|| !account.equals(VeloServerClient.authenticatedUuid())) {
+						return; // don't publish the previously selected account's file after switching
+					}
 					if (want == null) {
 						post(base + "/v1/skin/remove", token, new byte[0], "application/json");
+						PUBLISHED.remove(scope);
 					} else {
 						post(base + "/v1/skin/upload?slim=" + (slim ? "1" : "0"), token, Files.readAllBytes(file), "image/png");
+						PUBLISHED.put(scope, want);
 					}
-					published = want;
 				} catch (Exception e) {
 					VeloClient.LOGGER.debug("Sharing the offline skin failed (will retry)", e);
 				} finally {

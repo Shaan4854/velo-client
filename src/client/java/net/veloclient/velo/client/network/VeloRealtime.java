@@ -27,7 +27,7 @@ public final class VeloRealtime {
 	private static WebSocket socket;
 	private static String base;
 	private static String token;
-	private static int generation;
+	private static volatile int generation;
 	private static long backoffSeconds = 2;
 	private static volatile boolean connected;
 	/**
@@ -98,6 +98,10 @@ public final class VeloRealtime {
 	}
 
 	/** True while the socket is open, so the pollers may relax to a safety-net pace. */
+	static boolean ownsGeneration(int generationToCheck) {
+		return generation == generationToCheck;
+	}
+
 	public static boolean connected() {
 		return connected;
 	}
@@ -182,7 +186,7 @@ public final class VeloRealtime {
 		VeloServerClient.HTTP.newWebSocketBuilder()
 			.connectTimeout(Duration.ofSeconds(10))
 			.header("Authorization", "Bearer " + token)
-			.buildAsync(URI.create(url), new Listener(gen))
+			.buildAsync(URI.create(url), new Listener(gen, base))
 			.whenComplete((ws, error) -> {
 				synchronized (LOCK) {
 					if (gen != generation) {
@@ -231,10 +235,12 @@ public final class VeloRealtime {
 
 	private static final class Listener implements WebSocket.Listener {
 		private final int gen;
+		private final String origin;
 		private final StringBuilder text = new StringBuilder();
 
-		Listener(int gen) {
+		Listener(int gen, String origin) {
 			this.gen = gen;
+			this.origin = origin;
 		}
 
 		@Override
@@ -267,7 +273,7 @@ public final class VeloRealtime {
 		}
 
 		private void handle(String message) {
-			if ("pong".equals(message)) {
+			if (gen != generation || "pong".equals(message)) {
 				return;
 			}
 			try {
@@ -278,7 +284,7 @@ public final class VeloRealtime {
 					nudges++;
 					// Worker 9ff5030b carries the change in the frame: apply it and skip the read. An older server sends
 					// only {t:"online", v} and falls through to the read, so both behave exactly as they did before.
-					if (!VeloServerClient.applyPushedOnline(json)) {
+					if (!VeloServerClient.applyPushedOnline(json, origin, gen)) {
 						long version = json.has("v") && json.get("v").isJsonPrimitive() ? json.get("v").getAsLong() : -1;
 						if (version < 0 || version > VeloServerClient.onlineVersionSeen()) {
 							VeloServerClient.pollNow();
