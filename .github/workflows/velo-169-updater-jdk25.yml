@@ -1,7 +1,7 @@
 name: Velo 1.6.9 updater QA JDK25
 on:
   push:
-    branches: [ci/velo-169-updater-jdk25]
+    branches: [ci/velo-169-updater-isolated-version]
 permissions:
   contents: read
   actions: read
@@ -24,5 +24,11 @@ jobs:
           pattern: velo-169-*
           path: .qa-release/game
           merge-multiple: true
-      - name: Run updater tests with shipped launcher JDK
-        run: bash ./gradlew :launcher:test --tests '*GameOnly169UpdateFixtureTest' --tests '*UpdateServiceTest' --tests '*GameJarsCacheTest' --tests '*AppUpdateSourceTest' --no-daemon --max-workers=2
+      - name: Verify legacy tests under their original version and real update fixture in isolation
+        run: |
+          set -euo pipefail
+          resource=launcher/src/test/resources/net/veloclient/launcher/version.properties
+          mv "$resource" "$RUNNER_TEMP/velo-test-version.properties"
+          bash ./gradlew :launcher:test --tests '*UpdateServiceTest' --tests '*GameJarsCacheTest' --tests '*AppUpdateSourceTest' --no-daemon --max-workers=2
+          mv "$RUNNER_TEMP/velo-test-version.properties" "$resource"
+          bash ./gradlew :launcher:test --tests '*GameOnly169UpdateFixtureTest' --no-daemon --max-workers=2
