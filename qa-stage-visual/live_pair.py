@@ -91,6 +91,8 @@ def game(name,env,side):
     (g/'velo').mkdir()
     cfg=f/'config'/'accounts'/id; cfg.mkdir(parents=True)
     (f/'capes').mkdir()
+    cache=f/'cache'/'cosmetics'; cache.mkdir(parents=True,exist_ok=True)
+    shutil.copyfile(root/'wildfire-public-catalog.json',cache/'catalog.json')
     bait=(root.parent/'server'/'cosmetics-seed'/'capes'/'wildfire.gif').read_bytes()
     with zipfile.ZipFile(f/'capes'/'wildfire-owned-test.velocape','w',zipfile.ZIP_DEFLATED) as z:
         z.writestr('meta.json',json.dumps({'id':'qa-wildfire-owned','name':'Wildfire','sourceItemId':'cape_wildfire','custom':False}))
@@ -146,7 +148,7 @@ waitfor(ready,270,'both game launchers and loopback server are ready')
 for q in [a,b]: (q['game']/'join-request').touch()
 waitfor(bothjoined,70,'both real clients join via normal local server screen')
 log('two private players joined',n,version,live)
-command('time set noon');command('weather clear');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block')
+command('time set noon');command('gamerule doDaylightCycle false');command('weather clear');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block')
 for q in [a,b]: command('gamemode creative '+q['name'])
 for q in (a,b):
     command('item replace entity '+q['name']+' armor.chest with air')
@@ -166,12 +168,16 @@ except Exception:
     for q in (a,b):
         print('\n'.join(x for x in q['out'].read_text(errors='replace').splitlines() if any(y in x for y in ('GATES cape','Velo cape publish','art still downloading','Unknown store cloak')))[-4200:],flush=True)
     raise
-time.sleep(10)
+time.sleep(35)
+for q in (a,b):
+    f=q['game']/'velo'/'render-proof.log'
+    if f.is_file():
+        print('Cloak resolver evidence:',' | '.join(l for l in f.read_text(errors='replace').splitlines() if 'RENDER cloak' in l)[-1800:],flush=True)
 capture(b,a,'A-sees-B-cloak',False); capture(a,b,'B-sees-A-cloak',False)
 # One final side angle per observer, if their back view does not show the complete texture.
 for q,o,l in ((b,a,'A-sees-B-cloak-side'),(a,b,'B-sees-A-cloak-side')):
     command(f'tp {q["name"]} 0 81 0 30 0')
-    command(f'tp {o["name"]} 0 81 -3.8 0 8')
+    command(f'tp {o["name"]} 2.4 81 -3.1 38 8')
     time.sleep(2)
     grab(o,l)
 (t/'capture-complete').touch()

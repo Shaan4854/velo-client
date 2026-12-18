@@ -1,7 +1,7 @@
-name: Velo owned Wildfire loopback regression QA
+name: Velo actual catalog Wildfire render QA
 on:
   push:
-    branches: [ci/velo-wildfire-owned-proof]
+    branches: [ci/velo-wildfire-real-catalog]
 permissions:
   contents: read
   actions: read
@@ -61,8 +61,11 @@ jobs:
           set -euo pipefail
           npm ci --no-audit --no-fund
           npm run build:assets
+          mkdir -p public/v1/cosmetics
+          cp ../qa-stage-visual/wildfire-public-catalog.json public/v1/cosmetics/catalog
           nohup npx wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 19061 --var 'TEST_HOOKS:1' --var 'ADMIN_TOKEN:isolated-loopback-only-qa-capes' --var 'UPSTREAM_BASE:' > "$RUNNER_TEMP/velo-cloak-worker.log" 2>&1 &
-          for i in $(seq 1 35); do curl -fsS --max-time 2 http://127.0.0.1:19061/v1/health && exit 0; sleep 1; done
+          for i in $(seq 1 35); do curl -fsS --max-time 2 http://127.0.0.1:19061/v1/health && break; sleep 1; done
+          if curl -fsS --max-time 3 http://127.0.0.1:19061/v1/cosmetics/catalog | grep -Fq 'cape_wildfire'; then exit 0; fi
           tail -40 "$RUNNER_TEMP/velo-cloak-worker.log"; exit 1
       - name: Run two private synthetic players and capture owned Wildfire through the regular client
         working-directory: qa-stage-visual
@@ -88,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: velo-wildfire-${{ matrix.target }}
+          name: velo-catalog-wildfire-${{ matrix.target }}
           path: qa-stage-visual/evidence/*.cms
           if-no-files-found: ignore
           retention-days: 2
