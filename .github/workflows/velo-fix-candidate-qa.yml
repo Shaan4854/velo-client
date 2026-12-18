@@ -1,0 +1,40 @@
+name: Velo fix candidate compile QA
+on:
+  push:
+    branches: [ci/velo-fix-595c0da]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: '1.21.11'
+            java: '21'
+          - target: '26.2'
+            java: '25'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Build exact candidate
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bash ./gradlew ":${TARGET}:build" -x test --no-daemon --max-workers=2
+      - name: Save candidate JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: velo-fix-${{ matrix.target }}
+          path: |
+            versions/${{ matrix.target }}/build/libs/*.jar
+            !versions/${{ matrix.target }}/build/libs/*-sources.jar
+            !versions/${{ matrix.target }}/build/libs/*-dev.jar
+          if-no-files-found: error
+          retention-days: 2
