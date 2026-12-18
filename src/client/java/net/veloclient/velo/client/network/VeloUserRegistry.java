@@ -44,6 +44,7 @@ public final class VeloUserRegistry {
 	private static final Map<String, Entry> OFFLINE = new ConcurrentHashMap<>();
 	private static final Map<String, Long> ASKED_AT = new ConcurrentHashMap<>();
 	private static final Set<String> WANTED = ConcurrentHashMap.newKeySet();
+	private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
 	private static final long ASK_AGAIN_MILLIS = 5 * 60_000L;
 
 	private VeloUserRegistry() {
@@ -73,41 +74,52 @@ public final class VeloUserRegistry {
 		}
 		String key = dashless(uuid);
 		Entry known = OFFLINE.get(key);
-		if (!BY_UUID.containsKey(key)) {
-			Long at = ASKED_AT.get(key);
-			if (at == null || System.currentTimeMillis() - at > ASK_AGAIN_MILLIS) {
-				WANTED.add(key);
-			}
+		if (!IN_FLIGHT.contains(key) && needsOfflineLook(key, System.currentTimeMillis())) {
+			WANTED.add(key);
 		}
 		return known;
+	}
+
+	private static boolean needsOfflineLook(String key, long now) {
+		Long at = ASKED_AT.get(key);
+		return !BY_UUID.containsKey(key) && (at == null || now - at > ASK_AGAIN_MILLIS);
 	}
 
 	/** Up to {@code max} players whose look should be asked for now (network thread). */
 	public static java.util.List<String> takeWanted(int max) {
 		java.util.List<String> out = new java.util.ArrayList<>();
-		for (var it = WANTED.iterator(); it.hasNext() && out.size() < max; ) {
-			out.add(it.next());
-			it.remove();
-		}
 		long now = System.currentTimeMillis();
-		for (String key : out) {
-			ASKED_AT.put(key, now);
+		for (var it = WANTED.iterator(); it.hasNext() && out.size() < max; ) {
+			String key = it.next();
+			it.remove();
+			if (needsOfflineLook(key, now) && IN_FLIGHT.add(key)) {
+				out.add(key);
+			}
 		}
 		return out;
 	}
 
-	/** The server's answer for {@code asked}: their looks (players without one are forgotten). */
+	/** A valid answer, even an empty one, starts the per-player cooldown. */
 	public static void putOffline(java.util.Collection<String> asked, Map<String, Entry> found) {
+		long now = System.currentTimeMillis();
 		for (String key : asked) {
 			if (!found.containsKey(key)) {
 				OFFLINE.remove(key);
 			}
+			ASKED_AT.put(key, now);
 		}
 		OFFLINE.putAll(found);
+		IN_FLIGHT.removeAll(asked);
 		if (ASKED_AT.size() > 5000) {
 			ASKED_AT.clear();
 			OFFLINE.clear();
 		}
+	}
+
+	/** Let rendered players request another lookup under the network's existing backoff. */
+	static void offlineLookupFailed(java.util.Collection<String> asked) {
+		// Don't enqueue the batch wholesale: players no longer being rendered don't need a retry.
+		IN_FLIGHT.removeAll(asked);
 	}
 
 	/** Wholesale-replaces the online set from a fresh {@code /v1/online} response. */

@@ -862,6 +862,7 @@ public final class VeloServerClient {
 		} catch (Exception e) {
 			offlineLookFailures = Math.min(offlineLookFailures + 1, 6);
 			nextOfflineLookAt = System.currentTimeMillis() + Math.min(300_000L, 15_000L << (offlineLookFailures - 1));
+			VeloUserRegistry.offlineLookupFailed(wanted);
 		}
 	}
 
