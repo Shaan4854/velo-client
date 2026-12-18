@@ -49,7 +49,6 @@ def xstart(d):
         if xv.poll() is not None: raise RuntimeError(out.read_text()[-2500:])
         q=subprocess.run(['xwininfo','-root'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
         if q.returncode==0:
-            subprocess.Popen(['xfwm4','--compositor=off'],env=env,stdout=(t/f'wm{d}.out').open('wb'),stderr=subprocess.STDOUT,start_new_session=True)
             return env
         time.sleep(.5)
     raise RuntimeError('Virtual display unavailable: '+q.stderr.decode())

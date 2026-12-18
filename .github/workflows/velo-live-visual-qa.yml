@@ -38,7 +38,10 @@ jobs:
         working-directory: qa-visual
         env:
           GAME: ${{ matrix.game }}
-        run: python3 -u live_pair.py "$GAME" | tee "$GAME/qa-result.log"
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -u live_pair.py "$GAME" | tee "$GAME/qa-result.log"
       - name: Encrypt synthetic screenshot evidence
         if: always()
         working-directory: qa-visual
