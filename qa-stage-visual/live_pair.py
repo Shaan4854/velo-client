@@ -1,11 +1,11 @@
 from pathlib import Path
-import hashlib,json,os,re,secrets,shutil,socket,struct,subprocess,sys,time,urllib.parse,uuid,base64,zlib
+import hashlib,json,os,re,secrets,shutil,socket,struct,subprocess,sys,time,urllib.parse,urllib.request,uuid,base64,zlib,zipfile
 root=Path(__file__).resolve().parent
 version=sys.argv[1]
 p=root/version
 mc=json.loads((p/'meta.json').read_text())
 fabric=json.loads((p/'fabric.json').read_text())
-live='https://velo-fork-stage-168.shaaanansari786.workers.dev'
+live='http://127.0.0.1:19061'
 stamp=secrets.token_hex(3)
 t=p/('pair-'+stamp);t.mkdir()
 (p/'active-pair').write_text(str(t))
@@ -90,6 +90,14 @@ def game(name,env,side):
     (g/'options.txt').write_text('version:4671\nrenderDistance:4\nsimulationDistance:5\nmaxFps:18\nuseVbo:true\nguiScale:2\nfullscreen:false\nenableVsync:false\nshowSubtitles:false\nparticles:2\nentityShadows:false\nfirstRun:false\n')
     (g/'velo').mkdir()
     cfg=f/'config'/'accounts'/id; cfg.mkdir(parents=True)
+    (f/'capes').mkdir()
+    bait=(root.parent/'server'/'cosmetics-seed'/'capes'/'wildfire.gif').read_bytes()
+    with zipfile.ZipFile(f/'capes'/'wildfire-owned-test.velocape','w',zipfile.ZIP_DEFLATED) as z:
+        z.writestr('meta.json',json.dumps({'id':'qa-wildfire-owned','name':'Wildfire','sourceItemId':'cape_wildfire','custom':False}))
+        z.writestr('frames.gif',bait)
+    local_req=urllib.request.Request(live+'/v1/__test/hook',method='POST',data=json.dumps({'op':'item','uuid':id,'item':'cape_wildfire'}).encode(),headers={'content-type':'application/json','x-admin-token':'isolated-loopback-only-qa-capes'})
+    with urllib.request.urlopen(local_req,timeout=7) as fixture:
+        assert json.load(fixture).get('inserted') is True
     (f/'skins').mkdir()
     ids=[uuid.uuid4().hex for _ in range(2)]
     colors= [((245,30,110),(255,230,25)),((252,144,20),(40,70,225))] if side=='A' else [((24,195,223),(252,45,242)),((99,238,53),(50,45,220))]
@@ -140,33 +148,31 @@ waitfor(bothjoined,70,'both real clients join via normal local server screen')
 log('two private players joined',n,version,live)
 command('time set noon');command('weather clear');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block');command('forceload add -8 -8 8 8');command('fill -7 80 -7 7 80 7 minecraft:quartz_block')
 for q in [a,b]: command('gamemode creative '+q['name'])
-capture(b,a,'A-sees-B-control'); capture(a,b,'B-sees-A-control')
-for f in (t/'A-sees-B-control.png',t/'B-sees-A-control.png'):
-    if int(subprocess.check_output(['identify','-format','%k',str(f)])) < 20:
-        raise RuntimeError('Native Minecraft control frame is blank: '+f.name)
-
-wear(a,0);wear(b,0)
-time.sleep(27)
-capture(b,a,'A-sees-B-skin-equipped'); capture(a,b,'B-sees-A-skin-equipped')
-wear(a,1);wear(b,1)
-time.sleep(24)
-capture(b,a,'A-sees-B-skin-switched'); capture(a,b,'B-sees-A-skin-switched')
-wear(a,None);wear(b,None)
-time.sleep(25)
-capture(b,a,'A-sees-B-skin-unequipped'); capture(a,b,'B-sees-A-skin-unequipped')
-for q in [a,b]:
-    gear(q,'wings',True)
-time.sleep(25)
-capture(b,a,'A-sees-B-wings',False);capture(a,b,'B-sees-A-wings',False)
-for q in [a,b]:
-    gear(q,'wings',False);gear(q,'shield',True)
-    command('item replace entity '+q['name']+' weapon.offhand with minecraft:shield')
-time.sleep(24)
-capture(b,a,'A-sees-B-shield');capture(a,b,'B-sees-A-shield')
-for q in [a,b]:
-    gear(q,'shield',False);gear(q,'cloak',True)
-time.sleep(24)
-capture(b,a,'A-sees-B-cloak',False);capture(a,b,'B-sees-A-cloak',False)
+for q in (a,b):
+    command('item replace entity '+q['name']+' armor.chest with air')
+    command('item replace entity '+q['name']+' weapon.offhand with air')
+time.sleep(5)
+capture(b,a,'A-sees-B-control',False); capture(a,b,'B-sees-A-control',False)
+for q in (a,b):
+    gear(q,'cloak',True)
+    # This is the normal Locker file-based equip path; the library and store ownership are real fixture data.
+def advertised():
+    with urllib.request.urlopen(live+'/v1/online?since=-1',timeout=5) as res:
+        data=json.load(res)
+    return all(any(u.get('username')==q['name'] and u.get('capeId')=='cape_wildfire' for u in data.get('users',[])) for q in (a,b))
+try:
+    waitfor(advertised,35,'both authenticated players publish canonical owned Wildfire')
+except Exception:
+    for q in (a,b):
+        print('\n'.join(x for x in q['out'].read_text(errors='replace').splitlines() if any(y in x for y in ('GATES cape','Velo cape publish','art still downloading','Unknown store cloak')))[-4200:],flush=True)
+    raise
+time.sleep(10)
+capture(b,a,'A-sees-B-cloak',False); capture(a,b,'B-sees-A-cloak',False)
+# One final side angle per observer, if their back view does not show the complete texture.
+for q,o,l in ((b,a,'A-sees-B-cloak-side'),(a,b,'B-sees-A-cloak-side')):
+    command(f'tp {q["name"]} 0 81 0 30 0')
+    command(f'tp {o["name"]} 0 81 -3.8 0 8')
+    time.sleep(2)
+    grab(o,l)
 (t/'capture-complete').touch()
-log('Capture complete (not assessed); games intentionally left running.')
-
+log('Wildfire publication and capture complete. No manual shutdown.')

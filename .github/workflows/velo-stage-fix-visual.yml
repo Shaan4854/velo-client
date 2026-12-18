@@ -1,7 +1,7 @@
-name: Velo isolated staging visual QA
+name: Velo owned Wildfire loopback regression QA
 on:
   push:
-    branches: [ci/velo-stage-visual-595c0da]
+    branches: [ci/velo-wildfire-owned-proof]
 permissions:
   contents: read
   actions: read
@@ -52,7 +52,19 @@ jobs:
           printf '%s  %s\n' "$EXPECTED" "$TARGET/velo.jar" | sha256sum -c -
           bash fetch_hosted.sh "$TARGET"
           python3 -u build_hosted_probe.py "$TARGET"
-      - name: Run two private synthetic players and capture real F2 frames
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Boot exact Worker in loopback-only isolated database
+        working-directory: workers-backend
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          npm run build:assets
+          nohup npx wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 19061 --var 'TEST_HOOKS:1' --var 'ADMIN_TOKEN:isolated-loopback-only-qa-capes' --var 'UPSTREAM_BASE:' > "$RUNNER_TEMP/velo-cloak-worker.log" 2>&1 &
+          for i in $(seq 1 35); do curl -fsS --max-time 2 http://127.0.0.1:19061/v1/health && exit 0; sleep 1; done
+          tail -40 "$RUNNER_TEMP/velo-cloak-worker.log"; exit 1
+      - name: Run two private synthetic players and capture owned Wildfire through the regular client
         working-directory: qa-stage-visual
         env:
           TARGET: ${{ matrix.target }}
@@ -76,7 +88,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: velo-stage-visual-${{ matrix.target }}
+          name: velo-wildfire-${{ matrix.target }}
           path: qa-stage-visual/evidence/*.cms
           if-no-files-found: ignore
           retention-days: 2
