@@ -1,0 +1,90 @@
+name: Publish verified Velo 1.6.9 game update
+on:
+  push:
+    branches: [ci/publish-verified-velo-169]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: velo-169-once
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8b22f7d2901988da77788cdf193ccccd9e564df0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50310947365
+          pattern: velo-169-*
+          path: .publish-jars
+          merge-multiple: true
+      - name: Verify inputs, draft, compare uploaded digests, publish not Latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Shaan4854/velo-client
+        run: |
+          set -euo pipefail
+          tag=v1.6.9
+          target=8b22f7d2901988da77788cdf193ccccd9e564df0
+          export tag
+          test "$(git rev-parse HEAD)" = "$target"
+          test "$(gh api "repos/$GH_REPO/actions/runs/50310947365" --jq .head_sha)" = 928efa4d4f94e3ded0e5de7a6b337fd41d8f5625
+          gh api "repos/$GH_REPO/actions/runs/50310947365/jobs?per_page=100" > "$RUNNER_TEMP/velo-169-build-jobs.json"
+          python3 -c 'import json,sys; a=[x for x in json.load(open(sys.argv[1]))["jobs"] if x["name"].startswith("build-game (")]; assert len(a)==7 and all(x["conclusion"]=="success" for x in a)' "$RUNNER_TEMP/velo-169-build-jobs.json"
+          test "$(gh api "repos/$GH_REPO/actions/runs/50314352795" --jq .head_sha)" = 50d71813077491b3f4c305dc1b5224f631d8f9d2
+          test "$(gh api "repos/$GH_REPO/actions/runs/50314352795" --jq .conclusion)" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/50310661803" --jq .head_sha)" = cbab3d520b032e8c0f506e4405ac2e4be532dacc
+          test "$(gh api "repos/$GH_REPO/actions/runs/50310661803" --jq .conclusion)" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/50311704025" --jq .head_sha)" = c92ca59215ae02a3fb6cead454833dc2bb85aff2
+          test "$(gh api "repos/$GH_REPO/actions/runs/50311704025" --jq .conclusion)" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/50313232284" --jq .head_sha)" = d082265714fbfe886170f998ce1532fdae112564
+          test "$(gh api "repos/$GH_REPO/actions/runs/50313232284" --jq .conclusion)" = success
+          test "$(gh api "repos/$GH_REPO/actions/runs/50314504331" --jq .head_sha)" = e7b8808005fd32e775e7ff2d9090d18bb076ef57
+          test "$(gh api "repos/$GH_REPO/actions/runs/50314504331" --jq .conclusion)" = success
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.6.8
+          test -z "$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == "v1.6.9") | .id')"
+          test -z "$(gh api "repos/$GH_REPO/git/matching-refs/tags/v1.6.9" --jq '.[] | select(.ref == "refs/tags/v1.6.9") | .ref')"
+          legacy='.publish-jars/velo-client-1.2.0+mc1.8.9.jar'
+          curl -fLsS --retry 2 --max-time 60 'https://github.com/Shaan4854/velo-client/releases/download/v1.6.8/velo-client-1.2.0%2Bmc1.8.9.jar' -o "$legacy"
+          echo '2dcc28cf665033e74fe39c4e7a89601a236bbd3bbcd7b8f2ef1ef7b66da4202d  .publish-jars/velo-client-1.2.0+mc1.8.9.jar' | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          root=Path('.publish-jars')
+          data=[{'name':p.name,'size':p.stat().st_size,'state':'uploaded','digest':'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()} for p in sorted(root.glob('*.jar'))]
+          assert len(data)==8, data
+          Path(os.environ['RUNNER_TEMP'],'velo-169-inputs.json').write_text(json.dumps(data))
+          PY
+          python3 tools/release/verify_release_jars.py --tag "$tag" --assets-file "$RUNNER_TEMP/velo-169-inputs.json" --asset-dir .publish-jars
+          cat > "$RUNNER_TEMP/velo-169-notes.txt" <<'TXT'
+          Game-mod update for existing Velo launcher installations. The launcher itself stays on 1.6.8. New users can get the [v1.6.8 installers](https://github.com/Shaan4854/velo-client/releases/tag/v1.6.8).
+          
+          - Restores game cosmetics more reliably on reconnect with the updated fork Worker.
+          - Retries transient last-known cosmetics lookup failures under existing backoff.
+          - New and cleared custom offline-account skins propagate through the existing feed on the updated client. No faster background polling.
+          
+          Tested with two players on Minecraft 1.21.11 and 26.2. The original 1.8.9 JAR is provided unchanged.
+          TXT
+          gh release create "$tag" .publish-jars/*.jar --draft --prerelease --latest=false --target "$target" --title 'Velo Client 1.6.9 (game mod update)' --notes-file "$RUNNER_TEMP/velo-169-notes.txt"
+          release_id="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v1.6.9" and .draft==true) | .id')"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$release_id/assets?per_page=100" > "$RUNNER_TEMP/velo-169-uploaded.json"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os,json
+          root=Path(os.environ['RUNNER_TEMP'])
+          expect=json.loads((root/'velo-169-inputs.json').read_text())
+          actual=json.loads((root/'velo-169-uploaded.json').read_text())
+          select=lambda xs: sorted((x['name'],x['size'],x['digest']) for x in xs if x['state']=='uploaded')
+          assert select(expect)==select(actual), 'draft retained: uploaded assets do not match'
+          PY
+          gh release edit "$tag" --draft=false --prerelease --latest=false
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v1.6.8
+          gh release view "$tag" --json url,isDraft,isPrerelease,tagName
+
