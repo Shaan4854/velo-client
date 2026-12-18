@@ -1,0 +1,82 @@
+name: Velo isolated staging visual QA
+on:
+  push:
+    branches: [ci/velo-stage-visual-595c0da]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: '1.21.11'
+            java: '21'
+            sha256: 42c55fb14dadb3f2ae0e48e33e6a44307fb3a6877cec926339c0134417c62dbf
+          - target: '26.2'
+            java: '25'
+            sha256: 3bccd1809304ac917bb962ce60ba2bbb701fb4acfb99953b3f45d4441b843f43
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50304299680
+          name: velo-fix-${{ matrix.target }}
+          path: .qa-candidate
+      - name: Install virtual display and image inspection dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb x11-utils libxtst6 libgl1-mesa-dri imagemagick openssl
+      - name: Verify exact built mod and prepare stock game
+        working-directory: qa-stage-visual
+        env:
+          TARGET: ${{ matrix.target }}
+          EXPECTED: ${{ matrix.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$TARGET"
+          shopt -s nullglob
+          jars=(../.qa-candidate/*.jar)
+          test "${#jars[@]}" = 1
+          cp "${jars[0]}" "$TARGET/velo.jar"
+          printf '%s  %s\n' "$EXPECTED" "$TARGET/velo.jar" | sha256sum -c -
+          bash fetch_hosted.sh "$TARGET"
+          python3 -u build_hosted_probe.py "$TARGET"
+      - name: Run two private synthetic players and capture real F2 frames
+        working-directory: qa-stage-visual
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python3 -u live_pair.py "$TARGET"
+      - name: Encrypt game screenshots to tester's public certificate
+        if: always()
+        working-directory: qa-stage-visual
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          test -s "$TARGET/active-pair" || exit 0
+          p="$(cat "$TARGET/active-pair")"
+          shopt -s nullglob
+          screenshots=("$p"/*.png)
+          test "${#screenshots[@]}" -gt 0 || exit 0
+          mkdir -p evidence
+          (cd "$p"; tar -czf - -- *.png) | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out "evidence/$TARGET-screenshots.cms" proof-recipient.pem
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: velo-stage-visual-${{ matrix.target }}
+          path: qa-stage-visual/evidence/*.cms
+          if-no-files-found: ignore
+          retention-days: 2
