@@ -1,0 +1,28 @@
+name: Velo 1.6.9 updater QA JDK25
+on:
+  push:
+    branches: [ci/velo-169-updater-jdk25]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  updater:
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50310947365
+          pattern: velo-169-*
+          path: .qa-release/game
+          merge-multiple: true
+      - name: Run updater tests with shipped launcher JDK
+        run: bash ./gradlew :launcher:test --tests '*GameOnly169UpdateFixtureTest' --tests '*UpdateServiceTest' --tests '*GameJarsCacheTest' --tests '*AppUpdateSourceTest' --no-daemon --max-workers=2
