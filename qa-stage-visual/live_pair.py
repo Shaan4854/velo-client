@@ -180,5 +180,25 @@ for q,o,l in ((b,a,'A-sees-B-cloak-side'),(a,b,'B-sees-A-cloak-side')):
     command(f'tp {o["name"]} 2.4 81 -3.1 38 8')
     time.sleep(2)
     grab(o,l)
+# Have both clients photograph genuine outside profiles and the supported Classic style, not just one cloth angle.
+def facing(target,observer,label,side):
+    command(f'tp {target["name"]} 0 81 0 {180 if side=="back" else 270} 0')
+    command(f'tp {observer["name"]} 0 81 3.4 180 8')
+    time.sleep(2)
+    grab(observer,label)
+for q in (a,b):
+    command('item replace entity '+q['name']+' weapon.offhand with minecraft:shield')
+    (q['game']/'cloak-proof-style').write_text('Classic')
+waitfor(lambda: all((q['game']/'cloak-proof-style.classic').is_file() for q in (a,b)),12,'normal Classic cloak setting')
+time.sleep(10)
+facing(b,a,'A-sees-B-cloak-classic-back','back')
+facing(a,b,'B-sees-A-cloak-classic-back','back')
+facing(b,a,'A-sees-B-cloak-classic-side','side')
+facing(a,b,'B-sees-A-cloak-classic-side','side')
+for q in (a,b):
+    (q['game']/'cloak-proof-style').write_text('Cloth physics')
+waitfor(lambda: all((q['game']/'cloak-proof-style.cloth').is_file() for q in (a,b)),12,'normal cloth style restored')
+facing(b,a,'A-sees-B-cloak-cloth-reverse','back')
+facing(a,b,'B-sees-A-cloak-cloth-reverse','back')
 (t/'capture-complete').touch()
 log('Wildfire publication and capture complete. No manual shutdown.')

@@ -47,6 +47,16 @@ public final class LiveQa implements ClientModInitializer {
     signature(connect,old?"method_36877":"startConnecting",6).invoke(null,title.getConstructor().newInstance(),c,target,data,false,null);
     System.out.println("QA requested normal private loopback join");
    }
+   Path mode=out.resolve("cloak-proof-style");
+   if(Files.isRegularFile(mode)){
+    String value=Files.readString(mode).trim();
+    if(value.equals("Classic")||value.equals("Cloth physics")){
+     Class.forName("net.veloclient.velo.client.modules.cosmetics.CapeCosmeticsModule")
+       .getMethod("setStyleName",String.class).invoke(null,value);
+     Files.writeString(out.resolve("cloak-proof-style."+(value.equals("Classic")?"classic":"cloth")),value);
+    }
+    Files.deleteIfExists(mode);
+   }
   }catch(Throwable e){System.err.println("QA event failed "+e);e.printStackTrace();}
  }
 }

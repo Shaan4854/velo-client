@@ -1,7 +1,7 @@
-name: Velo actual catalog Wildfire render QA
+name: Velo genuine Wildfire multi-angle verification
 on:
   push:
-    branches: [ci/velo-wildfire-real-catalog]
+    branches: [ci/velo-wildfire-angle-proof]
 permissions:
   contents: read
   actions: read
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: velo-catalog-wildfire-${{ matrix.target }}
+          name: velo-angle-wildfire-${{ matrix.target }}
           path: qa-stage-visual/evidence/*.cms
           if-no-files-found: ignore
           retention-days: 2
