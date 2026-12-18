@@ -1,0 +1,72 @@
+name: Velo 1.6.9 game-only release QA
+on:
+  push:
+    branches: [ci/velo-169-game-release-qa]
+permissions:
+  contents: read
+jobs:
+  build-game:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {minecraft: '1.21.1', java: '21'}
+          - {minecraft: '1.21.4', java: '21'}
+          - {minecraft: '1.21.10', java: '21'}
+          - {minecraft: '1.21.11', java: '21'}
+          - {minecraft: '26.1', java: '25'}
+          - {minecraft: '26.2', java: '25'}
+          - {minecraft: '26.3', java: '25'}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Build and verify one exact game JAR
+        env:
+          TARGET: ${{ matrix.minecraft }}
+        run: |
+          set -euo pipefail
+          bash ./gradlew ":${TARGET}:build" -x test --no-daemon --max-workers=2
+          path="versions/$TARGET/build/libs/velo-client-1.6.9+$TARGET.jar"
+          test -s "$path"
+          python3 - "$TARGET" "$path" <<'PY'
+          import sys
+          from pathlib import Path
+          sys.path.insert(0,"tools/release")
+          from verify_release_jars import jar_integrity
+          target=sys.argv[1]
+          issue=jar_integrity(Path(sys.argv[2]), target,'1.6.9+'+target)
+          assert issue is None, issue
+          PY
+          sha256sum "$path"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: velo-169-${{ matrix.minecraft }}
+          path: versions/${{ matrix.minecraft }}/build/libs/velo-client-1.6.9+${{ matrix.minecraft }}.jar
+          if-no-files-found: error
+          retention-days: 3
+  updater:
+    needs: build-game
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: velo-169-*
+          path: .qa-release/game
+          merge-multiple: true
+      - name: Verify source and cache updater against actual seven staged JARs
+        run: bash ./gradlew :launcher:test --tests '*GameOnly169UpdateFixtureTest' --tests '*UpdateServiceTest' --tests '*GameJarsCacheTest' --tests '*AppUpdateSourceTest' --no-daemon --max-workers=2
