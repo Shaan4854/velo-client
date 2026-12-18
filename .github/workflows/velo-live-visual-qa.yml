@@ -1,0 +1,61 @@
+name: Velo live visual QA
+on:
+  push:
+    branches: [test/live-visual-v168]
+    paths: ['.github/workflows/velo-live-visual-qa.yml', 'qa-visual/**']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - game: '1.21.11'
+            java: '21'
+          - game: '26.2'
+            java: '25'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+      - name: Headless graphical test runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xauth x11-utils imagemagick libgl1-mesa-dri libglx-mesa0 libxcursor1 libxi6 libxrandr2
+      - name: Fetch and verify official game dependencies
+        working-directory: qa-visual
+        env:
+          GAME: ${{ matrix.game }}
+        run: bash fetch_hosted.sh "$GAME"
+      - name: Verified release client pair using Velo production
+        working-directory: qa-visual
+        env:
+          GAME: ${{ matrix.game }}
+        run: python3 -u live_pair.py "$GAME" | tee "$GAME/qa-result.log"
+      - name: Encrypt synthetic screenshot evidence
+        if: always()
+        working-directory: qa-visual
+        env:
+          GAME: ${{ matrix.game }}
+        run: |
+          set -euo pipefail
+          test -f "$GAME/active-pair" || exit 0
+          PAIR=$(cat "$GAME/active-pair")
+          mapfile -t files < <(find "$PAIR" -maxdepth 1 -name '*.png' -printf '%f\n' | sort)
+          if [ "${#files[@]}" -gt 0 ]; then
+            tar czf - -C "$PAIR" "${files[@]}" | openssl cms -encrypt -binary -aes-256-cbc -outform DER -out "$GAME-proof.cms" proof-recipient.pem
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: velo-live-${{ matrix.game }}-encrypted
+          path: qa-visual/${{ matrix.game }}-proof.cms
+          if-no-files-found: ignore
+          retention-days: 1

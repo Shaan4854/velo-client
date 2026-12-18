@@ -1,1 +1,0 @@
-98-instance-settings class:nav-item#1;text:Survival;wait:1500;class:icon-button#3;item:Memory & Java settings
