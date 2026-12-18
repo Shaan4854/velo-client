@@ -1,7 +1,7 @@
-name: Velo owned Wildfire loopback regression QA
+name: Velo Wildfire warm-cache A/B release gate
 on:
   push:
-    branches: [ci/velo-wildfire-owned-proof]
+    branches: [ci/velo-wildfire-warm-compare]
 permissions:
   contents: read
   actions: read
@@ -15,10 +15,20 @@ jobs:
         include:
           - target: '1.21.11'
             java: '21'
+            channel: candidate
             sha256: 42c55fb14dadb3f2ae0e48e33e6a44307fb3a6877cec926339c0134417c62dbf
           - target: '26.2'
             java: '25'
+            channel: candidate
             sha256: 3bccd1809304ac917bb962ce60ba2bbb701fb4acfb99953b3f45d4441b843f43
+          - target: '1.21.11'
+            java: '21'
+            channel: baseline
+            sha256: 2c91dcc95255413aea6ff106d0af69cf471133fe4c0a73a533e891ec9b16250b
+          - target: '26.2'
+            java: '25'
+            channel: baseline
+            sha256: c18562e6d2e789185d0dfc1790de4fbbaec583db38935d583aaa0ded240f6ab1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +38,7 @@ jobs:
           distribution: temurin
           java-version: ${{ matrix.java }}
       - uses: actions/download-artifact@v4
+        if: matrix.channel == 'candidate'
         with:
           github-token: ${{ github.token }}
           run-id: 50304299680
@@ -42,13 +53,18 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           EXPECTED: ${{ matrix.sha256 }}
+          CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
           mkdir -p "$TARGET"
-          shopt -s nullglob
-          jars=(../.qa-candidate/*.jar)
-          test "${#jars[@]}" = 1
-          cp "${jars[0]}" "$TARGET/velo.jar"
+          if [[ "$CHANNEL" == baseline ]]; then
+            curl -fsSL --retry 2 --max-time 100 "https://github.com/Shaan4854/velo-client/releases/download/v1.6.8/velo-client-1.6.8%2B$TARGET.jar" -o "$TARGET/velo.jar"
+          else
+            shopt -s nullglob
+            jars=(../.qa-candidate/*.jar)
+            test "${#jars[@]}" = 1
+            cp "${jars[0]}" "$TARGET/velo.jar"
+          fi
           printf '%s  %s\n' "$EXPECTED" "$TARGET/velo.jar" | sha256sum -c -
           bash fetch_hosted.sh "$TARGET"
           python3 -u build_hosted_probe.py "$TARGET"
@@ -57,8 +73,14 @@ jobs:
           node-version: '24'
       - name: Boot exact Worker in loopback-only isolated database
         working-directory: workers-backend
+        env:
+          CHANNEL: ${{ matrix.channel }}
         run: |
           set -euo pipefail
+          if [[ "$CHANNEL" == baseline ]]; then
+            curl -fsSL --max-time 45 'https://raw.githubusercontent.com/Shaan4854/velo-client/6c6531af199fd1fe9e05b58b6f9d4062b259246a/workers-backend/src/registry.ts' -o src/registry.ts
+            test "$(git hash-object src/registry.ts)" = '7910a5a7e41bbb93d84c095040167ba438881969'
+          fi
           npm ci --no-audit --no-fund
           npm run build:assets
           nohup npx wrangler dev --config wrangler.toml --local --ip 127.0.0.1 --port 19061 --var 'TEST_HOOKS:1' --var 'ADMIN_TOKEN:isolated-loopback-only-qa-capes' --var 'UPSTREAM_BASE:' > "$RUNNER_TEMP/velo-cloak-worker.log" 2>&1 &
@@ -88,7 +110,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: velo-wildfire-${{ matrix.target }}
+          name: velo-wildfire-${{ matrix.channel }}-${{ matrix.target }}
           path: qa-stage-visual/evidence/*.cms
           if-no-files-found: ignore
           retention-days: 2

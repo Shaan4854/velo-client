@@ -92,6 +92,10 @@ def game(name,env,side):
     cfg=f/'config'/'accounts'/id; cfg.mkdir(parents=True)
     (f/'capes').mkdir()
     bait=(root.parent/'server'/'cosmetics-seed'/'capes'/'wildfire.gif').read_bytes()
+    expected='c74e5241765982fc7f4ec11d6bf02935cb20c72dec5e614d30393c651079f0e3'
+    if hashlib.sha256(bait).hexdigest()!=expected: raise RuntimeError('Unexpected official Wildfire art')
+    cache=f/'cache'/'cosmetics'/'files'; cache.mkdir(parents=True,exist_ok=True)
+    (cache/expected).write_bytes(bait)  # same verified bytes as staging and live, isolates decode/renderer
     with zipfile.ZipFile(f/'capes'/'wildfire-owned-test.velocape','w',zipfile.ZIP_DEFLATED) as z:
         z.writestr('meta.json',json.dumps({'id':'qa-wildfire-owned','name':'Wildfire','sourceItemId':'cape_wildfire','custom':False}))
         z.writestr('frames.gif',bait)
@@ -166,12 +170,13 @@ except Exception:
     for q in (a,b):
         print('\n'.join(x for x in q['out'].read_text(errors='replace').splitlines() if any(y in x for y in ('GATES cape','Velo cape publish','art still downloading','Unknown store cloak')))[-4200:],flush=True)
     raise
-time.sleep(10)
+log('Both stock clients published the owned Wildfire ID; allowing asynchronous GIF decode')
+time.sleep(52)
 capture(b,a,'A-sees-B-cloak',False); capture(a,b,'B-sees-A-cloak',False)
 # One final side angle per observer, if their back view does not show the complete texture.
 for q,o,l in ((b,a,'A-sees-B-cloak-side'),(a,b,'B-sees-A-cloak-side')):
     command(f'tp {q["name"]} 0 81 0 30 0')
-    command(f'tp {o["name"]} 0 81 -3.8 0 8')
+    command(f'tp {o["name"]} 2.4 81 -3.1 38 8')
     time.sleep(2)
     grab(o,l)
 (t/'capture-complete').touch()
