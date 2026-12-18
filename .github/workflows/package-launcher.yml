@@ -23,6 +23,8 @@ on:
       - "v*"
       # 1.6.8 publishes reviewed artifacts manually in two platform batches.
       - "!v1.6.8"
+      # 1.6.9 is a game-mod-only update; keep existing launcher installers.
+      - "!v1.6.9"
 
 permissions:
   contents: write
