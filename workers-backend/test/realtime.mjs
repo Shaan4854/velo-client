@@ -12,8 +12,8 @@ const call = async (method, path, token, body) => {
   let j = null; try { j = await r.json(); } catch {}
   return { s: r.status, j };
 };
-const login = async (name) => {
-  const r = await call("POST", "/v1/session/offline-claim", null, { uuid: offUuid(name), username: name, secret: randomBytes(24).toString("hex"), kind: "game" });
+const login = async (name, kind = "game") => {
+  const r = await call("POST", "/v1/session/offline-claim", null, { uuid: offUuid(name), username: name, secret: randomBytes(24).toString("hex"), kind });
   return { name, uuid: offUuid(name), token: r.j.sessionToken, advertised: r.j.realtime };
 };
 const connect = (token) => new Promise((resolve, reject) => {
@@ -44,7 +44,8 @@ const A = await login("RtAlice" + id), B = await login("RtBob" + id), C = await 
 ok(A.advertised === true, "session response advertises realtime");
 let bad = null; try { await connect("nope"); } catch (e) { bad = e; }
 ok(bad && bad.status === 401, "socket refused without a valid session (" + (bad && bad.status) + ")");
-const wa = await connect(A.token), wb = await connect(B.token), wc = await connect(C.token);
+let wa = await connect(A.token);
+const wb = await connect(B.token), wc = await connect(C.token);
 await wc.next((m) => m.t === "hello");
 ok((await wa.next((m) => m.t === "hello")).msg.t === "hello", "A gets hello");
 await wb.next((m) => m.t === "hello");
@@ -86,6 +87,31 @@ const look = await wb.next((m) => m.t === "online" && m.users?.some((u) =>
   u.uuid === A.uuid && u.capeId === "wildfire" && u.wingsId === "phoenix" && u.shield === "lionheart"), 3000).catch(() => null);
 ok(!!look && look.msg.version === look.msg.v, "B receives all three fields in a versioned online frame");
 
+// The same UUID can have a launcher and a game. Exercise normal close/open without
+// a heartbeat in-between; the observer must regain the already-equipped look.
+const launcherA = await login(A.name, "launcher");
+const la = await connect(launcherA.token);
+await la.next((m) => m.t === "hello");
+if (wa.ws.readyState === WebSocket.OPEN) wa.ws.send("ping");
+ok(!!(await wa.next((m) => m.t === "pong", 1000).catch(() => null)), "launcher socket does not replace the game socket");
+wb.inbox.length = 0;
+wa.ws.close();
+const disconnected = await wb.next((m) => m.t === "online" && m.removed?.includes(A.uuid), 3000).catch(() => null);
+ok(!!disconnected, "last game socket close removes its look while its launcher remains open");
+la.ws.close();
+const la2 = await connect(launcherA.token);
+await la2.next((m) => m.t === "hello");
+const launcherOnly = await call("GET", "/v1/online?since=0", B.token);
+ok(!launcherOnly.j.users.some((u) => u.uuid === A.uuid), "launcher reconnect cannot restore a closed game's look");
+wa = await connect(A.token);
+await wa.next((m) => m.t === "hello");
+const restored = await wb.next((m) => m.t === "online" && m.users?.some((u) =>
+  u.uuid === A.uuid && u.capeId === "wildfire" && u.wingsId === "phoenix" && u.shield === "lionheart"), 3000).catch(() => null);
+ok(!!restored, "exact game reconnect restores all equipped fields before another heartbeat");
+ok(la2.ws.readyState === WebSocket.OPEN, "game reconnect leaves the launcher socket open");
+la2.ws.close();
+
+
 await call("POST", "/v1/heartbeat", null, { sessionToken: A.token });
 const removeLook = await wb.next((m) => m.t === "online" && m.users?.some((u) =>
   u.uuid === A.uuid && !u.capeId && !u.wingsId && !u.shield), 3000).catch(() => null);
@@ -123,6 +149,17 @@ const wb2 = await connect(B.token);
 await wb2.next((m) => m.t === "hello");
 await new Promise((r) => setTimeout(r, 500));
 ok(wb.ws.readyState !== 1, "old socket replaced by the new one");
+// Retire C's game session normally by signing in again. Its old socket can still
+// finish closing, but must not mark the newer game closed before it connects.
+const C2 = await login(C.name);
+wc.ws.close();
+await new Promise((r) => setTimeout(r, 250));
+const newest = await call("GET", "/v1/online?since=0", B.token);
+ok(newest.j.users.some((u) => u.uuid === C2.uuid), "a delayed retired-session close does not hide the newer game");
+let retired;
+try { await connect(C.token); } catch (e) { retired = e; }
+ok(retired?.status === 401, "a retired game cannot reconnect");
+
 wb2.ws.close(); wa.ws.close(); wc.ws.close();
 console.log(fails ? fails + " FAILED" : "ALL PASSED");
 process.exit(fails ? 1 : 0);

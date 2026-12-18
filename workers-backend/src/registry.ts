@@ -83,7 +83,9 @@ interface Session {
   shield: string | null;
   og: boolean;
   expires: number;
-  /** Set when the player's last socket closed, so presence drops at once instead of waiting out the session TTL. */
+  /** An opaque game-session tag, never the bearer token. Persisted with the session through hibernation. */
+  gameSocketId?: string;
+  /** Set when this game's last socket closed; a heartbeat or its own reconnect restores visibility. */
   closedAt?: number;
 }
 
@@ -329,7 +331,10 @@ export class RegistryDO {
       for (const row of this.sql.exec(`SELECT token, data FROM sessions`)) {
         const session = JSON.parse(row.data as string) as Session;
         const token = row.token as string;
-        if (session.expires >= now && !this.sessions.has(token)) this.sessions.set(token, session);
+        if (session.expires >= now && !this.sessions.has(token)) {
+          this.sessions.set(token, session);
+          if (session.kind === "game") this.onlineDirty = true;
+        }
       }
       for (const row of this.sql.exec(`SELECT uuid, data FROM last_looks`)) {
         const uuid = row.uuid as string;
@@ -423,14 +428,34 @@ export class RegistryDO {
 
   private openSocket(request: Request): Response {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new HttpError(426, "Expected a WebSocket upgrade");
-    const s = this.session(this.bearer(request));
-    if (!s) throw new HttpError(401, "Unknown or expired session - re-authenticate");
-    for (const old of this.state.getWebSockets(s.uuid)) {
-      try { old.close(1000, "replaced"); } catch { /* already closed */ }
-    }
+    const token = this.bearer(request);
+    const s = this.session(token);
+    if (!s || !token) throw new HttpError(401, "Unknown or expired session - re-authenticate");
+    // UUID is still first for social delivery. Role separates the launcher from the game.
+    // The released game used untyped sockets: a new game still replaces those, but an untyped
+    // close can never change game visibility. A launcher does not replace legacy game sockets.
+    const previous = this.state.getWebSockets(s.uuid).filter((old) => {
+      const oldTags = this.socketTags(old);
+      return oldTags[1] === s.kind || (s.kind === "game" && oldTags.length === 1);
+    });
+    const legacyGame = s.kind === "game" && !s.gameSocketId;
+    if (legacyGame) s.gameSocketId = `game:${randomHex(12)}`;
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    this.state.acceptWebSocket(server, [s.uuid]);
+    const tags = [s.uuid, s.kind];
+    if (s.kind === "game" && s.gameSocketId) tags.push(s.gameSocketId);
+    this.state.acceptWebSocket(server, tags);
+    // Accept the successor first so a delayed close of the displaced socket cannot drop it.
+    for (const old of previous) {
+      try { old.close(1000, "replaced"); } catch { /* already closed */ }
+    }
+    if (s.kind === "game" && s.closedAt) {
+      s.closedAt = 0;
+      this.onlineDirty = true;
+      this.persistSocketState(token, s);
+    } else if (legacyGame) {
+      this.persistSocketState(token, s);
+    }
     // Each socket remembers what it has already been sent, so a nudge can carry only the change. The attachment lives
     // with the socket, so the object stays hibernatable.
     server.serializeAttachment({ v: -1, s: 0 });
@@ -509,37 +534,43 @@ export class RegistryDO {
     // Keepalive pings are answered by the runtime (auto response). Nothing else is accepted from clients.
   }
 
+  private socketTags(ws: WebSocket): string[] {
+    try { return this.state.getTags(ws); } catch { return []; } // already detached
+  }
+
   webSocketClose(ws: WebSocket, code: number): void {
+    const tags = this.socketTags(ws);
     try { ws.close(code === 1005 ? 1000 : code, "bye"); } catch { /* already closed */ }
-    this.presenceGone(ws);
+    this.presenceGone(ws, tags);
   }
 
   webSocketError(ws: WebSocket): void {
+    const tags = this.socketTags(ws);
     try { ws.close(1011, "error"); } catch { /* already closed */ }
-    this.presenceGone(ws);
+    this.presenceGone(ws, tags);
   }
 
-  /**
-   * The player's last socket closed. With a 300 s heartbeat the session TTL alone would keep a crashed client "online"
-   * for up to six minutes; the socket close is the cheap signal that they are gone, so presence drops now and everyone
-   * else is nudged. A later heartbeat (a reconnect) clears the flag.
-   */
-  private presenceGone(ws: WebSocket): void {
-    const uuid = this.state.getTags(ws)[0];
-    if (!uuid) return;
-    // Another tab may still be connected; the closing socket itself is still in this list, so count only open ones.
-    const stillOpen = this.state.getWebSockets(uuid).filter((other) => other !== ws && other.readyState === 1);
-    if (stillOpen.length > 0) return;
-    const seqBefore = this.social?.currentSeq() ?? 0;
-    let changed = false;
-    for (const s of this.sessions.values()) {
-      if (s.uuid !== uuid || s.kind !== "game" || s.closedAt) continue;
-      s.closedAt = Date.now();
+  private presenceGone(ws: WebSocket, [uuid, kind, gameSocketId]: string[]): void {
+    if (!uuid || kind !== "game" || !gameSocketId) return;
+    // Other OPEN sockets of this exact game session own its presence. A launcher, legacy
+    // untyped socket, or delayed close from a retired game cannot change the current game.
+    if (this.state.getWebSockets(gameSocketId).some((other) => other !== ws && other.readyState === 1)) return;
+    const now = Date.now();
+    for (const [token, s] of this.sessions) {
+      if (s.uuid !== uuid || s.kind !== "game" || s.gameSocketId !== gameSocketId || s.expires < now || s.closedAt) continue;
+      s.closedAt = now;
       this.onlineDirty = true;
-      changed = true;
+      this.persistSocketState(token, s);
+      try { this.pushChanges(this.social?.currentSeq() ?? 0); } catch { /* nobody listening is fine */ }
+      return;
     }
-    if (!changed) return;
-    try { this.pushChanges(seqBefore); } catch { /* nobody listening is fine */ }
+  }
+
+  private persistSocketState(token: string, s: Session): void {
+    // Best-effort when storage is degraded, as with the heartbeat. Do not change expiry or
+    // reset the heartbeat persistence throttle just because a socket opened or closed.
+    if (this.degraded) return;
+    try { this.persist(token, s, false); } catch (error) { console.error("Unable to persist game socket state", error); }
   }
 
   // ---------------------------------------------------------------- routing
@@ -2511,6 +2542,7 @@ export class RegistryDO {
     const s: Session = {
       uuid, username, kind, capeId: null, wingsId: null, auraId: null, nameStyle: null, shield: null,
       emote: null, wear: null, pet: null, petAct: null, og: false, expires: Date.now() + SESSION_TTL_MS,
+      ...(kind === "game" ? { gameSocketId: `game:${randomHex(12)}` } : {}),
     };
     this.sessions.set(token, s);
     if (kind === "game") this.onlineDirty = true;
@@ -2533,10 +2565,10 @@ export class RegistryDO {
     }
   }
 
-  private persist(token: string, s: Session): void {
+  private persist(token: string, s: Session, stampHeartbeat = true): void {
     try {
       this.sql.exec(`INSERT OR REPLACE INTO sessions (token, data) VALUES (?, ?)`, token, JSON.stringify(s));
-      this.lastPersist.set(token, Date.now());
+      if (stampHeartbeat) this.lastPersist.set(token, Date.now());
     } catch (error) {
       // The session still lives in memory; keep it until quota is restored.
       if (!quotaRefused(error)) throw error;
