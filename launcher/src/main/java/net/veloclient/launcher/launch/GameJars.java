@@ -2,6 +2,7 @@ package net.veloclient.launcher.launch;
 
 import net.veloclient.launcher.LauncherLog;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -22,6 +23,8 @@ import java.util.stream.Stream;
  * ({@link UpdateService}) take precedence over the bundled ones.
  */
 public final class GameJars {
+
+	private static final int COMPARE_CHUNK = 64 * 1024;
 
 	private GameJars() {
 	}
@@ -88,7 +91,7 @@ public final class GameJars {
 				}
 				byte[] current = jars.get(version.id());
 				Path dest = modsDir.resolve("velo-client-" + version.id() + ".jar");
-				if (current == null || installed.equals(List.of(dest)) && Arrays.equals(current, Files.readAllBytes(dest))) {
+				if (current == null || installed.equals(List.of(dest)) && sameContents(new ByteArrayInputStream(current), dest)) {
 					continue;
 				}
 				// the new one first, complete, then the old ones go: never a profile without Velo or with half a jar
@@ -123,7 +126,8 @@ public final class GameJars {
 			}
 			installAddons(modsDir, version);
 			Path dest = modsDir.resolve("velo-client-" + version.id() + ".jar");
-			if (Files.exists(dest) && Arrays.equals(bundled, Files.readAllBytes(dest))) {
+			// Keep the source bytes selected before Addons sync; a background update can publish another jar while it waits.
+			if (Files.exists(dest) && sameContents(new ByteArrayInputStream(bundled), dest)) {
 				return;
 			}
 			try (Stream<Path> existing = Files.list(modsDir)) {
@@ -153,12 +157,34 @@ public final class GameJars {
 	 * this launcher's version or later, else the copy bundled into the launcher. Null if neither.
 	 */
 	static byte[] currentBytes(String key) throws IOException {
+		try (InputStream in = openCurrentJar(key)) {
+			return in == null ? null : in.readAllBytes();
+		}
+	}
+
+	private static InputStream openCurrentJar(String key) throws IOException {
 		Path cached = UpdateService.gameJarsDir().resolve(key + ".jar");
 		if (!net.veloclient.launcher.AppVersion.DEV && Files.exists(cached) && cacheIsCurrent()) {   // dev: always its own bundled jars
-			return Files.readAllBytes(cached);
+			return Files.newInputStream(cached);
 		}
-		try (InputStream in = GameJars.class.getResourceAsStream("/net/veloclient/launcher/gamejars/" + key + ".jar")) {
-			return in == null ? null : in.readAllBytes();
+		return GameJars.class.getResourceAsStream("/net/veloclient/launcher/gamejars/" + key + ".jar");
+	}
+
+	/** Exact byte equality with bounded comparison storage; the caller owns the source stream. */
+	static boolean sameContents(InputStream source, Path installed) throws IOException {
+		try (InputStream target = Files.newInputStream(installed)) {
+			byte[] left = new byte[COMPARE_CHUNK];
+			byte[] right = new byte[COMPARE_CHUNK];
+			while (true) {
+				int a = source.readNBytes(left, 0, left.length);
+				int b = target.readNBytes(right, 0, right.length);
+				if (a != b || !Arrays.equals(left, 0, a, right, 0, b)) {
+					return false;
+				}
+				if (a < left.length) {
+					return true;  // both streams ended at the same byte
+				}
+			}
 		}
 	}
 
@@ -232,8 +258,9 @@ public final class GameJars {
 					return false;
 				}
 			}
-			byte[] bundled = currentBytes(version.id());
-			return bundled == null || Files.isRegularFile(jar) && Arrays.equals(bundled, Files.readAllBytes(jar));
+			try (InputStream bundled = openCurrentJar(version.id())) {
+				return bundled == null || Files.isRegularFile(jar) && sameContents(bundled, jar);
+			}
 		} catch (IOException | RuntimeException e) {
 			return false;
 		}

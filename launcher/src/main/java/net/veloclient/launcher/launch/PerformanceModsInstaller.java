@@ -264,8 +264,9 @@ public final class PerformanceModsInstaller {
 					LauncherLog.info("Removed " + fileName + " - Velo's Mods page does what it did");
 				}
 			}
-			Set<String> presentModIds = installedModIds(modsDir);
-			Set<String> loading = enabledModIds(modsDir);
+			ModIdSnapshot ids = modIdSnapshot(modsDir);
+			Set<String> presentModIds = ids.installed();
+			Set<String> loading = ids.enabled();
 			for (Map.Entry<String, String> clash : CLASHES.entrySet()) {
 				String fileName = state.installed.get(clash.getKey());
 				if (fileName != null && Files.exists(modsDir.resolve(fileName)) && loading.contains(clash.getValue())) {
@@ -672,22 +673,37 @@ public final class PerformanceModsInstaller {
 		return false;
 	}
 
+	record ModIdSnapshot(Set<String> installed, Set<String> enabled) {
+	}
+
+	/** Both views of the same scan, without reopening enabled archives for the second view. */
+	static ModIdSnapshot modIdSnapshot(Path modsDir) throws IOException {
+		Set<String> installed = new HashSet<>();
+		Set<String> enabled = new HashSet<>();
+		collectModIds(modsDir, installed, enabled);
+		return new ModIdSnapshot(installed, enabled);
+	}
+
 	private static Set<String> installedModIds(Path modsDir) throws IOException {
-		return modIds(modsDir, true);
+		Set<String> ids = new HashSet<>();
+		collectModIds(modsDir, ids, null);
+		return ids;
 	}
 
 	/** Mod ids of the jars that will really load (not .disabled). */
 	private static Set<String> enabledModIds(Path modsDir) throws IOException {
-		return modIds(modsDir, false);
+		Set<String> ids = new HashSet<>();
+		collectModIds(modsDir, null, ids);
+		return ids;
 	}
 
-	private static Set<String> modIds(Path modsDir, boolean withDisabled) throws IOException {
-		Set<String> ids = new HashSet<>();
+	private static void collectModIds(Path modsDir, Set<String> installed, Set<String> enabled) throws IOException {
 		try (Stream<Path> files = Files.list(modsDir)) {
 			for (Path jar : files.filter(p -> {
 				String name = p.getFileName().toString();
-				return name.endsWith(".jar") || withDisabled && name.endsWith(".jar.disabled");
+				return name.endsWith(".jar") || installed != null && name.endsWith(".jar.disabled");
 			}).toList()) {
+				Set<String> loading = jar.getFileName().toString().endsWith(".jar") ? enabled : null;
 				try (ZipFile zip = new ZipFile(jar.toFile())) {
 					ZipEntry entry = zip.getEntry("fabric.mod.json");
 					if (entry == null) {
@@ -696,10 +712,10 @@ public final class PerformanceModsInstaller {
 					try (InputStream in = zip.getInputStream(entry)) {
 						JsonObject json = JsonParser.parseReader(new InputStreamReader(in, StandardCharsets.UTF_8)).getAsJsonObject();
 						if (json.has("id")) {
-							ids.add(json.get("id").getAsString());
+							addModId(json.get("id").getAsString(), installed, loading);
 						}
 						if (json.has("provides") && json.get("provides").isJsonArray()) {
-							json.getAsJsonArray("provides").forEach(e -> ids.add(e.getAsString()));
+							json.getAsJsonArray("provides").forEach(e -> addModId(e.getAsString(), installed, loading));
 						}
 					}
 				} catch (IOException | RuntimeException ignored) {
@@ -707,6 +723,14 @@ public final class PerformanceModsInstaller {
 				}
 			}
 		}
-		return ids;
+	}
+
+	private static void addModId(String id, Set<String> installed, Set<String> enabled) {
+		if (installed != null) {
+			installed.add(id);
+		}
+		if (enabled != null) {
+			enabled.add(id);
+		}
 	}
 }
